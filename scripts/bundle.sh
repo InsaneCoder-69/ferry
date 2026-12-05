@@ -1,0 +1,58 @@
+#!/bin/bash
+# Builds build/Ferry.app (release, stripped, ad-hoc signed). Does not launch it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+NAME="Ferry"
+VERSION="${VERSION:-1.0.0}"
+APP="build/$NAME.app"
+
+swift build -c release --product "$NAME"
+BIN="$(swift build -c release --product "$NAME" --show-bin-path)/$NAME"
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/$NAME"
+strip -x "$APP/Contents/MacOS/$NAME"
+
+cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>$NAME</string>
+    <key>CFBundleDisplayName</key><string>$NAME</string>
+    <key>CFBundleIdentifier</key><string>io.github.ferry-mtp.Ferry</string>
+    <key>CFBundleExecutable</key><string>$NAME</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION:-1.0.0}</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright © 2026 The $NAME authors.</string>
+</dict>
+</plist>
+EOF
+
+ICONSET="build/AppIcon.iconset"
+rm -rf "$ICONSET"
+swift scripts/make-icon.swift "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+# Keep the icon small: drop the largest renditions while it is over 300 KB.
+for big in icon_512x512@2x.png icon_512x512.png; do
+    [ "$(stat -f %z "$APP/Contents/Resources/AppIcon.icns")" -le 300000 ] && break
+    rm -f "$ICONSET/$big"
+    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+done
+rm -rf "$ICONSET"
+
+codesign --force --sign - --options runtime "$APP"
+codesign --verify --deep --strict "$APP"
+
+echo "binary: $(stat -f %z "$APP/Contents/MacOS/$NAME") bytes"
+echo "icns:   $(stat -f %z "$APP/Contents/Resources/AppIcon.icns") bytes"
+echo "app:    $(du -sk "$APP" | cut -f1) KB total ($APP)"

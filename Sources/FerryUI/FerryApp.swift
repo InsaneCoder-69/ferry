@@ -1,0 +1,305 @@
+import AppKit
+import FerryCore
+import MTPKit
+
+/// The app's entry point.
+public enum FerryApp {
+    public static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.mainMenu = makeMainMenu()
+        // `kill` (and logout scripts) send SIGTERM: quit the normal way, so the phone session is closed
+        // cleanly and a test folder is deleted, instead of dying mid-transaction.
+        signal(SIGTERM, SIG_IGN)
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        term.setEventHandler { delegate.quitWithoutAsking() }
+        term.resume()
+        withExtendedLifetime((delegate, term)) { app.run() }
+    }
+}
+
+/// The standard menu bar. Browser actions go to the first responder (the window controller).
+public func makeMainMenu() -> NSMenu {
+    let name = AppInfo.name
+    let main = NSMenu()
+    func sub(_ title: String, _ build: (NSMenu) -> Void) -> NSMenu {
+        let m = NSMenu(title: title)
+        build(m)
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = m
+        main.addItem(item)
+        return m
+    }
+    func add(_ m: NSMenu, _ title: String, _ action: Selector?, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command) {
+        let i = m.addItem(withTitle: title, action: action, keyEquivalent: key)
+        i.keyEquivalentModifierMask = mods
+    }
+    _ = sub(name) { m in
+        add(m, "About \(name)", #selector(AppDelegate.showAbout(_:)))
+        m.addItem(.separator())
+        add(m, "Hide \(name)", #selector(NSApplication.hide(_:)), "h")
+        add(m, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
+        add(m, "Show All", #selector(NSApplication.unhideAllApplications(_:)))
+        m.addItem(.separator())
+        add(m, "Quit \(name)", #selector(NSApplication.terminate(_:)), "q")
+    }
+    _ = sub("File") { m in
+        add(m, "New Folder", #selector(MainWindowController.newFolder(_:)), "n", [.command, .shift])
+        add(m, "Copy to Phone…", #selector(MainWindowController.copyToPhoneChoosing(_:)), "o")
+        m.addItem(.separator())
+        add(m, "Download to Downloads", #selector(MainWindowController.downloadToDownloads(_:)), "d", [.command, .option])
+        add(m, "Download To…", #selector(MainWindowController.downloadTo(_:)), "d", [.command, .shift])
+        m.addItem(.separator())
+        add(m, "Rename", #selector(MainWindowController.renameSelection(_:)))
+        add(m, "Delete…", #selector(MainWindowController.deleteSelection(_:)), "\u{8}")
+        m.addItem(.separator())
+        add(m, "Close Window", #selector(NSWindow.performClose(_:)), "w")
+    }
+    _ = sub("Edit") { m in
+        add(m, "Undo", Selector(("undo:")), "z")
+        add(m, "Redo", Selector(("redo:")), "z", [.command, .shift])
+        m.addItem(.separator())
+        add(m, "Cut", #selector(NSText.cut(_:)), "x")
+        add(m, "Copy", #selector(NSText.copy(_:)), "c")
+        add(m, "Paste", #selector(NSText.paste(_:)), "v")
+        add(m, "Select All", #selector(NSText.selectAll(_:)), "a")
+    }
+    _ = sub("View") { m in
+        add(m, "Reload", #selector(MainWindowController.reload(_:)), "r")
+        m.addItem(.separator())
+        add(m, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
+    }
+    _ = sub("Go") { m in
+        add(m, "Back", #selector(MainWindowController.goBack(_:)), "[")
+        add(m, "Forward", #selector(MainWindowController.goForward(_:)), "]")
+        add(m, "Enclosing Folder", #selector(MainWindowController.enclosingFolder(_:)), String(UnicodeScalar(NSUpArrowFunctionKey)!))
+    }
+    let window = sub("Window") { m in
+        add(m, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
+        add(m, "Zoom", #selector(NSWindow.performZoom(_:)))
+        m.addItem(.separator())
+        add(m, "Bring All to Front", #selector(NSApplication.arrangeInFront(_:)))
+    }
+    NSApplication.shared.windowsMenu = window
+    return main
+}
+
+/// The app delegate. Tests can pass their own phone source; the app uses USB.
+public final class AppDelegate: NSObject, NSApplicationDelegate {
+    public private(set) var controller: PhoneController!
+    public private(set) var wc: MainWindowController!
+    private let makeProvider: () -> PhoneProvider
+    private let env: [String: String]
+
+    public init(provider: (() -> PhoneProvider)? = nil, env: [String: String] = ProcessInfo.processInfo.environment) {
+        self.makeProvider = provider ?? { USBPhoneProvider() }
+        self.env = env
+    }
+    private var automation: Automation?
+    private var terminating = false
+    private var skipQuitQuestion = false
+
+    /// Quits without the "Stop copying?" question (used for SIGTERM).
+    public func quitWithoutAsking() {
+        skipQuitQuestion = true
+        NSApp.terminate(nil)
+    }
+
+    public func applicationDidFinishLaunching(_ n: Notification) {
+        // Test modes: FERRY_TEST_FOLDER=<name> creates a fresh top-level folder, stays inside it and deletes it
+        // again when the app quits; FERRY_CONFINE=@<handle> stays inside an existing folder.
+        let newFolder = env["FERRY_TEST_FOLDER"].flatMap { $0.isEmpty || $0.contains("/") ? nil : $0 }
+        let confined = newFolder == nil ? env["FERRY_CONFINE"].flatMap(Automation.parseHandle) : nil
+        controller = PhoneController(provider: makeProvider(), confinedHandle: confined, confineToNewFolder: newFolder)
+        wc = MainWindowController(controller: controller)
+        // The scripted run needs something to do; FERRY_TEST_FOLDER alone is an interactive test session.
+        let scripted = ["FERRY_TEST_UPLOAD", "FERRY_TEST_DOWNLOAD_TO", "FERRY_TEST_REPORT", "FERRY_TEST_SNAPSHOT_DIR"].contains { env[$0] != nil }
+        if controller.isConfined, scripted {
+            automation = Automation(env: env, window: wc)
+        }
+        wc.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        controller.start()
+    }
+
+    public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let controller else { return .terminateNow }
+        if terminating { return .terminateLater }
+        if controller.hasActiveTransfers, automation == nil, !skipQuitQuestion {
+            let a = NSAlert()
+            a.messageText = "Stop copying and quit?"
+            a.informativeText = "Files that haven’t finished copying won’t be complete."
+            a.addButton(withTitle: "Stop and Quit")
+            a.addButton(withTitle: "Cancel")
+            if a.runModal() != .alertFirstButtonReturn {
+                wc.showWindow(nil)      // the window may already be closed (last-window-close path)
+                return .terminateCancel
+            }
+        }
+        terminating = true
+        // Always close the phone session cleanly before exiting.
+        controller.shutdown { NSApp.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
+    @objc func showAbout(_ sender: Any?) {
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: AppInfo.name,
+            .applicationVersion: AppInfo.version,
+            .version: "",
+        ])
+    }
+}
+
+/// End-to-end test hooks, active only with FERRY_CONFINE. Drives the same functions the UI uses.
+final class Automation {
+    private let wc: MainWindowController
+    private let uploads: [URL]
+    private let downloadDir: URL?
+    private let snapDir: URL?
+    private let report: URL?
+    private var phase = 0          // 0 waiting for first listing, 1 uploading, 2 downloading, 3 done
+    private var lines: [String] = []
+
+    static func parseHandle(_ s: String) -> UInt32? {
+        var t = s.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("@") { t.removeFirst() }
+        if t.lowercased().hasPrefix("0x") { t.removeFirst(2) }
+        return UInt32(t, radix: 16)
+    }
+
+    private let env: [String: String]
+
+    init(env: [String: String], window: MainWindowController) {
+        self.env = env
+        wc = window
+        uploads = (env["FERRY_TEST_UPLOAD"] ?? "").split(separator: "\n").map { URL(fileURLWithPath: String($0)) }
+        downloadDir = env["FERRY_TEST_DOWNLOAD_TO"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        snapDir = env["FERRY_TEST_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        report = env["FERRY_TEST_REPORT"].map { URL(fileURLWithPath: $0) }
+        if let snapDir { try? FileManager.default.createDirectory(at: snapDir, withIntermediateDirectories: true) }
+        wc.automationMode = true
+        wc.onListingShown = { [weak self] in self?.firstListing() }
+        wc.onBatchFinished = { [weak self] _, files in self?.batchFinished(files) }
+        wc.onStateShown = { [weak self] s in self?.stateShown(s) }
+    }
+
+    private func snap(_ name: String) {
+        guard let snapDir, let w = wc.window else { return }
+        snapshotPNG(of: w, to: snapDir.appendingPathComponent(name))
+    }
+
+    private func snapLater(_ name: String, during expected: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.phase == expected else { return }
+            self.snap(name)
+        }
+    }
+
+    private func firstListing() {
+        guard phase == 0 else { return }
+        phase = 1
+        snap("ready.png")
+        if !uploads.isEmpty, let folder = wc.controller.confinedFolder {
+            snapLater("uploading.png", during: 1)
+            wc.copyToPhone(uploads, into: folder)
+        } else {
+            startDownload()
+        }
+    }
+
+    private func record(_ files: [Transfer]) {
+        for t in files {
+            let dir = t.direction == .toPhone ? "toPhone" : "toMac"
+            let secs = t.started.flatMap { s in t.finished.map { $0.timeIntervalSince(s) } } ?? 0
+            let status: String
+            switch t.status {
+            case .done: status = "done"
+            case .failed(let m): status = "failed: \(m)"
+            case .cancelled: status = "cancelled"
+            case .skipped: status = "skipped"
+            case .waiting: status = "waiting"
+            case .running: status = "running"
+            }
+            lines.append("\(dir)\t\(t.name)\t\(t.size)\t\(String(format: "%.3f", secs))\t\(status)")
+        }
+    }
+
+    /// The connection dropped mid-test: there is nothing more to do, so write what happened and quit
+    /// (instead of waiting forever for a listing that never comes).
+    private func stateShown(_ s: PhoneState) {
+        guard phase == 1 || phase == 2 else { return }
+        switch s {
+        case .failed(_, let m): abort("connection failed: \(m)")
+        case .searching: abort("phone gone from USB")
+        default: break
+        }
+    }
+
+    private func abort(_ why: String) {
+        guard phase != 3 else { return }
+        phase = 3
+        lines.append("error\t\(wc.controller.confinedName ?? "")\t0\t0\t\(why)")
+        if wc.controller.isConfined, env["FERRY_TEST_FOLDER"] != nil {
+            lines.append("cleanup\t\(wc.controller.confinedName ?? "")\t0\t0\tNOT DELETED: delete it on the phone")
+        }
+        // Transfers cancelled by the drop finish a moment later; record what they got to.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+            if lines.allSatisfy({ !$0.hasPrefix("to") }) { record(wc.controller.transfers.filter { !$0.isFolder }) }
+            snap("done.png")
+            writeReport()
+        }
+    }
+
+    private func batchFinished(_ files: [Transfer]) {
+        guard phase != 3 else { return }
+        record(files)
+        switch phase {
+        case 1:
+            snap("uploaded.png")
+            startDownload()
+        case 2:
+            finish()
+        default: break
+        }
+    }
+
+    private func startDownload() {
+        guard let dir = downloadDir else { finish(); return }
+        phase = 2
+        wc.reloadCurrent { [weak self] in
+            guard let self, self.phase == 2 else { return }
+            let files = self.wc.currentObjects.filter { !$0.isFolder }
+            guard !files.isEmpty else { self.finish(); return }
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            self.wc.select(files)
+            self.snapLater("downloading.png", during: 2)
+            self.wc.copyToMac(files, into: dir)
+        }
+    }
+
+    private func finish() {
+        guard phase != 3 else { return }
+        phase = 3
+        // Let the end-of-batch message render before the final snapshot.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+            snap("done.png")
+            guard self.wc.controller.isConfined, env["FERRY_TEST_FOLDER"] != nil else { return self.writeReport() }
+            // Delete the test folder in this same session (its handle would mean nothing to another program).
+            self.wc.controller.removeCreatedTestFolder { [self] err in
+                lines.append("cleanup\t\(wc.controller.confinedName ?? "")\t0\t0\t" + (err.map { "failed: \($0)" } ?? "deleted, verified gone"))
+                writeReport()
+            }
+        }
+    }
+
+    private func writeReport() {
+        guard let report else { return }
+        try? (lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")).write(to: report, atomically: true, encoding: .utf8)
+        NSApp.terminate(nil)
+    }
+}

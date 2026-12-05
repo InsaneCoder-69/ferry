@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: swift build -c release
+      - name: Engine tests (simulated phone)
+        run: swift run -c release mtpkit-selftest
+      - name: App logic tests (simulated phone)
+        run: swift run -c release ferry-harness
+      - name: Bundle the app
+        run: scripts/bundle.sh
+      - name: Size gate (the app must stay under 2 MB)
+        run: |
+          kb=$(du -sk build/Ferry.app | cut -f1)
+          echo "Ferry.app: ${kb} KB"
+          [ "$kb" -lt 2048 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ferry.app
+          path: build/Ferry.app
