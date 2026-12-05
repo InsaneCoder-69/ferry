@@ -32,7 +32,7 @@ fm.createFile(atPath: marker.path, contents: Data())
 func makeFile(_ rel: String, _ size: Int, seed: UInt8) -> URL {
     let u = work.appendingPathComponent("src/" + rel)
     var d = Data(count: size)
-    d.withUnsafeMutableBytes { b in for i in 0..<size { b[i] = UInt8(truncatingIfNeeded: i &* 31 &+ Int(seed) &+ (i >> 9)) } }
+    d.withUnsafeMutableBytes { (b: UnsafeMutableRawBufferPointer) in for i in 0..<size { b[i] = UInt8(truncatingIfNeeded: i &* 31 &+ Int(seed) &+ (i >> 9)) } }
     try! d.write(to: u)
     return u
 }
