@@ -1,74 +1,194 @@
 import AppKit
 
-/// Ferry's main window: every phone feature one click away, with the phone's state on top.
+/// A card-style button: icon, title and a one-line explanation. Highlights on hover, dims when unavailable.
+final class HubTile: NSControl {
+    private let icon = NSImageView(), title = NSTextField(labelWithString: ""), detail = NSTextField(labelWithString: "")
+    private var hovering = false { didSet { updateLook() } }
+    override var isEnabled: Bool { didSet { updateLook() } }
+
+    init(_ t: String, _ d: String, symbol: String, tint: NSColor, target: AnyObject?, action: Selector) {
+        super.init(frame: .zero)
+        self.target = target; self.action = action
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: t)
+        icon.symbolConfiguration = .init(pointSize: 20, weight: .medium)
+        icon.contentTintColor = tint
+        title.stringValue = t; title.font = .systemFont(ofSize: 13, weight: .semibold)
+        detail.stringValue = d; detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor
+        detail.maximumNumberOfLines = 2; detail.lineBreakMode = .byWordWrapping
+        detail.preferredMaxLayoutWidth = 118
+        let text = NSStackView(views: [title, detail]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
+        let s = NSStackView(views: [icon, text]); s.orientation = .vertical; s.alignment = .leading; s.spacing = 8
+        s.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 10)
+        s.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(s)
+        NSLayoutConstraint.activate([s.leadingAnchor.constraint(equalTo: leadingAnchor), s.trailingAnchor.constraint(equalTo: trailingAnchor),
+                                     s.topAnchor.constraint(equalTo: topAnchor), s.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+                                     widthAnchor.constraint(equalToConstant: 142), heightAnchor.constraint(equalToConstant: 104)])
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+        setAccessibilityRole(.button); setAccessibilityLabel(t)
+        updateLook()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateLayer() { updateLook() }
+    private func updateLook() {
+        let base = NSColor.controlBackgroundColor.blended(withFraction: hovering && isEnabled ? 0.12 : 0, of: .labelColor) ?? .controlBackgroundColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = base.cgColor; layer?.borderColor = NSColor.separatorColor.cgColor }
+        layer?.borderWidth = 1
+        alphaValue = isEnabled ? 1 : 0.45
+    }
+    override func mouseEntered(with e: NSEvent) { hovering = true }
+    override func mouseExited(with e: NSEvent) { hovering = false }
+    override func mouseDown(with e: NSEvent) { guard isEnabled else { return }; layer?.opacity = 0.7 }
+    override func mouseUp(with e: NSEvent) {
+        layer?.opacity = 1
+        guard isEnabled, bounds.contains(convert(e.locationInWindow, from: nil)) else { return }
+        sendAction(action, to: target)
+    }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+}
+
+/// Ferry's main window: the phone's state, every feature grouped by what it does, the automatic features, and recent activity.
 final class HubWindowController: NSWindowController {
     private weak var link: LinkController?
+    private let phoneIcon = NSImageView()
     private let header = NSTextField(labelWithString: "")
-    private let sub = NSTextField(labelWithString: "")
-    private var phoneButtons: [NSButton] = []
-    private var toggles: [(NSButton, () -> Bool)] = []
+    private let statusLine = NSTextField(labelWithString: "")
+    private let chips = NSStackView()
+    private var phoneTiles: [HubTile] = []
+    private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch()
+    private let lockDetail = NSTextField(labelWithString: "")
+    private let activityStack = NSStackView()
+    private var activity: [(Date, String)] = []
 
     init(link: LinkController) {
         self.link = link
-        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 470), styleMask: [.titled, .closable, .miniaturizable],
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 700), styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                            backing: .buffered, defer: false)
-        win.title = "Ferry"
+        win.title = "Ferry"; win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
         super.init(window: win)
-        header.font = .systemFont(ofSize: 20, weight: .semibold)
-        sub.textColor = .secondaryLabelColor
-        let grid = NSGridView(numberOfColumns: 4, rows: 0)
-        grid.rowSpacing = 10; grid.columnSpacing = 10
-        let items: [(String, String, Selector, Bool)] = [
-            ("Phone Screen", "iphone", #selector(LinkController.openMirror), true),
-            ("Camera", "camera", #selector(LinkController.openCamera), true),
-            ("Send Files", "doc.badge.arrow.up", #selector(LinkController.sendFiles), true),
-            ("Send Clipboard", "doc.on.clipboard", #selector(LinkController.sendClipboard), true),
-            ("Ring Phone", "bell.and.waves.left.and.right", #selector(LinkController.ring), true),
-            ("Text Message", "message", #selector(LinkController.sendText), true),
-            ("Call", "phone", #selector(LinkController.dialNumber), true),
-            ("Quick Share", "dot.radiowaves.left.and.right", #selector(LinkController.quickShareSend), false),
-            ("Hotspot", "personalhotspot", #selector(LinkController.joinHotspot), false),
-            ("Wi-Fi Control", "wifi", #selector(LinkController.wifiControl), false),
-            ("Phone Files (USB)", "cable.connector", #selector(LinkController.openFiles), false),
-            ("Pair a Phone", "plus.circle", #selector(LinkController.pair), false),
-        ]
-        var row: [NSView] = []
-        for (title, sym, sel, needsPhone) in items {
-            let b = NSButton(title: title, image: NSImage(systemSymbolName: sym, accessibilityDescription: title) ?? NSImage(), target: link, action: sel)
-            b.imagePosition = .imageAbove
-            b.bezelStyle = .regularSquare
-            b.symbolConfiguration = .init(pointSize: 22, weight: .regular)
-            b.widthAnchor.constraint(equalToConstant: 122).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 76).isActive = true
-            if needsPhone { phoneButtons.append(b) }
-            row.append(b)
-            if row.count == 4 { grid.addRow(with: row); row = [] }
+
+        phoneIcon.image = NSImage(systemSymbolName: "iphone.gen3", accessibilityDescription: nil)
+        phoneIcon.symbolConfiguration = .init(pointSize: 34, weight: .light)
+        header.font = .systemFont(ofSize: 22, weight: .bold)
+        statusLine.font = .systemFont(ofSize: 13); statusLine.textColor = .secondaryLabelColor
+        chips.spacing = 6
+        let names = NSStackView(views: [header, statusLine, chips]); names.orientation = .vertical; names.alignment = .leading; names.spacing = 4
+        let top = NSStackView(views: [phoneIcon, names]); top.spacing = 14; top.alignment = .centerY
+
+        func tile(_ t: String, _ d: String, _ sym: String, _ tint: NSColor, _ sel: Selector, phone: Bool) -> HubTile {
+            let v = HubTile(t, d, symbol: sym, tint: tint, target: link, action: sel)
+            if phone { phoneTiles.append(v) }
+            return v
         }
-        if !row.isEmpty { grid.addRow(with: row) }
-        let qs = NSButton(checkboxWithTitle: "Receive with Quick Share from any Android phone", target: link, action: #selector(LinkController.toggleQuickShare))
-        let lock = NSButton(checkboxWithTitle: "Lock this Mac when my phone leaves", target: link, action: #selector(LinkController.toggleLock))
-        toggles = [(qs, { [weak link] in link?.quickShareOn ?? false }), (lock, { [weak link] in link?.lockWhenAway ?? false })]
-        let hint = NSTextField(wrappingLabelWithString: "Also in the menu bar (⌃⌥F). Notifications, clipboard and files arrive by themselves while the phone is connected.")
-        hint.textColor = .secondaryLabelColor; hint.font = .systemFont(ofSize: 11)
-        let stack = NSStackView(views: [header, sub, grid, qs, lock, hint])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
-        stack.setCustomSpacing(18, after: sub); stack.setCustomSpacing(16, after: grid)
+        let see = section("See and control", [
+            tile("Phone Screen", "Mirror it; mouse and keyboard work", "iphone.gen3", .systemBlue, #selector(LinkController.openMirror), phone: true),
+            tile("Camera", "Use the phone as a webcam", "camera.fill", .systemBlue, #selector(LinkController.openCamera), phone: true),
+            tile("Wi-Fi Control", "Control without the cable", "wifi", .systemBlue, #selector(LinkController.wifiControl), phone: false),
+            tile("Phone Files", "Browse and copy over USB", "folder.fill", .systemBlue, #selector(LinkController.openFiles), phone: false)])
+        let send = section("Send", [
+            tile("Files", "Straight to the phone's Downloads", "doc.fill", .systemGreen, #selector(LinkController.sendFiles), phone: true),
+            tile("Clipboard", "Put this Mac's clipboard on the phone", "doc.on.clipboard.fill", .systemGreen, #selector(LinkController.sendClipboard), phone: true),
+            tile("Quick Share", "To any Android phone nearby", "dot.radiowaves.left.and.right", .systemGreen, #selector(LinkController.quickShareSend), phone: false),
+            tile("Text Message", "SMS from the phone's number", "message.fill", .systemGreen, #selector(LinkController.sendText), phone: true)])
+        let phoneRow = section("Phone", [
+            tile("Call", "The phone dials; talk on the phone", "phone.fill", .systemOrange, #selector(LinkController.dialNumber), phone: true),
+            tile("Ring", "Find your phone", "bell.and.waves.left.and.right.fill", .systemOrange, #selector(LinkController.ring), phone: true),
+            tile("Hotspot", "Get online through the phone", "personalhotspot", .systemOrange, #selector(LinkController.joinHotspot), phone: false),
+            tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemOrange, #selector(LinkController.pair), phone: false)])
+
+        qsSwitch.target = link; qsSwitch.action = #selector(LinkController.toggleQuickShare)
+        lockSwitch.target = link; lockSwitch.action = #selector(LinkController.toggleLock)
+        lockDetail.font = .systemFont(ofSize: 11); lockDetail.textColor = .secondaryLabelColor
+        let auto = section("Automatic", [
+            switchRow(qsSwitch, "Receive with Quick Share", NSTextField(labelWithString: "Any Android phone on this Wi-Fi can send here; you accept each one")),
+            switchRow(lockSwitch, "Lock this Mac when the phone leaves", lockDetail),
+            switchRow(nil, "Always on while connected", NSTextField(labelWithString: "Notifications with reply · clipboard both ways · incoming calls · SMS codes"))],
+            vertical: true)
+
+        activityStack.orientation = .vertical; activityStack.alignment = .leading; activityStack.spacing = 3
+        let recent = section("Recent", [activityStack], vertical: true)
+
+        let hint = NSTextField(labelWithString: "Ferry is also in the menu bar: ⌃⌥F opens it from anywhere.")
+        hint.font = .systemFont(ofSize: 11); hint.textColor = .tertiaryLabelColor
+        let stack = NSStackView(views: [top, see, send, phoneRow, auto, recent, hint])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
+        stack.edgeInsets = NSEdgeInsets(top: 38, left: 22, bottom: 18, right: 22)
         win.contentView = stack
         win.center()
         refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private func section(_ title: String, _ views: [NSView], vertical: Bool = false) -> NSView {
+        let l = NSTextField(labelWithString: title.uppercased())
+        l.font = .systemFont(ofSize: 11, weight: .semibold); l.textColor = .secondaryLabelColor
+        let row = NSStackView(views: views); row.spacing = vertical ? 8 : 10
+        row.orientation = vertical ? .vertical : .horizontal; row.alignment = vertical ? .leading : .top
+        let s = NSStackView(views: [l, row]); s.orientation = .vertical; s.alignment = .leading; s.spacing = 6
+        return s
+    }
+
+    private func switchRow(_ sw: NSSwitch?, _ title: String, _ detail: NSTextField) -> NSView {
+        let t = NSTextField(labelWithString: title); t.font = .systemFont(ofSize: 13)
+        detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor
+        let text = NSStackView(views: [t, detail]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 1
+        var views: [NSView] = [text]
+        if let sw { sw.controlSize = .small; views.insert(sw, at: 0) }
+        else { let i = NSImageView(image: NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)!); i.contentTintColor = .systemGreen; views.insert(i, at: 0) }
+        let r = NSStackView(views: views); r.spacing = 10; r.alignment = .centerY
+        return r
+    }
+
+    private func chip(_ text: String, _ color: NSColor) -> NSView {
+        let l = NSTextField(labelWithString: text); l.font = .systemFont(ofSize: 11, weight: .medium); l.textColor = color
+        l.wantsLayer = true
+        let box = NSView(); box.wantsLayer = true; box.layer?.cornerRadius = 8
+        box.layer?.backgroundColor = color.withAlphaComponent(0.15).cgColor
+        l.translatesAutoresizingMaskIntoConstraints = false; box.addSubview(l)
+        NSLayoutConstraint.activate([l.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8), l.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -8),
+                                     l.topAnchor.constraint(equalTo: box.topAnchor, constant: 2), l.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -2)])
+        return box
+    }
+
+    func note(_ text: String) {
+        activity.insert((Date(), text), at: 0)
+        if activity.count > 6 { activity.removeLast() }
+        refresh()
+    }
+
     func refresh() {
         guard let link else { return }
         let on = link.isConnected
-        header.stringValue = on ? link.phoneName : (link.hasPairedPhone ? "Phone not connected" : "No phone paired yet")
-        sub.stringValue = on ? (link.battery.isEmpty ? "Connected" : "Connected · battery \(link.battery)")
-                             : (link.hasPairedPhone ? "Open Ferry on the phone, on the same Wi-Fi." : "Click Pair a Phone, then open Ferry on your Android phone.")
-        phoneButtons.forEach { $0.isEnabled = on }
-        toggles.forEach { $0.0.state = $0.1() ? .on : .off }
+        header.stringValue = on ? link.phoneName : (link.hasPairedPhone ? "Phone not connected" : "Welcome to Ferry")
+        phoneIcon.contentTintColor = on ? .systemGreen : .tertiaryLabelColor
+        statusLine.stringValue = on ? "Connected over Wi-Fi" + (link.battery.isEmpty ? "" : " · battery \(link.battery)")
+            : (link.hasPairedPhone ? "Open Ferry on the phone, on the same Wi-Fi as this Mac." : "Click Pair a Phone, then open Ferry on your Android phone and type the code.")
+        chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if on { chips.addArrangedSubview(chip("● Connected", .systemGreen)) }
+        if link.hid.available { chips.addArrangedSubview(chip("USB control", .systemBlue)) }
+        if link.adbCtl.isConnected { chips.addArrangedSubview(chip("Wi-Fi control", .systemBlue)) }
+        if link.quickShareOn { chips.addArrangedSubview(chip("Quick Share receiving", .systemPurple)) }
+        if link.lockWhenAway { chips.addArrangedSubview(chip("Walk-away lock", .systemOrange)) }
+        phoneTiles.forEach { $0.isEnabled = on }
+        qsSwitch.state = link.quickShareOn ? .on : .off
+        lockSwitch.state = link.lockWhenAway ? .on : .off
+        lockDetail.stringValue = !link.lockWhenAway ? "Uses Bluetooth distance, or the link dropping for 30 s"
+            : "Bluetooth: " + ["poweredOn": "watching distance", "unauthorized": "not allowed (System Settings → Privacy → Bluetooth)",
+                               "poweredOff": "off, using the Wi-Fi link"][link.ble.state, default: "starting"]
+        activityStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let f = DateFormatter(); f.timeStyle = .short
+        if activity.isEmpty {
+            let l = NSTextField(labelWithString: "Nothing yet. Files, links and calls will show up here."); l.font = .systemFont(ofSize: 12); l.textColor = .tertiaryLabelColor
+            activityStack.addArrangedSubview(l)
+        }
+        for (d, t) in activity {
+            let l = NSTextField(labelWithString: "\(f.string(from: d))   \(t)"); l.font = .systemFont(ofSize: 12); l.lineBreakMode = .byTruncatingTail
+            activityStack.addArrangedSubview(l)
+        }
     }
 
     func show() { refresh(); showWindow(nil); NSApp.activate(ignoringOtherApps: true) }

@@ -223,7 +223,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
         case "mirror_state": mirror?.phoneState(m)
         case "camera_state": camera?.phoneState(m)
-        case "call": callState(m)
+        case "call": callState(m); if m["state"] as? String == "ringing", isViewLoadedHub { hub.note("Incoming call: " + ((m["name"] as? String) ?? (m["number"] as? String) ?? "unknown")) }
         case "call_result": if m["ok"] as? Bool == false { post(id: "call", title: "The phone couldn't do that", body: "Allow calls in Ferry on the phone (Phone and Call log permissions).") }
         case "otp":
             guard let code = m["code"] as? String else { return }
@@ -778,6 +778,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     // MARK: notifications
 
     func post(id: String, title: String, body: String) {
+        if isViewLoadedHub { hub.note(title) }
         let c = UNMutableNotificationContent(); c.title = title; c.body = body
         center.add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
     }

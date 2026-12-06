@@ -28,6 +28,10 @@ public class MainActivity extends Activity {
     private LinearLayout macs;
     private EditText code, host;
     private LinearLayout pairBox, setup;
+    private TextView statusDetail;
+    private Button setupHeader;
+    private boolean setupOpen, night;
+    private float dp = 1;
     private final Map<String, String> found = new LinkedHashMap<>();
     private NsdManager.DiscoveryListener discovery;
 
@@ -40,26 +44,34 @@ public class MainActivity extends Activity {
         startForegroundService(new Intent(this, LinkService.class));
 
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        dp = getResources().getDisplayMetrics().density;
+        night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(pad, pad * 2, pad, pad);
-        TextView title = new TextView(this); title.setText("Ferry"); title.setTextSize(28); col.addView(title);
-        status = new TextView(this); status.setTextSize(16); status.setPadding(0, pad / 4, 0, pad / 2); col.addView(status);
+        TextView title = new TextView(this); title.setText("Ferry"); title.setTextSize(30); title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); col.addView(title);
 
-        // Everything the phone can start, one tap each.
-        col.addView(label("Send to your Mac"));
-        col.addView(row(tile("📋  Clipboard", v -> startActivity(new Intent(this, ClipActivity.class))),
-                        tile("📄  A file", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+        // Connection card: which Mac, and whether it's live.
+        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(rounded(night ? 0xFF22302A : 0xFFE6F2EC)); card.setPadding(pad, pad * 3 / 4, pad, pad * 3 / 4);
+        status = new TextView(this); status.setTextSize(17); card.addView(status);
+        statusDetail = new TextView(this); statusDetail.setTextSize(13); statusDetail.setAlpha(0.75f); card.addView(statusDetail);
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2); cardLp.setMargins(0, pad / 2, 0, 0);
+        col.addView(card, cardLp);
+
+        col.addView(label("SEND TO YOUR MAC"));
+        col.addView(row(tile("📋", "Clipboard", "What you copied, now on the Mac", v -> startActivity(new Intent(this, ClipActivity.class))),
+                        tile("📄", "Files", "Pick any files to send", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILE))));
-        col.addView(row(tile("🖥  This screen", v -> startActivity(new Intent(this, MirrorActivity.class))),
-                        tile("📡  Quick Share", v -> startActivity(new Intent().setComponent(new ComponentName("com.google.android.gms",
+        col.addView(row(tile("🖥", "This screen", "Show it; control it from the Mac", v -> startActivity(new Intent(this, MirrorActivity.class))),
+                        tile("📡", "Quick Share", "Send to any device nearby", v -> startActivity(new Intent().setComponent(new ComponentName("com.google.android.gms",
                                 "com.google.android.gms.nearby.sharing.main.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))));
-        col.addView(row(tile("📶  Hotspot", v -> startActivity(HotspotHelper.settingsIntent(this))),
-                        tile("🔗  Pair a Mac", v -> pairBox.setVisibility(pairBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE))));
-        col.addView(label("From the Mac's menu bar you can also: see this screen and control it, use this camera, ring the phone, send texts, answer calls, share the hotspot, and lock the Mac when you walk away."));
+        col.addView(label("ON THIS PHONE"));
+        col.addView(row(tile("📶", "Hotspot", "Turn it on; the Mac joins", v -> startActivity(HotspotHelper.settingsIntent(this))),
+                        tile("🔗", "Pair a Mac", "Add or switch Mac", v -> pairBox.setVisibility(pairBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE))));
 
         pairBox = new LinearLayout(this); pairBox.setOrientation(LinearLayout.VERTICAL);
-        pairBox.addView(label("Pair with a Mac: on the Mac, click Ferry in the menu bar → Pair New Phone…, then pick it here and enter the code."));
+        pairBox.addView(label("On the Mac: Ferry → Pair a Phone. Then tap the Mac here and type the 6-digit code."));
         macs = new LinearLayout(this); macs.setOrientation(LinearLayout.VERTICAL); pairBox.addView(macs);
         host = new EditText(this); host.setHint("Or type the Mac's IP address"); host.setInputType(InputType.TYPE_CLASS_PHONE); pairBox.addView(host);
         code = new EditText(this); code.setHint("6-digit code"); code.setInputType(InputType.TYPE_CLASS_NUMBER); pairBox.addView(code);
@@ -67,8 +79,13 @@ public class MainActivity extends Activity {
         pairBox.setVisibility(LinkService.isPaired(this) ? View.GONE : View.VISIBLE);
         col.addView(pairBox);
 
-        // Setup checklist: each line shows ✓ once granted; tap to grant.
-        col.addView(label("Setup"));
+        col.addView(label("FROM THE MAC, NO TAPS NEEDED"));
+        col.addView(label("• Notifications appear on the Mac; reply from there\n• Clipboard and files both ways\n• See and control this screen, use this camera\n• Incoming calls, texts and one-time codes\n• Ring this phone; lock the Mac when you walk away"));
+
+        setupHeader = new Button(this); setupHeader.setAllCaps(false); setupHeader.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        setupHeader.setOnClickListener(v -> { setupOpen = !setupOpen; refresh(); });
+        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(-1, -2); shLp.setMargins(0, pad, 0, 0);
+        col.addView(setupHeader, shLp);
         setup = new LinearLayout(this); setup.setOrientation(LinearLayout.VERTICAL); col.addView(setup);
 
         ScrollView sv = new ScrollView(this); sv.addView(col);
@@ -103,7 +120,12 @@ public class MainActivity extends Activity {
     @Override protected void onPause() { super.onPause(); visible = null; stopDiscover(); }
 
     void refresh() {
-        if (status != null) status.setText(LinkService.status);
+        if (status != null) {
+            boolean on = LinkService.status.startsWith("Connected");
+            status.setText((on ? "🟢  " : "⚪️  ") + LinkService.status);
+            statusDetail.setText(on ? "Notifications, clipboard and files sync by themselves."
+                    : LinkService.isPaired(this) ? "Reconnects on its own when the Mac is on the same Wi-Fi." : "Not paired yet: tap Pair a Mac.");
+        }
         if (setup == null) return;
         if (LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) pairBox.setVisibility(View.GONE);
         setup.removeAllViews();
@@ -121,6 +143,30 @@ public class MainActivity extends Activity {
         step(has(CallMonitor.permissions()), "Calls: see who's calling, answer or call from the Mac", v -> requestPermissions(CallMonitor.permissions(), 3));
         step(has(PresenceBeacon.permissions()), "Lock the Mac when you walk away (Bluetooth)", v -> requestPermissions(PresenceBeacon.permissions(), 4));
         step(has(Manifest.permission.CAMERA), "Use this camera as the Mac's webcam", v -> requestPermissions(new String[]{Manifest.permission.CAMERA}, 5));
+        int done = 0;
+        for (int i = 0; i < setup.getChildCount(); i++) if (!setup.getChildAt(i).isEnabled()) done++;
+        int all = setup.getChildCount();
+        boolean show = setupOpen || done < all;
+        setupHeader.setText((done == all ? "✅  Setup complete (" : "⚙️  Setup: ") + done + " of " + all + (done == all ? ")" : " done") + (show ? "   ▾" : "   ▸"));
+        setup.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private android.graphics.drawable.GradientDrawable rounded(int color) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(color); g.setCornerRadius(14 * dp); return g;
+    }
+
+    /** A card: icon, title and a short explanation. */
+    private View tile(String icon, String t, String d, View.OnClickListener l) {
+        LinearLayout v = new LinearLayout(this); v.setOrientation(LinearLayout.VERTICAL);
+        int p = (int) (14 * dp); v.setPadding(p, p, p, p);
+        v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF),
+                rounded(night ? 0xFF2C2F33 : 0xFFF0F1F3), null));
+        TextView i = new TextView(this); i.setText(icon); i.setTextSize(24); v.addView(i);
+        TextView a = new TextView(this); a.setText(t); a.setTextSize(16); a.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); a.setPadding(0, (int) (6 * dp), 0, 0); v.addView(a);
+        TextView b = new TextView(this); b.setText(d); b.setTextSize(12.5f); b.setAlpha(0.7f); v.addView(b);
+        v.setClickable(true); v.setOnClickListener(l); v.setMinimumHeight((int) (112 * dp));
+        return v;
     }
 
     private boolean has(String... perms) { for (String p : perms) if (checkSelfPermission(p) != 0) return false; return true; }
@@ -148,8 +194,10 @@ public class MainActivity extends Activity {
 
     private LinearLayout row(View a, View b) {
         LinearLayout r = new LinearLayout(this); r.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-        r.addView(a, lp); r.addView(b, new LinearLayout.LayoutParams(lp));
+        int m = (int) (5 * dp);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1); lp.setMargins(0, m, m, m);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1); lp2.setMargins(m, m, 0, m);
+        r.addView(a, lp); r.addView(b, lp2);
         return r;
     }
 
@@ -194,7 +242,10 @@ public class MainActivity extends Activity {
     }
 
     private TextView label(String s) {
-        TextView t = new TextView(this); t.setText(s); t.setPadding(0, 40, 0, 10); return t;
+        TextView t = new TextView(this); t.setText(s); t.setPadding(0, (int) (18 * dp), 0, (int) (6 * dp));
+        t.setTextSize(s.equals(s.toUpperCase()) ? 12 : 14); t.setAlpha(s.equals(s.toUpperCase()) ? 0.6f : 0.85f);
+        if (s.equals(s.toUpperCase())) t.setLetterSpacing(0.08f);
+        return t;
     }
 
     @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) {
