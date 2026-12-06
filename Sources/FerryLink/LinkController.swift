@@ -97,6 +97,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     // MARK: Phone Files over the link
 
+    /// Test hook (linkTestHook only): scripted Phone Files checks, run by the app.
+    public var filesTestHook: ((String) -> Void)?
+
     public let fs = FsClient()
     /// nil: the phone app is too old to say; false: "All files access" is not allowed yet.
     public private(set) var phoneFiles: Bool?
@@ -829,7 +832,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     @objc func command(_ n: Notification) {
         guard let c = n.object as? String else { return }
         DispatchQueue.main.async { [self] in
-            if c == "ring" { ring() }
+            if c.hasPrefix("files:") { filesTestHook?(String(c.dropFirst(6))) }
+            else if c == "ring" { ring() }
             else if c == "clip" { sendClipboard() }
             else if c == "pair" { linkLog("pairing code: \(server.newPairingCode())") }
             else if c.hasPrefix("sendfile:") { send(file: URL(fileURLWithPath: String(c.dropFirst(9)))) }

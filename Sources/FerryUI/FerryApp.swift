@@ -2,6 +2,7 @@ import AppKit
 import FerryLink
 import FerryCore
 import MTPKit
+import LinkCore
 
 /// The app's entry point.
 public enum FerryApp {
@@ -142,6 +143,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     }, isPresent: { l.fs.isAlive })
                 }
                 l.onFilesChanged = { [weak self] in combined.notify(); self?.controller.devicesChanged() }
+                l.filesTestHook = { [weak self] arg in self?.filesTest(arg) }
             }
             // Phone transfers (Ferry link and Quick Share) in the notch, like USB copies, whenever Ferry isn't in front.
             linkIsland.shouldShow = { !NSApp.isActive }
@@ -343,5 +345,59 @@ final class Automation {
         guard let report else { return }
         try? (lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")).write(to: report, atomically: true, encoding: .utf8)
         NSApp.terminate(nil)
+    }
+}
+
+// MARK: - Phone Files test (test hook only; touches nothing but its own "FerryLinkTest" folder)
+extension AppDelegate {
+    func filesTest(_ arg: String) {
+        let c = controller!
+        func say(_ m: String) { linkLog("files test: " + m) }
+        guard case .ready(let name) = c.state else { say("not ready: \(c.state)"); return }
+        guard let st = c.storages.first else { say("no storage"); return }
+        let root = FolderRef(storage: st.id, handle: MTPSession.root)
+        say("ready: \(name), free \(st.info.freeSpace / 1_000_000) MB")
+        let src = URL(fileURLWithPath: arg)
+        var t0 = Date()
+        c.list(root) { r in
+            guard case .success(let top) = r else { say("list root failed: \(r)"); return }
+            say(String(format: "root listed: %d items in %.0f ms", top.count, Date().timeIntervalSince(t0) * 1000))
+            let finish: (MTPObject) -> Void = { folder in
+                let f = FolderRef(storage: st.id, handle: folder.handle)
+                t0 = Date()
+                let up = c.upload([src], to: f)
+                func waitUp() {
+                    guard let t = up.first else { return }
+                    if !t.isFinished { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: waitUp); return }
+                    let dt = Date().timeIntervalSince(t0)
+                    say(String(format: "upload: %@ in %.2f s (%.1f MB/s)", "\(t.status)", dt, Double(t.size) / dt / 1e6))
+                    c.list(f) { r in
+                        guard case .success(let items) = r, let obj = items.first(where: { $0.name == src.lastPathComponent }) else { say("listing after upload failed"); return }
+                        say("listed: size \(obj.size)")
+                        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ferry-dl-\(UUID().uuidString)")
+                        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                        t0 = Date()
+                        let dl = c.download([obj], into: dir)
+                        func waitDl() {
+                            guard let t = dl.first else { return }
+                            if !t.isFinished { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: waitDl); return }
+                            let dt = Date().timeIntervalSince(t0)
+                            let got = dir.appendingPathComponent(obj.name)
+                            let same = FileManager.default.contentsEqual(atPath: got.path, andPath: src.path)
+                            say(String(format: "download: %@ in %.2f s (%.1f MB/s), identical=%@", "\(t.status)", dt, Double(t.size) / dt / 1e6, same ? "yes" : "NO"))
+                            try? FileManager.default.removeItem(at: dir)
+                            c.rename(obj, to: "renamed.bin") { e in
+                                say("rename: \(e.map { "\($0)" } ?? "ok")")
+                                c.delete([folder]) { e in say("delete folder: \(e.map { "\($0)" } ?? "ok")") }
+                            }
+                        }
+                        waitDl()
+                    }
+                }
+                waitUp()
+            }
+            if let old = top.first(where: { $0.name == "FerryLinkTest" }) { c.delete([old]) { _ in c.makeFolder(named: "FerryLinkTest", in: root) { r in if case .success(let f) = r { finish(f) } else { say("mkdir failed: \(r)") } } } }
+            else { c.makeFolder(named: "FerryLinkTest", in: root) { r in if case .success(let f) = r { finish(f) } else { say("mkdir failed: \(r)") } } }
+        }
     }
 }
