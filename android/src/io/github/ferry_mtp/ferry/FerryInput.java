@@ -393,8 +393,46 @@ public class FerryInput extends AccessibilityService {
     private void startUnlock(String code) {
         android.app.KeyguardManager km = getSystemService(android.app.KeyguardManager.class);
         if (!km.isKeyguardLocked()) { sendUnlock(true, ""); return; }
-        if (keypad() == null) { swipeUp(); h.postDelayed(() -> enterCode(code, 1), 700); }
-        else enterCode(code, 1);
+        // A dark screen has no keypad: wake it first, at the lowest brightness so it barely lights up.
+        long wait = wakeDim() ? 600 : 0;
+        h.postDelayed(() -> {
+            if (keypad() == null) { swipeUp(); h.postDelayed(() -> enterCode(code, 1), 700); }
+            else enterCode(code, 1);
+        }, wait);
+    }
+
+    /** Turns the screen on (dimmed) if it is off. True if it had to. */
+    private boolean wakeDim() {
+        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+        if (pm.isInteractive()) return false;
+        MirrorService.dimScreen(this);
+        android.os.PowerManager.WakeLock w = pm.newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK
+                | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "ferry:unlock");
+        w.acquire(8000);
+        return true;
+    }
+
+    /** Test from the Mac: wake the phone and find its keypad, pressing no key. */
+    static void probeUnlock() {
+        FerryInput f = instance;
+        if (f == null) return;
+        f.h.post(() -> {
+            boolean woke = f.wakeDim();
+            f.h.postDelayed(() -> {
+                if (f.keypad() == null) f.swipeUp();
+                f.h.postDelayed(() -> {
+                    AccessibilityNodeInfo k = f.keypad();
+                    int digits = 0;
+                    AccessibilityNodeInfo root = null;
+                    for (AccessibilityWindowInfo w : f.getWindows()) { AccessibilityNodeInfo r = w.getRoot(); if (r != null && key(r, "5") != null) root = r; }
+                    if (root != null) for (int i = 0; i <= 9; i++) if (key(root, String.valueOf(i)) != null) digits++;
+                    log("unlock probe: woke=" + woke + " screenOn=" + f.getSystemService(android.os.PowerManager.class).isInteractive()
+                            + " keypad=" + (k != null) + " digits=" + digits + "/10"
+                            + (k != null && k.isPassword() ? " passwordField" : "") + (k == null ? " " + f.shape() : ""));
+                    MirrorService.restoreBrightness(f);
+                }, 900);
+            }, woke ? 600 : 0);
+        });
     }
 
     private void swipeUp() {
@@ -477,6 +515,7 @@ public class FerryInput extends AccessibilityService {
         boolean locked = getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
         if (!locked) LinkService.relockWhenDone = true;     // the Mac unlocked it: lock it again when the Mac is done
         log("unlock: " + (locked ? "still locked" : "unlocked"));
+        if (locked) MirrorService.restoreBrightness(this);
         sendUnlock(!locked, locked ? "Wrong PIN or password?" : "");
     }
 
