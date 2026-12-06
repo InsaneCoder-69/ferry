@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.ferry_mtp.ferry" android:versionCode="4" android:versionName="0.3.1">
+    package="io.github.ferry_mtp.ferry" android:versionCode="5" android:versionName="0.3.2">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -55,6 +56,8 @@
         </activity>
         <activity android:name=".MirrorActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".WakeActivity" android:exported="false" android:excludeFromRecents="true"
+            android:taskAffinity="" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".CameraActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".CameraService" android:exported="false" android:foregroundServiceType="camera" />

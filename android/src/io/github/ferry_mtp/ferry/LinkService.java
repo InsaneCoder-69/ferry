@@ -91,6 +91,9 @@ public class LinkService extends Service implements Link.Listener {
         HandlerThread t = new HandlerThread("link"); t.start();
         worker = new Handler(t.getLooper());
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        IntentFilter sf = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        sf.addAction(Intent.ACTION_SCREEN_OFF); sf.addAction(Intent.ACTION_USER_PRESENT);
+        registerReceiver(screen, sf, RECEIVER_NOT_EXPORTED);
         if (isPaired(this)) worker.post(this::connectLoop);
         // Wi-Fi back (or a new network): try at once instead of waiting out the backoff.
         getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
@@ -132,6 +135,7 @@ public class LinkService extends Service implements Link.Listener {
         instance = null;
         if (link != null) link.close();
         unregisterReceiver(battery);
+        try { unregisterReceiver(screen); } catch (Exception ignored) { }
         stopDiscovery();
         super.onDestroy();
     }
@@ -188,6 +192,7 @@ public class LinkService extends Service implements Link.Listener {
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
         send(json("cameras").put2("list", CameraService.list(this)));
+        sendLock();
         main.post(this::startCalls);
         try { l.run(this); } catch (Exception e) { Log.i(TAG, "session ended: " + e); }
         l.close();
@@ -302,6 +307,7 @@ public class LinkService extends Service implements Link.Listener {
             case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y")); break;
             case "in_key": FerryInput.key(m.optString("k")); break;
             case "in_text": FerryInput.text(m.optString("s")); break;
+            case "unlock": FerryInput.unlock(m.optString("code")); break;
             case "input_setup": main.post(this::openInputSetup); break;
             case "mirror_stop": main.post(() -> MirrorService.pause("closed on the Mac")); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
@@ -425,7 +431,7 @@ public class LinkService extends Service implements Link.Listener {
     static final int CAMERA_ASK = 105;
 
     /** Opens an activity from the background when "Display over other apps" allows it; else the posted notification stays. */
-    private void openFromBackground(Intent ask, int notifId) {
+    void openFromBackground(Intent ask, int notifId) {
         if (!android.provider.Settings.canDrawOverlays(this)) { Log.i(TAG, "consent via the notification (no overlay permission)"); return; }
         // Since Android 15 the overlay exemption from background-start limits needs a visible overlay window,
         // so show a 1-pixel transparent one for as long as it takes to open the consent screen.
@@ -445,6 +451,21 @@ public class LinkService extends Service implements Link.Listener {
         }, 150);
     }
     static final int MIRROR_ASK = 103;
+
+    /** Screen on/off and lock changes go to the Mac: a locked phone gets a PIN box on the Mac instead of a black picture. */
+    private final BroadcastReceiver screen = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            sendLock();
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) { MirrorService ms = MirrorService.instance; if (ms != null) ms.screenWentOff(); }
+            if (Intent.ACTION_USER_PRESENT.equals(i.getAction())) { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); }
+        }
+    };
+
+    void sendLock() {
+        android.app.KeyguardManager km = getSystemService(android.app.KeyguardManager.class);
+        send(json("lock_state").put2("locked", km.isKeyguardLocked()).put2("secure", km.isDeviceSecure())
+                .put2("screen", getSystemService(android.os.PowerManager.class).isInteractive()));
+    }
 
     /** The Mac asked for control but the control service is off: open its switch (and say so in a notification). */
     private void openInputSetup() {

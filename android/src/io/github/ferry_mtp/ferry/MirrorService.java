@@ -40,6 +40,7 @@ public class MirrorService extends Service {
     private volatile byte[] config;          // SPS+PPS of the current stream, resent when the Mac asks for a keyframe
     private int w, h, rot = -1;
     private boolean stopping, paused;
+    private android.os.PowerManager.WakeLock wake;
     private String stopReason = "stopped";
 
     private final DisplayManager.DisplayListener rotation = new DisplayManager.DisplayListener() {
@@ -68,6 +69,7 @@ public class MirrorService extends Service {
             }, main);
             getSystemService(DisplayManager.class).registerDisplayListener(rotation, main);
             reconfigureIfNeeded();
+            holdScreen();
         } catch (Exception e) {
             Log.w(TAG, "mirror: start failed", e);
             stopReason = "could not start: " + e.getMessage();
@@ -182,6 +184,7 @@ public class MirrorService extends Service {
     private void pauseCapture(String why) {
         if (paused || stopping) return;
         paused = true;
+        releaseScreen();
         stopEncoder();
         if (vd != null) vd.setSurface(null);
         FerryInput.log("mirror: paused (" + why + "), capture kept for next time");
@@ -196,7 +199,35 @@ public class MirrorService extends Service {
         w = h = 0;
         notifyState("Showing your screen on your Mac");
         reconfigureIfNeeded();
+        holdScreen();
         return true;
+    }
+
+    /**
+     * A dark screen captures as black, so while the Mac is showing the phone its screen stays on (dimmed: the backlight
+     * only, the picture sent to the Mac is unaffected), and is woken again if it goes off.
+     */
+    private void holdScreen() {
+        if (paused || stopping || projection == null) return;
+        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+        if (wake != null && wake.isHeld()) wake.release();
+        wake = pm.newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "ferry:mirror");
+        wake.acquire(6 * 60 * 60 * 1000L);
+        main.postDelayed(() -> {
+            if (paused || stopping || pm.isInteractive()) return;
+            FerryInput.log("mirror: screen still off, waking it");
+            LinkService s = LinkService.instance;
+            Intent w = new Intent(this, WakeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (s != null) s.openFromBackground(w, 0); else try { startActivity(w); } catch (Exception ignored) { }
+        }, 700);
+    }
+
+    private void releaseScreen() { if (wake != null && wake.isHeld()) wake.release(); wake = null; }
+
+    void screenWentOff() {
+        if (paused || stopping || projection == null) return;
+        FerryInput.log("mirror: screen turned off while the Mac shows it, waking it");
+        main.postDelayed(this::holdScreen, 300);
     }
 
     private void notifyState(String title) {
@@ -216,6 +247,7 @@ public class MirrorService extends Service {
     @Override public void onDestroy() {
         stopping = true;
         instance = null;
+        releaseScreen();
         getSystemService(DisplayManager.class).unregisterDisplayListener(rotation);
         stopEncoder();
         if (vd != null) { vd.release(); vd = null; }

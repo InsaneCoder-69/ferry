@@ -285,6 +285,170 @@ public class FerryInput extends AccessibilityService {
         n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
     }
 
+    // ------------------------------------------------------------------ unlocking from the Mac
+
+    /**
+     * The phone is locked and the Mac's user typed the PIN or password into Ferry's box on the Mac: bring up the
+     * lock screen's keypad and enter it there, the same keys a finger would press. The code is never stored or logged.
+     */
+    static void unlock(String code) {
+        FerryInput f = instance;
+        if (f == null) { sendUnlock(false, "Turn on Ferry: use from Mac on the phone first"); return; }
+        f.h.post(() -> f.startUnlock(code));
+    }
+
+    private void startUnlock(String code) {
+        android.app.KeyguardManager km = getSystemService(android.app.KeyguardManager.class);
+        if (!km.isKeyguardLocked()) { sendUnlock(true, ""); return; }
+        if (keypad() == null) { swipeUp(); h.postDelayed(() -> enterCode(code, 1), 700); }
+        else enterCode(code, 1);
+    }
+
+    private void swipeUp() {
+        Point p = new Point();
+        getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
+        Path path = new Path();
+        path.moveTo(p.x / 2f, p.y * 0.85f);
+        path.lineTo(p.x / 2f, p.y * 0.30f);
+        dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path, 0, 220)).build(), null, h);
+    }
+
+    /** The lock screen's PIN/password entry: the password field, or the "5" key of the PIN pad. */
+    private AccessibilityNodeInfo keypad() {
+        for (AccessibilityWindowInfo w : getWindows()) {
+            AccessibilityNodeInfo r = w.getRoot();
+            if (r == null) continue;
+            AccessibilityNodeInfo n = find(r, x -> x.isPassword() && x.isEditable());
+            if (n != null) return n;
+            n = key(r, "5");
+            if (n != null) return n;
+        }
+        return null;
+    }
+
+    private void enterCode(String code, int attempt) {
+        AccessibilityNodeInfo pw = null;
+        AccessibilityNodeInfo root = null;
+        for (AccessibilityWindowInfo w : getWindows()) {
+            AccessibilityNodeInfo r = w.getRoot();
+            if (r == null) continue;
+            AccessibilityNodeInfo n = find(r, x -> x.isPassword() && x.isEditable());
+            if (n != null) { pw = n; root = r; break; }
+            if (key(r, "5") != null) { root = r; break; }
+        }
+        if (root == null) {
+            if (attempt < 3) { swipeUp(); h.postDelayed(() -> enterCode(code, attempt + 1), 800); return; }
+            log("unlock: no keypad on the lock screen; " + shape());
+            sendUnlock(false, "Couldn't find the phone's keypad");
+            return;
+        }
+        if (pw != null && !code.chars().allMatch(Character::isDigit) || pw != null && key(root, "5") == null) {
+            Bundle b = new Bundle();
+            b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, code);
+            pw.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            pw.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+            if (!pw.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) pressEnter(root);
+            h.postDelayed(this::checkUnlocked, 1200);
+            return;
+        }
+        final AccessibilityNodeInfo pad = root;
+        for (int i = 0; i < code.length(); i++) {
+            String d = String.valueOf(code.charAt(i));
+            if (key(pad, d) == null) { log("unlock: the keypad has no key for one of the characters; " + shape()); sendUnlock(false, "The phone's keypad doesn't match"); return; }
+        }
+        typeKeys(pad, code, 0);
+    }
+
+    private void typeKeys(AccessibilityNodeInfo pad, String code, int i) {
+        if (i == code.length()) {
+            h.postDelayed(() -> {
+                android.app.KeyguardManager km = getSystemService(android.app.KeyguardManager.class);
+                if (km.isKeyguardLocked()) pressEnter(pad);       // PINs that don't confirm by themselves
+                h.postDelayed(this::checkUnlocked, 1000);
+            }, 350);
+            return;
+        }
+        AccessibilityNodeInfo k = key(pad, String.valueOf(code.charAt(i)));
+        if (k != null) k.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        h.postDelayed(() -> typeKeys(pad, code, i + 1), 70);
+    }
+
+    private void pressEnter(AccessibilityNodeInfo root) {
+        for (String t : new String[]{"Enter", "OK", "Done", "Confirm", "Unlock", "Go", "Next"}) {
+            AccessibilityNodeInfo k = key(root, t);
+            if (k != null) { k.performAction(AccessibilityNodeInfo.ACTION_CLICK); return; }
+        }
+    }
+
+    private void checkUnlocked() {
+        boolean locked = getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
+        log("unlock: " + (locked ? "still locked" : "unlocked"));
+        sendUnlock(!locked, locked ? "Wrong PIN or password?" : "");
+    }
+
+    private static void sendUnlock(boolean ok, String why) {
+        LinkService s = LinkService.instance;
+        if (s != null) s.send(LinkService.json("unlock_result").put2("ok", ok).put2("why", why));
+    }
+
+    /** A clickable node whose text or description is exactly t (case-insensitive), or whose own label starts with it. */
+    private static AccessibilityNodeInfo key(AccessibilityNodeInfo root, String t) {
+        return find(root, n -> {
+            CharSequence x = n.getText(), d = n.getContentDescription();
+            boolean match = (x != null && x.toString().trim().equalsIgnoreCase(t))
+                    || (d != null && (d.toString().trim().equalsIgnoreCase(t) || d.toString().trim().startsWith(t + ",") || d.toString().trim().startsWith(t + " ")));
+            if (!match) return false;
+            AccessibilityNodeInfo c = n;
+            while (c != null && !c.isClickable()) c = c.getParent();
+            return c != null;
+        }, true);
+    }
+
+    private interface Test { boolean ok(AccessibilityNodeInfo n); }
+    private static AccessibilityNodeInfo find(AccessibilityNodeInfo r, Test t) { return find(r, t, false); }
+    /** Depth-first search; with clickableParent the match is returned as its nearest clickable ancestor. */
+    private static AccessibilityNodeInfo find(AccessibilityNodeInfo r, Test t, boolean clickableParent) {
+        if (r == null) return null;
+        java.util.ArrayDeque<AccessibilityNodeInfo> q = new java.util.ArrayDeque<>();
+        q.add(r);
+        int seen = 0;
+        while (!q.isEmpty() && seen++ < 2000) {
+            AccessibilityNodeInfo n = q.poll();
+            if (t.ok(n)) {
+                if (!clickableParent) return n;
+                AccessibilityNodeInfo c = n;
+                while (c != null && !c.isClickable()) c = c.getParent();
+                return c;
+            }
+            for (int i = 0; i < n.getChildCount(); i++) { AccessibilityNodeInfo c = n.getChild(i); if (c != null) q.add(c); }
+        }
+        return null;
+    }
+
+    /** What the lock screen looks like, for the log: view ids and short labels only (never notification text). */
+    private String shape() {
+        StringBuilder b = new StringBuilder();
+        for (AccessibilityWindowInfo w : getWindows()) {
+            AccessibilityNodeInfo r = w.getRoot();
+            if (r == null) continue;
+            b.append("{").append(r.getPackageName()).append(": ");
+            java.util.ArrayDeque<AccessibilityNodeInfo> q = new java.util.ArrayDeque<>();
+            q.add(r);
+            int seen = 0;
+            while (!q.isEmpty() && seen++ < 400 && b.length() < 2500) {
+                AccessibilityNodeInfo n = q.poll();
+                CharSequence x = n.getText(), d = n.getContentDescription();
+                String id = n.getViewIdResourceName();
+                String lab = x != null && x.length() <= 8 ? x.toString() : d != null && d.length() <= 12 ? d.toString() : null;
+                if (id != null || (lab != null && n.isClickable()))
+                    b.append(id == null ? "" : id.replaceAll(".*:id/", "")).append(lab == null ? "" : "=" + lab).append(n.isClickable() ? "*" : "").append(n.isPassword() ? "(pw)" : "").append(' ');
+                for (int i = 0; i < n.getChildCount(); i++) { AccessibilityNodeInfo c = n.getChild(i); if (c != null) q.add(c); }
+            }
+            b.append("} ");
+        }
+        return b.toString();
+    }
+
     /** Logs here and on the Mac (Ferry's log), so it can be read without a cable. */
     static void log(String m) {
         Log.i(TAG, m);
