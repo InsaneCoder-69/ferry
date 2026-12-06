@@ -715,6 +715,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 }
             }
             else if c == "mirrorclose" { mirror?.close() }
+            else if c.hasPrefix("mirrorlat:") {
+                let v = c.dropFirst(10).split(separator: ",").compactMap { Double($0) }
+                if v.count == 2 { mirror?.latencyTest(v[0], v[1]) }
+            }
             else if c.hasPrefix("mirrorsnap:") { mirror?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "mirror_key"]) }
             else if c == "mirrorstats" {
                 linkLog("mirror stats: open=\(mirror != nil) shown=\(mirror?.framesShown ?? 0) dropped=\(mirror?.framesDropped ?? 0) size=\(mirror?.feed.size ?? .zero) layer=\(mirror?.view.display.status.rawValue ?? -1) usb=\(mirror?.hid.available ?? false) subtitle=\(mirror?.window?.subtitle ?? "")")

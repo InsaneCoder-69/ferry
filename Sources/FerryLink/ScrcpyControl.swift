@@ -356,6 +356,10 @@ final class ScrcpyControl {
         }
     }
 
+    /// Turns the phone's physical display off or on; mirroring and input keep working (scrcpy SET_DISPLAY_POWER).
+    /// The server restores the display when the session ends (cleanup=true).
+    func setDisplayPower(_ on: Bool) { enqueue([10, on ? 1 : 0]) }
+
     /// The Android BACK key: a press and a release (BACK_OR_SCREEN_ON, as scrcpy sends it).
     func back() {
         enqueue(Self.backBytes(down: true))
