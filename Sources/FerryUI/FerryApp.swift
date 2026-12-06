@@ -1,4 +1,5 @@
 import AppKit
+import FerryLink
 import FerryCore
 import MTPKit
 
@@ -98,6 +99,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         self.env = env
     }
     private var automation: Automation?
+    /// The phone link (menu-bar item). Off in test modes and when not running from the app bundle.
+    private var link: LinkController?
     private var terminating = false
     private var skipQuitQuestion = false
 
@@ -122,9 +125,29 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         wc.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         controller.start()
+        if automation == nil, Bundle.main.bundleIdentifier != nil, env["FERRY_NO_LINK"] == nil {
+            link = LinkController(openFerryWindow: { [weak self] in self?.showFilesWindow() })
+            link?.start()
+            // With the link running, closing the window keeps Ferry in the menu bar (no Dock icon).
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: wc.window, queue: .main) { _ in
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
     }
 
-    public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func showFilesWindow() {
+        NSApp.setActivationPolicy(.regular)
+        wc.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Opening Ferry again (Spotlight, Launchpad, Finder) while it runs in the menu bar brings back its window.
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showFilesWindow() }
+        return true
+    }
+
+    public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { link == nil }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let controller else { return .terminateNow }

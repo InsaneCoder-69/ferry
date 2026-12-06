@@ -1,0 +1,40 @@
+package io.github.ferry_mtp.ferry;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.provider.Telephony;
+import android.telephony.SmsMessage;
+import android.util.Log;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * One-time codes from incoming SMS go to the Mac as a "Copy code" banner. Android 15+ hides codes in notification
+ * text, so the ordinary notification mirror shows them redacted; reading the SMS itself (RECEIVE_SMS, user-granted) does not.
+ * Nothing else from the SMS is sent: the notification mirror already shows the message.
+ */
+public class SmsReceiver extends BroadcastReceiver {
+    // A 4-8 digit group (optionally split as 123-456 or 123 456) in a message that talks about a code.
+    private static final Pattern HINT = Pattern.compile("(?iU)\\b(otp|code|passcode|password|verification|verify|pin|one[- ]time|कोड|ओटीपी)\\b");
+    private static final Pattern CODE = Pattern.compile("(?<![\\d₹$.,])(\\d{3}[- ]\\d{3}|\\d{4,8})(?![\\d.,]\\d)");
+
+    @Override public void onReceive(Context c, Intent i) {
+        if (!Telephony.Sms.Intents.SMS_RECEIVED_ACTION.equals(i.getAction())) return;
+        SmsMessage[] parts = Telephony.Sms.Intents.getMessagesFromIntent(i);
+        if (parts == null || parts.length == 0) return;
+        StringBuilder body = new StringBuilder();
+        for (SmsMessage p : parts) body.append(p.getMessageBody());
+        String code = findCode(body.toString());
+        if (code == null) return;
+        LinkService s = LinkService.instance;
+        Log.i(LinkService.TAG, "sms: one-time code found (" + code.length() + " digits)" + (s == null ? ", no link" : ""));
+        if (s != null) s.send(LinkService.json("otp").put2("code", code).put2("from", parts[0].getDisplayOriginatingAddress()));
+    }
+
+    static String findCode(String body) {
+        if (!HINT.matcher(body).find()) return null;
+        Matcher m = CODE.matcher(body);
+        return m.find() ? m.group(1).replaceAll("[- ]", "") : null;
+    }
+}

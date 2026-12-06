@@ -33,6 +33,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Ferry connects to your paired Android phone on this network for clipboard, notifications and files.</string>
+    <key>NSBonjourServices</key><array><string>_ferrylink._tcp</string></array>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 The $NAME authors.</string>
 </dict>
 </plist>

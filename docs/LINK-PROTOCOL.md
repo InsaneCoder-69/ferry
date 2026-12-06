@@ -1,0 +1,76 @@
+# Ferry Link wire protocol, version 1
+
+The Mac listens on TCP port **47130** and advertises Bonjour `_ferrylink._tcp`. The phone connects. Byte order is big-endian throughout.
+
+## Framing
+
+Every frame is `[u32 length][body]`, where `length` counts the body only. Maximum body size: 2 MiB. A larger frame closes the connection.
+
+## Handshake (plaintext JSON bodies)
+
+1. Phone → Mac: `{"v":1,"mode":"pair"|"resume","id":<phoneId>,"name":<str>,"ek":<b64 32 bytes>}`
+2. Mac → Phone: `{"v":1,"id":<macId>,"name":<str>,"ek":<b64>,"auth":<b64 HMAC>}`, or `{"err":<reason>}` followed by close.
+3. Phone → Mac: `{"auth":<b64 HMAC>}`
+
+The Mac drops any connection that has not finished the handshake within 10 seconds.
+
+**Masked keys in pair mode.** The `ek` fields carry X25519 ephemeral public keys. In resume mode they are sent as they are. In pair mode each side masks its key with a pad derived from the code, as in EKE:
+
+- `wire = (ek with bit 255 set at random) XOR HKDF(code, label)`. The label is `"pw-p2m"` for the phone's key and `"pw-m2p"` for the Mac's.
+- The receiver XORs with the same pad, then clears bit 255. X25519 ignores that bit, so randomizing it hides nothing and reveals nothing.
+
+Why: if the keys travelled in the clear, the Mac's `auth` tag would let anyone who connected while a code was showing find the 6-digit code offline in about 5 seconds, and then pair. This was measured against an earlier build. With masked keys, a wrong guess yields a public key whose Diffie-Hellman result nobody knows. An attacker therefore gets exactly one online guess per code, and the code is burned by any attempt.
+
+Remaining weakness: an honest X25519 key is always on the curve, never on its twist. Each observed transcript therefore rules out about half of the candidate codes. An active man-in-the-middle still has to commit to a single guess per pairing, which is about 1 in 500,000. Elligator 2 encoding would remove this; it is not available in CryptoKit or Android's platform APIs.
+
+Key derivation. HKDF-SHA256 throughout, with salt `"ferrylink-v1"` (UTF-8) and 32-byte outputs:
+
+- `dh = X25519(own ephemeral private, peer ephemeral public)`, raw 32 bytes.
+- `ikm = dh ‖ code` in pair mode, where `code` is the 6-digit pairing code as UTF-8.
+- `ikm = LT ‖ dh` in resume mode, where `LT` is the 32-byte long-term secret stored at pairing.
+- `kAuth = HKDF(ikm, "auth")`, `kP2M = HKDF(ikm, "p2m")`, `kM2P = HKDF(ikm, "m2p")`.
+- In pair mode only: `LT = HKDF(ikm, "lt")`. Both sides store it, keyed by the peer's id.
+- `T = ekPhone ‖ ekMac`. The Mac's auth is `HMAC-SHA256(kAuth, "mac" ‖ T)` and the phone's is `HMAC-SHA256(kAuth, "phone" ‖ T)`. Both are verified in constant time.
+
+Each session uses fresh ephemeral keys, so session keys are forward-secret with respect to `LT`. An attacker without the code (pair) or `LT` (resume) cannot produce a valid auth.
+
+## Encrypted frames (after step 3)
+
+Body: `nonce(12) ‖ AES-256-GCM ciphertext ‖ tag(16)`. The nonce is 4 zero bytes followed by a u64 counter, which starts at 0 in each direction and increases by 1 per frame. The receiver requires the exact next counter.
+
+The plaintext's first byte is its type:
+
+- `0x01`: a UTF-8 JSON message.
+- `0x02`: a file chunk, `u32 fileId ‖ data` (at most 256 KiB of data).
+- `0x03`: a screen-mirror video frame, phone → Mac: `u8 flags ‖ u64 ptsMicros ‖ H.264 Annex B`. flags: 1 = stream header (SPS + PPS), 2 = keyframe.
+
+## Messages (`"t"` field)
+
+| t | Direction | Fields |
+|---|---|---|
+| `welcome` | Mac→phone | `paired` (bool) |
+| `info` | phone→Mac | `model`, `android` |
+| `battery` | phone→Mac | `level` (0–100), `charging` |
+| `clip` | both | `text` |
+| `notif` | phone→Mac | `key`, `app`, `appName`, `title`, `text`, `reply` (bool) |
+| `notif_rm` | phone→Mac | `key` |
+| `reply` | Mac→phone | `key`, `text` |
+| `dismiss` | Mac→phone | `key` |
+| `ring` | Mac→phone | |
+| `file` | both | `id`, `name`, `size`, then 0x02 chunks |
+| `file_end` | both | `id` |
+| `mirror_start` | Mac→phone | Mac's mirror window opened. The phone asks the user (Android requires consent per session) |
+| `mirror_stop` | Mac→phone | window closed |
+| `mirror_key` | Mac→phone | decoder lost sync: resend the stream header and a keyframe |
+| `mirror_state` | phone→Mac | `state`: `asking`, `on` (with `w`, `h`, `rot` = Surface.ROTATION_*), `off` (with `reason`) |
+| `otp` | phone→Mac | `code`, `from`: a one-time code read from an incoming SMS |
+| `sms_send` | Mac→phone | `to`, `text`, `id` |
+| `sms_result` | phone→Mac | `id`, `ok`, `error` |
+| `ping` | both | the Mac sends one every 10 s and drops the connection after 30 s without hearing from the phone; the phone sends one every 25 s and drops it after 30 s of silence from the Mac |
+| `pong` | phone→Mac | the phone's answer to each `ping` |
+
+Unknown `t` values are ignored, never treated as an error.
+
+## USB control (not on the link)
+
+Mouse and keyboard control goes over the USB cable, not the network: the Mac registers three HID devices on the phone with Android Open Accessory 2.0 (`ACCESSORY_REGISTER_HID` = 54, `SET_HID_REPORT_DESC` = 56, `SEND_HID_EVENT` = 57, `UNREGISTER_HID` = 55): a one-finger touchscreen (absolute 0–32767, the phone's natural orientation), a boot keyboard, and a consumer-control device (Home 0x223, Back 0x224). No phone app, ADB or permission is involved, and MTP keeps working. Ids are random per run: re-registering an id the phone still held wedged this phone's USB stack in testing.

@@ -1,0 +1,57 @@
+package io.github.ferry_mtp.ferry;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.widget.Toast;
+import java.util.ArrayList;
+
+/**
+ * Invisible activity. Android 10+ lets only the focused app read the clipboard, so this briefly takes focus,
+ * reads it and hands it to LinkService. Also the share target: text goes to the Mac clipboard, files to its Downloads.
+ */
+public class ClipActivity extends Activity {
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        Intent i = getIntent();
+        String a = i.getAction();
+        if (Intent.ACTION_SEND.equals(a) || Intent.ACTION_SEND_MULTIPLE.equals(a)) {
+            ArrayList<Uri> uris = new ArrayList<>();
+            if (Intent.ACTION_SEND_MULTIPLE.equals(a)) {
+                ArrayList<Uri> l = i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class);
+                if (l != null) uris.addAll(l);
+            } else {
+                Uri u = i.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+                if (u != null) uris.add(u);
+            }
+            if (!uris.isEmpty()) {
+                for (Uri u : uris) startService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_SEND_FILE)
+                        .setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                toast(uris.size() == 1 ? "Sending to Mac…" : "Sending " + uris.size() + " files to Mac…");
+            } else {
+                CharSequence t = i.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (t != null) { sendText(t.toString()); toast("Copied to Mac"); }
+            }
+            finish();
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus || isFinishing()) return;
+        ClipData c = getSystemService(ClipboardManager.class).getPrimaryClip();
+        CharSequence t = c != null && c.getItemCount() > 0 ? c.getItemAt(0).coerceToText(this) : null;
+        if (t != null && t.length() > 0) { sendText(t.toString()); toast("Clipboard sent to Mac"); }
+        else toast("Clipboard is empty");
+        finish();
+    }
+
+    private void sendText(String t) {
+        startService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_SEND_TEXT).putExtra("text", t));
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+}

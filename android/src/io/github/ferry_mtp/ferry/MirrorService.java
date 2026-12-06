@@ -1,0 +1,190 @@
+package io.github.ferry_mtp.ferry;
+
+import android.app.Notification;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Point;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.Log;
+import android.view.Display;
+import android.view.Surface;
+import java.nio.ByteBuffer;
+
+/**
+ * Screen mirror to the Mac: MediaProjection → VirtualDisplay → MediaCodec H.264 (surface input) → link frames of type 0x03.
+ * Runs only while the Mac's mirror window is open; Android shows its own "sharing" indicator throughout.
+ */
+public class MirrorService extends Service {
+    static final String TAG = LinkService.TAG;
+    static volatile MirrorService instance;
+    static final int MAX_SIDE = 1920, BITRATE = 6_000_000;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private MediaProjection projection;
+    private VirtualDisplay vd;
+    private MediaCodec codec;
+    private Thread drain;
+    private volatile boolean draining;
+    private volatile byte[] config;          // SPS+PPS of the current stream, resent when the Mac asks for a keyframe
+    private int w, h, rot = -1;
+    private boolean stopping;
+    private String stopReason = "stopped";
+
+    private final DisplayManager.DisplayListener rotation = new DisplayManager.DisplayListener() {
+        public void onDisplayAdded(int id) { }
+        public void onDisplayRemoved(int id) { }
+        public void onDisplayChanged(int id) { if (id == Display.DEFAULT_DISPLAY) main.post(MirrorService.this::reconfigureIfNeeded); }
+    };
+
+    @Override public IBinder onBind(Intent i) { return null; }
+
+    @Override public int onStartCommand(Intent i, int flags, int startId) {
+        if (i == null || projection != null) return START_NOT_STICKY;
+        PendingIntent stop = PendingIntent.getService(this, 4, new Intent(this, MirrorService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+        if ("stop".equals(i.getAction())) { stopReason = "stopped on phone"; stopSelf(); return START_NOT_STICKY; }
+        startForeground(3, new Notification.Builder(this, LinkService.CH_LINK)
+                .setSmallIcon(android.R.drawable.ic_menu_slideshow).setContentTitle("Showing your screen on your Mac")
+                .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).setOngoing(true).build(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        instance = this;
+        getSystemService(android.app.NotificationManager.class).cancel(LinkService.MIRROR_ASK);
+        try {
+            Intent data = i.getParcelableExtra("data", Intent.class);
+            projection = getSystemService(MediaProjectionManager.class).getMediaProjection(i.getIntExtra("code", 0), data);
+            projection.registerCallback(new MediaProjection.Callback() {
+                @Override public void onStop() { Log.i(TAG, "mirror: projection stopped by Android"); stopReason = "phone stopped sharing"; stopSelf(); }
+            }, main);
+            getSystemService(DisplayManager.class).registerDisplayListener(rotation, main);
+            reconfigureIfNeeded();
+        } catch (Exception e) {
+            Log.w(TAG, "mirror: start failed", e);
+            stopReason = "could not start: " + e.getMessage();
+            stopSelf();
+        }
+        return START_NOT_STICKY;
+    }
+
+    /** (Re)starts the encoder at the display's current size and rotation. Called at start and on every display change. */
+    private void reconfigureIfNeeded() {
+        if (projection == null || stopping) return;
+        Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        Point p = new Point();
+        d.getRealSize(p);
+        int r = d.getRotation();
+        float s = Math.min(1f, (float) MAX_SIDE / Math.max(p.x, p.y));
+        int nw = Math.round(p.x * s / 8) * 8, nh = Math.round(p.y * s / 8) * 8;
+        if (nw == w && nh == h && r == rot && codec != null) return;
+        stopEncoder();
+        w = nw; h = nh; rot = r;
+        try {
+            MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
+            f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            f.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
+            f.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
+            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
+            f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000);   // a still screen still refreshes the Mac
+            f.setInteger(MediaFormat.KEY_PRIORITY, 0);                         // realtime
+            f.setInteger(MediaFormat.KEY_LATENCY, 1);
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            Surface in = codec.createInputSurface();
+            codec.start();
+            int dpi = getResources().getDisplayMetrics().densityDpi;
+            if (vd == null) vd = projection.createVirtualDisplay("Ferry mirror", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, in, null, null);
+            else { vd.resize(w, h, dpi); vd.setSurface(in); }
+            MediaCodec c = codec;
+            draining = true;
+            drain = new Thread(() -> drainLoop(c), "mirror-drain");
+            drain.start();
+            Log.i(TAG, "mirror: encoding " + w + "x" + h + " rotation " + rot);
+            send(LinkService.json("mirror_state").put2("state", "on").put2("w", w).put2("h", h).put2("rot", rot));
+        } catch (Exception e) {
+            Log.w(TAG, "mirror: encoder failed", e);
+            stopReason = "encoder failed: " + e.getMessage();
+            stopSelf();
+        }
+    }
+
+    private void drainLoop(MediaCodec c) {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        long frames = 0, bytes = 0, t0 = System.nanoTime();
+        while (draining) {
+            int idx;
+            try { idx = c.dequeueOutputBuffer(info, 100_000); } catch (Exception e) { break; }
+            if (idx < 0) continue;
+            ByteBuffer b = c.getOutputBuffer(idx);
+            byte[] data = new byte[info.size];
+            if (b != null) { b.position(info.offset); b.get(data); }
+            try { c.releaseOutputBuffer(idx, false); } catch (Exception ignored) { }
+            int flags;
+            if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) { config = data; flags = 1; }
+            else flags = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 ? 2 : 0;
+            if (data.length == 0) continue;
+            LinkService s = LinkService.instance;
+            if (s == null || !s.sendVideo(flags, info.presentationTimeUs, data)) {
+                if (draining) main.post(() -> { stopReason = "Mac disconnected"; stopSelf(); });
+                break;
+            }
+            frames++; bytes += data.length;
+            long now = System.nanoTime();
+            if (now - t0 > 10_000_000_000L) {
+                Log.i(TAG, String.format("mirror: %.1f fps, %.2f Mbit/s", frames / ((now - t0) / 1e9), bytes * 8 / ((now - t0) / 1e9) / 1e6));
+                frames = 0; bytes = 0; t0 = now;
+            }
+        }
+    }
+
+    /** The Mac lost or dropped frames: send the stream header again and force a keyframe. */
+    void requestKeyframe() {
+        byte[] c = config;
+        LinkService s = LinkService.instance;
+        if (c != null && s != null) s.sendVideo(1, 0, c);
+        MediaCodec m = codec;
+        if (m != null) {
+            Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            try { m.setParameters(p); } catch (Exception ignored) { }
+        }
+    }
+
+    private void stopEncoder() {
+        draining = false;
+        if (drain != null) { try { drain.join(500); } catch (InterruptedException ignored) { } drain = null; }
+        if (codec != null) {
+            try { codec.stop(); } catch (Exception ignored) { }
+            codec.release();
+            codec = null;
+        }
+        config = null;
+    }
+
+    static void stop(String why) {
+        MirrorService m = instance;
+        if (m != null) { m.stopReason = why; m.stopSelf(); }
+    }
+
+    private void send(LinkService.JSONX m) { LinkService s = LinkService.instance; if (s != null) s.send(m); }
+
+    @Override public void onDestroy() {
+        stopping = true;
+        instance = null;
+        getSystemService(DisplayManager.class).unregisterDisplayListener(rotation);
+        stopEncoder();
+        if (vd != null) { vd.release(); vd = null; }
+        if (projection != null) { projection.stop(); projection = null; }
+        Log.i(TAG, "mirror: off (" + stopReason + ")");
+        send(LinkService.json("mirror_state").put2("state", "off").put2("reason", stopReason));
+        super.onDestroy();
+    }
+}

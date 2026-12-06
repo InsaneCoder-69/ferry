@@ -17,8 +17,14 @@ let package = Package(
 
         // App, headless layer: device states, hot-plug, transfer queue, confinement. No views.
         .target(name: "FerryCore", dependencies: ["MTPKit"]),
+        // Phone link: wire protocol, crypto, TCP server (docs/LINK-PROTOCOL.md). No UI.
+        .target(name: "LinkCore"),
+        // Continuity side of the app: menu-bar item, clipboard, notifications, files, ring, lock.
+        .target(name: "FerryLink", dependencies: ["LinkCore"], linkerSettings: [.linkedFramework("AVFoundation"), .linkedFramework("CoreMedia"),
+                                                                    .linkedFramework("IOUSBHost"), .linkedFramework("IOKit"),
+                                                                    .linkedFramework("VideoToolbox"), .linkedFramework("CoreImage")]),
         // App, AppKit views and controllers.
-        .target(name: "FerryUI", dependencies: ["FerryCore"], linkerSettings: [.linkedFramework("AppKit")]),
+        .target(name: "FerryUI", dependencies: ["FerryCore", "FerryLink"], linkerSettings: [.linkedFramework("AppKit")]),
         // App executable (bundled into Ferry.app by scripts/bundle.sh).
         .executableTarget(name: "Ferry", dependencies: ["FerryUI"]),
 

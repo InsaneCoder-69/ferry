@@ -1,0 +1,246 @@
+import Foundation
+import Network
+import CryptoKit
+
+public func linkLog(_ s: String) {
+    let line = "\(ISO8601DateFormatter().string(from: Date())) \(s)\n"
+    FileHandle.standardError.write(Data(line.utf8))
+}
+
+/// Where long-term pairing secrets live. Kept behind a protocol so it can move to the Keychain.
+public protocol PairStore: AnyObject {
+    func secret(for phoneId: String) -> Data?
+    func save(phoneId: String, name: String, secret: Data)
+}
+
+/// Accepts phone connections (Mac listens, phone connects; see PROTOCOL.md).
+public final class LinkServer {
+    public static let port: UInt16 = 47130
+    public let queue = DispatchQueue(label: "ferrylink.net")
+    public let macId: String
+    public let macName: String
+    let store: PairStore
+    var listener: NWListener?
+    var code: (value: String, expires: Date)?
+    public var onSession: ((Session) -> Void)?
+    public var onPaired: ((String) -> Void)?
+
+    public init(macId: String, macName: String, store: PairStore) {
+        self.macId = macId; self.macName = macName; self.store = store
+    }
+
+    public func start() throws {
+        let l = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: Self.port)!)
+        l.service = NWListener.Service(name: macName, type: "_ferrylink._tcp")
+        l.stateUpdateHandler = { linkLog("listener: \($0)") }
+        l.newConnectionHandler = { [weak self] c in
+            guard let self else { return }
+            let s = Session(conn: c, server: self)
+            s.start()
+        }
+        l.start(queue: queue)
+        listener = l
+    }
+
+    /// A fresh single-use 6-digit code, valid for 2 minutes.
+    public func newPairingCode() -> String {
+        let v = String(format: "%06d", Int.random(in: 0...999_999))
+        queue.sync { code = (v, Date().addingTimeInterval(120)) }
+        return v
+    }
+
+    func takeCode() -> String? {
+        defer { code = nil }   // single use: any attempt, good or bad, burns it
+        guard let c = code, c.expires > Date() else { return nil }
+        return c.value
+    }
+}
+
+public final class Session {
+    let conn: NWConnection
+    unowned let server: LinkServer
+    var tx: FrameCipher?
+    var rx: FrameCipher?
+    var lastRx = Date()
+    var timer: DispatchSourceTimer?
+    var closed = false
+    /// Keeps the session alive from accept until close (nothing else owns it during the handshake).
+    private var retainSelf: Session?
+    public private(set) var peerId = ""
+    public private(set) var peerName = ""
+    public var onMessage: (([String: Any]) -> Void)?
+    public var onChunk: ((UInt32, Data) -> Void)?
+    /// Screen-mirror frames (type 0x03): flags (1 = stream header, 2 = keyframe) and H.264 Annex B data.
+    public var onVideo: ((UInt8, Data) -> Void)?
+    public var onClose: ((String) -> Void)?
+
+    init(conn: NWConnection, server: LinkServer) { self.conn = conn; self.server = server }
+
+    func start() {
+        retainSelf = self
+        conn.stateUpdateHandler = { [weak self] st in
+            if case .failed(let e) = st { self?.close("failed: \(e)") }
+            if case .cancelled = st { self?.close("cancelled") }
+        }
+        conn.start(queue: server.queue)
+        // A peer that has not finished the handshake within 10 s is dropped.
+        server.queue.asyncAfter(deadline: .now() + 10) { [weak self] in
+            if let self, self.tx == nil { self.close("handshake timeout") }
+        }
+        readFrame { [weak self] body in self?.handshake1(body) }
+    }
+
+    // MARK: framing
+
+    func readFrame(_ done: @escaping (Data) -> Void) {
+        conn.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] d, _, eof, err in
+            guard let self, !self.closed else { return }
+            guard let d, d.count == 4 else { return self.close(err.map { "\($0)" } ?? (eof ? "eof" : "short header")) }
+            let n = d.withUnsafeBytes { Int(UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self))) }
+            guard n > 0, n <= 2 << 20 else { return self.close("bad length \(n)") }
+            self.conn.receive(minimumIncompleteLength: n, maximumLength: n) { b, _, _, err in
+                guard let b, b.count == n else { return self.close(err.map { "\($0)" } ?? "short body") }
+                self.lastRx = Date()
+                done(b)
+            }
+        }
+    }
+
+    func writeFrame(_ body: Data, done: (() -> Void)? = nil) {
+        var len = UInt32(body.count).bigEndian
+        conn.send(content: Data(bytes: &len, count: 4) + body, completion: .contentProcessed { [weak self] e in
+            if let e { self?.close("send: \(e)") }
+            done?()
+        })
+    }
+
+    func json(_ d: Data) -> [String: Any]? { (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] }
+    func encode(_ o: [String: Any]) -> Data { (try? JSONSerialization.data(withJSONObject: o)) ?? Data() }
+
+    // MARK: handshake (Mac side)
+
+    func handshake1(_ body: Data) {
+        guard let m = json(body), m["v"] as? Int == 1, let mode = m["mode"] as? String,
+              let id = m["id"] as? String, let ekB64 = m["ek"] as? String,
+              var ekPhone = Data(base64Encoded: ekB64), ekPhone.count == 32 else { return reject("bad hello") }
+        peerId = id; peerName = m["name"] as? String ?? "Android"
+        let eph = Curve25519.KeyAgreement.PrivateKey()
+        let ekMac = eph.publicKey.rawRepresentation
+        var ekMacWire = ekMac
+        var code: String?
+        if mode == "pair" {
+            // Keys travel masked with a pad derived from the code (EKE), so the Mac's tag below
+            // cannot be brute-forced offline: a wrong guess gives a key nobody knows the DH for.
+            guard let c = server.takeCode() else { return reject("no pairing code active") }
+            code = c
+            ekPhone = LinkCrypto.unmask(ekPhone, code: c, "pw-p2m")
+            ekMacWire = LinkCrypto.mask(ekMac, code: c, "pw-m2p")
+        } else if mode != "resume" { return reject("bad mode") }
+        guard let peerKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: ekPhone),
+              let shared = try? eph.sharedSecretFromKeyAgreement(with: peerKey) else { return reject("bad key") }
+        let dh = shared.withUnsafeBytes { Data($0) }
+        let ikm: Data
+        var lt: Data?
+        if let code {
+            ikm = dh + Data(code.utf8)
+            lt = LinkCrypto.bytes(LinkCrypto.hkdf(ikm, "lt"))
+        } else {
+            guard let s = server.store.secret(for: id) else { return reject("unknown phone") }
+            ikm = s + dh
+        }
+        let kAuth = LinkCrypto.hkdf(ikm, "auth")
+        let t = ekPhone + ekMac
+        writeFrame(encode(["v": 1, "id": server.macId, "name": server.macName,
+                           "ek": ekMacWire.base64EncodedString(),
+                           "auth": LinkCrypto.hmac(kAuth, "mac", t).base64EncodedString()]))
+        readFrame { [weak self] b in
+            guard let self else { return }
+            guard let a = self.json(b)?["auth"] as? String, let got = Data(base64Encoded: a),
+                  LinkCrypto.equal(got, LinkCrypto.hmac(kAuth, "phone", t)) else { return self.close("phone auth failed") }
+            self.tx = FrameCipher(key: LinkCrypto.hkdf(ikm, "m2p"))
+            self.rx = FrameCipher(key: LinkCrypto.hkdf(ikm, "p2m"))
+            if let lt {
+                self.server.store.save(phoneId: id, name: self.peerName, secret: lt)
+                self.server.onPaired?(self.peerName)
+            }
+            linkLog("session open: \(self.peerName) (\(mode))")
+            self.send(["t": "welcome", "paired": lt != nil])
+            self.startKeepalive()
+            self.server.onSession?(self)
+            self.readLoop()
+        }
+    }
+
+    func reject(_ why: String) {
+        linkLog("reject: \(why)")
+        writeFrame(encode(["err": why]))
+        server.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.close(why) }
+    }
+
+    // MARK: open session
+
+    func readLoop() {
+        readFrame { [weak self] body in
+            guard let self else { return }
+            do {
+                guard var r = self.rx else { return }
+                let p = try r.open(body); self.rx = r
+                switch p.first {
+                case 1: if let m = self.json(p.dropFirst()) {
+                    let t = m["t"] as? String
+                    if t != "ping" && t != "pong" { self.onMessage?(m) } }
+                case 2: if p.count >= 5 {
+                    let id = p.dropFirst().prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+                    self.onChunk?(id, Data(p.dropFirst(5))) }
+                case 3: if p.count >= 10 { self.onVideo?(p[p.startIndex + 1], Data(p.dropFirst(10))) }
+                default: break
+                }
+                self.readLoop()
+            } catch { self.close("decrypt: \(error)") }
+        }
+    }
+
+    func startKeepalive() {
+        let t = DispatchSource.makeTimerSource(queue: server.queue)
+        // Ping every 10 s; the phone answers each one, so 30 s of silence means it is gone
+        // (this is what "Lock Mac When Phone Leaves" waits on).
+        t.schedule(deadline: .now() + 10, repeating: 10)
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            if Date().timeIntervalSince(self.lastRx) > 30 { return self.close("timeout") }
+            self.send(["t": "ping"])
+        }
+        t.resume(); timer = t
+    }
+
+    func sealAndWrite(_ plain: Data, done: (() -> Void)? = nil) {
+        guard var c = tx, !closed, let body = try? c.seal(plain) else { done?(); return }
+        tx = c
+        writeFrame(body, done: done)
+    }
+
+    /// Thread-safe: hops onto the network queue.
+    public func send(_ m: [String: Any]) {
+        server.queue.async { self.sealAndWrite(Data([1]) + self.encode(m)) }
+    }
+
+    /// `done` fires once the chunk has been handed to the network: the file sender waits for it (back-pressure).
+    public func sendChunk(_ id: UInt32, _ data: Data, done: @escaping () -> Void) {
+        server.queue.async {
+            var be = id.bigEndian
+            self.sealAndWrite(Data([2]) + Data(bytes: &be, count: 4) + data, done: done)
+        }
+    }
+
+    public var isClosed: Bool { closed }
+
+    public func close(_ why: String) {
+        guard !closed else { return }
+        closed = true
+        timer?.cancel()
+        conn.cancel()
+        linkLog("session closed: \(peerName) — \(why)")
+        onClose?(why)
+        retainSelf = nil
+    }
+}

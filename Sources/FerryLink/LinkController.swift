@@ -1,0 +1,473 @@
+import AppKit
+import Carbon.HIToolbox
+import UserNotifications
+import LinkCore
+
+// MARK: - Pairing store (file, 0600). TODO: move to the Keychain once the app has a stable signature.
+
+final class FileStore: PairStore {
+    let url: URL
+    var pairs: [String: [String: String]] = [:]   // phoneId -> {name, secret(b64)}
+    init() {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FerryLink", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        url = dir.appendingPathComponent("pairs.json")
+        if let d = try? Data(contentsOf: url), let p = try? JSONDecoder().decode([String: [String: String]].self, from: d) { pairs = p }
+    }
+    func secret(for phoneId: String) -> Data? { pairs[phoneId]?["secret"].flatMap { Data(base64Encoded: $0) } }
+    func save(phoneId: String, name: String, secret: Data) {
+        pairs[phoneId] = ["name": name, "secret": secret.base64EncodedString()]
+        if let d = try? JSONEncoder().encode(pairs) {
+            try? d.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+}
+
+// MARK: - App
+
+/// Ferry's Continuity side: the menu-bar item, the phone link and its services.
+/// Owned by Ferry's AppDelegate; runs for as long as Ferry runs.
+public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
+    let openFerryWindow: () -> Void
+    public init(openFerryWindow: @escaping () -> Void) { self.openFerryWindow = openFerryWindow }
+
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    var hotKey: EventHotKeyRef?
+    let store = FileStore()
+    var server: LinkServer!
+    var session: Session?
+    var phoneName = ""
+    var battery = ""
+    var lastChange = NSPasteboard.general.changeCount
+    var lastSentHash = 0
+    var incoming: [UInt32: (FileHandle, URL, Int64)] = [:]
+    var lockTimer: Timer?
+    var lockDryRun = false
+    var shown: [String: String] = [:]     // notification key -> content already shown on the Mac
+    var mirror: MirrorWindowController?
+    let hid = UsbHid()     // one controller for the whole app: two would fight over the same AOA HID ids
+    let center = UNUserNotificationCenter.current()
+    var lockWhenAway: Bool {
+        get { UserDefaults.standard.bool(forKey: "lockWhenAway") }
+        set { UserDefaults.standard.set(newValue, forKey: "lockWhenAway") }
+    }
+
+    /// Called by the app delegate on quit: leaves no HID devices registered on the phone.
+    public func stop() { hid.stopNow() }
+
+    public func start() {
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in self?.stop() }
+        let d = UserDefaults.standard
+        if d.string(forKey: "macId") == nil { d.set(UUID().uuidString, forKey: "macId") }
+        server = LinkServer(macId: d.string(forKey: "macId")!, macName: Host.current().localizedName ?? "Mac", store: store)
+        server.onSession = { [weak self] s in DispatchQueue.main.async { self?.attach(s) } }
+        server.onPaired = { [weak self] name in DispatchQueue.main.async {
+            NSApp.abortModal()
+            self?.post(id: "paired", title: "Paired with \(name)", body: "Your phone will reconnect by itself from now on.")
+        } }
+        do { try server.start() } catch { linkLog("listen failed: \(error)") }
+
+        center.delegate = self
+        let reply = UNTextInputNotificationAction(identifier: "REPLY", title: "Reply", options: [], textInputButtonTitle: "Send", textInputPlaceholder: "Message")
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: "PHONE_REPLY", actions: [reply], intentIdentifiers: [], options: [.customDismissAction]),
+            UNNotificationCategory(identifier: "PHONE", actions: [], intentIdentifiers: [], options: [.customDismissAction]),
+            UNNotificationCategory(identifier: "OTP", actions: [UNNotificationAction(identifier: "COPY", title: "Copy Code", options: [])], intentIdentifiers: [], options: []),
+        ])
+        center.requestAuthorization(options: [.alert, .sound]) { ok, e in linkLog("notification auth: \(ok) \(e.map { "\($0)" } ?? "")") }
+
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.pollClipboard() }
+        // Test hook only: any local process could otherwise ring the phone or send it files.
+        // Enable with: defaults write io.github.ferry-mtp.Ferry linkTestHook -bool YES
+        if UserDefaults.standard.bool(forKey: "linkTestHook") {
+            DistributedNotificationCenter.default().addObserver(self, selector: #selector(command(_:)), name: .init("dev.ferrylink.cmd"), object: nil)
+        }
+        item.autosaveName = "FerryLink"     // keeps the spot the user ⌘-drags it to (next to the clock is hidden last)
+        registerHotKey()
+        rebuildMenu()
+        linkLog("Ferry link started; paired phones: \(store.pairs.count)")
+    }
+
+    // MARK: session
+
+    func attach(_ s: Session) {
+        session?.close("replaced")
+        dropPartialDownloads()
+        session = s
+        phoneName = s.peerName
+        lockTimer?.invalidate()
+        s.onMessage = { [weak self] m in DispatchQueue.main.async { self?.handle(m) } }
+        s.onChunk = { [weak self] id, data in DispatchQueue.main.async { self?.chunk(id, data) } }
+        s.onVideo = { [weak self] flags, data in DispatchQueue.main.async { self?.mirror?.video(flags: flags, data: data) } }
+        if mirror != nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
+        s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
+            guard let self, self.session === s else { return }
+            self.session = nil; self.battery = ""
+            self.mirror?.phoneGone()
+            self.dropPartialDownloads()
+            self.rebuildMenu()
+            self.armLock()
+        } }
+        rebuildMenu()
+    }
+
+    func handle(_ m: [String: Any]) {
+        switch m["t"] as? String {
+        case "info": linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
+        case "battery":
+            let lvl = m["level"] as? Int ?? 0
+            battery = "\(lvl)%" + ((m["charging"] as? Bool ?? false) ? " charging" : "")
+            linkLog("battery: \(battery)")
+            rebuildMenu()
+        case "clip":
+            guard let text = m["text"] as? String else { return }
+            let pb = NSPasteboard.general
+            pb.clearContents(); pb.setString(text, forType: .string)
+            lastChange = pb.changeCount; lastSentHash = text.hashValue
+            linkLog("clip from phone: \(text.utf8.count) bytes")
+            post(id: "clip", title: "Copied from \(phoneName)", body: String(text.prefix(80)))
+        case "notif":
+            guard let key = m["key"] as? String else { return }
+            let c = UNMutableNotificationContent()
+            c.title = m["title"] as? String ?? ""
+            c.subtitle = m["appName"] as? String ?? ""
+            c.body = m["text"] as? String ?? ""
+            c.threadIdentifier = m["app"] as? String ?? "phone"
+            c.categoryIdentifier = (m["reply"] as? Bool ?? false) ? "PHONE_REPLY" : "PHONE"
+            c.userInfo = ["key": key]
+            // The phone resends everything on each reconnect: don't re-banner what is already showing unchanged.
+            let sig = [c.title, c.subtitle, c.body].joined(separator: "\u{1F}")
+            if shown[key] == sig { return }
+            shown[key] = sig
+            linkLog("notification from \(c.subtitle): \(c.title) (reply: \(c.categoryIdentifier == "PHONE_REPLY"))")
+            center.add(UNNotificationRequest(identifier: "n:" + key, content: c, trigger: nil))
+        case "notif_rm":
+            if let key = m["key"] as? String {
+                linkLog("notification removed on phone: \(key)")
+                shown[key] = nil
+                center.removeDeliveredNotifications(withIdentifiers: ["n:" + key])
+            }
+        case "file":
+            guard let id = (m["id"] as? NSNumber)?.uint32Value, let name = m["name"] as? String else { return }
+            let url = uniqueDownload((name as NSString).lastPathComponent)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            if let h = try? FileHandle(forWritingTo: url) { incoming[id] = (h, url, (m["size"] as? NSNumber)?.int64Value ?? -1) }
+        case "file_end":
+            guard let id = (m["id"] as? NSNumber)?.uint32Value, let f = incoming.removeValue(forKey: id) else { return }
+            let got = (try? f.0.offset()).map { Int64($0) } ?? -1
+            try? f.0.close()
+            if f.2 >= 0 && got != f.2 {      // short or long: never leave a corrupt file looking complete
+                try? FileManager.default.removeItem(at: f.1)
+                linkLog("file DISCARDED: \(f.1.lastPathComponent) got \(got) of \(f.2) bytes")
+                return
+            }
+            linkLog("file received: \(f.1.lastPathComponent) (\(got) bytes)")
+            post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
+        case "mirror_state": mirror?.phoneState(m)
+        case "otp":
+            guard let code = m["code"] as? String else { return }
+            let c = UNMutableNotificationContent()
+            c.title = "Code \(code)"
+            c.body = "From \(m["from"] as? String ?? phoneName). Click to copy it."
+            c.categoryIdentifier = "OTP"
+            c.userInfo = ["otp": code]
+            linkLog("one-time code received (\(code.count) digits)")
+            center.add(UNNotificationRequest(identifier: "otp", content: c, trigger: nil))
+        case "sms_result":
+            let ok = m["ok"] as? Bool ?? false
+            linkLog("sms result: \(ok) \(m["error"] ?? "")")
+            post(id: "sms", title: ok ? "Text message sent" : "Text message not sent", body: ok ? "" : (m["error"] as? String ?? ""))
+        default: break
+        }
+    }
+
+    func chunk(_ id: UInt32, _ d: Data) { incoming[id]?.0.write(d) }
+
+    /// A transfer cut off by a disconnect leaves no half-written file behind.
+    func dropPartialDownloads() {
+        for (_, f) in incoming {
+            try? f.0.close(); try? FileManager.default.removeItem(at: f.1)
+            linkLog("partial file removed: \(f.1.lastPathComponent)")
+        }
+        incoming.removeAll()
+    }
+
+    func uniqueDownload(_ name: String) -> URL {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        let safe = name.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).isEmpty ? "file" : name
+        var url = dir.appendingPathComponent(safe)
+        var i = 2
+        let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(i)" : "\(base) \(i).\(ext)"); i += 1
+        }
+        return url
+    }
+
+    // MARK: clipboard (Mac -> phone, automatic)
+
+    func pollClipboard() {
+        let pb = NSPasteboard.general
+        guard pb.changeCount != lastChange else { return }
+        lastChange = pb.changeCount
+        let skip = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType"]
+        if let types = pb.types?.map(\.rawValue), types.contains(where: skip.contains) { return }
+        guard let text = pb.string(forType: .string), !text.isEmpty, text.utf8.count <= 256 * 1024,
+              text.hashValue != lastSentHash else { return }
+        lastSentHash = text.hashValue
+        session?.send(["t": "clip", "text": text])
+    }
+
+    // MARK: actions
+
+    @objc func ring() { session?.send(["t": "ring"]) }
+
+    @objc func sendClipboard() {
+        if let t = NSPasteboard.general.string(forType: .string) { session?.send(["t": "clip", "text": t]) }
+    }
+
+    @objc func sendFiles() {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true; p.canChooseDirectories = false
+        NSApp.activate(ignoringOtherApps: true)
+        if p.runModal() == .OK { p.urls.forEach(send(file:)) }
+    }
+
+    func send(file url: URL) {
+        guard let s = session, let h = try? FileHandle(forReadingFrom: url) else { return }
+        let id = UInt32.random(in: 1...UInt32.max)
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? -1
+        s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size])
+        DispatchQueue.global(qos: .userInitiated).async {
+            let sem = DispatchSemaphore(value: 4)        // at most 4 chunks (1 MiB) in flight
+            let t0 = Date()
+            while !s.isClosed, let d = try? h.read(upToCount: 256 * 1024), !d.isEmpty {
+                sem.wait()
+                s.sendChunk(id, d) { sem.signal() }
+            }
+            for _ in 0..<4 { sem.wait() }        // all chunks handed to the network
+            for _ in 0..<4 { sem.signal() }      // libdispatch traps if a semaphore dies below its start value
+            if s.isClosed { return linkLog("file send aborted (disconnected): \(url.lastPathComponent)") }
+            s.send(["t": "file_end", "id": id])
+            let secs = Date().timeIntervalSince(t0)
+            linkLog(String(format: "file sent: %@ %.1f MB in %.2f s (%.1f MB/s)", url.lastPathComponent,
+                           Double(size) / 1e6, secs, Double(size) / 1e6 / max(secs, 0.001)))
+        }
+    }
+
+    @objc func pair() {
+        let code = server.newPairingCode()
+        let a = NSAlert()
+        a.messageText = "Pair a phone"
+        a.informativeText = "On your phone, open Ferry, choose \(server.macName) and enter:\n\n\(code.prefix(3)) \(code.suffix(3))\n\nThe code works once and expires in 2 minutes."
+        a.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        a.runModal()
+    }
+
+    @objc func openFiles() { openFerryWindow() }
+
+    @objc func openMirror() {
+        if let m = mirror { m.show(); return }
+        let m = MirrorWindowController(phoneName: phoneName.isEmpty ? "Phone" : phoneName, hid: hid,
+                                       send: { [weak self] msg in self?.session?.send(msg) },
+                                       onClosed: { [weak self] in self?.mirror = nil })
+        mirror = m
+        m.show()
+        session?.send(["t": "mirror_start"])
+    }
+
+    @objc func sendText() {
+        let a = NSAlert()
+        a.messageText = "Send a text message from \(phoneName)"
+        a.informativeText = "Sent as an SMS by your phone, from its default SIM."
+        let to = NSTextField(frame: NSRect(x: 0, y: 64, width: 280, height: 24)); to.placeholderString = "Phone number"
+        let text = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 56)); text.placeholderString = "Message"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 88)); box.addSubview(to); box.addSubview(text)
+        a.accessoryView = box
+        a.addButton(withTitle: "Send"); a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = to
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        session?.send(["t": "sms_send", "to": to.stringValue, "text": text.stringValue, "id": Int.random(in: 1...1_000_000)])
+    }
+
+    @objc func toggleLock() { lockWhenAway.toggle(); rebuildMenu() }
+
+    func armLock() {
+        guard lockWhenAway else { return }
+        lockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+            guard self?.session == nil else { return }
+            linkLog("phone gone 30 s: locking")
+            if self?.lockDryRun == true { return }
+            LinkController.lockScreen()
+        }
+    }
+
+    /// Locks now, as ⌃⌘Q does. Sleeping the display alone does not lock when "Require password" has a delay.
+    /// SACLockScreenImmediate lives in the private login framework; if it is ever gone, fall back to display sleep.
+    static func lockScreen() {
+        typealias Lock = @convention(c) () -> Int32
+        if let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY),
+           let f = dlsym(h, "SACLockScreenImmediate") {
+            _ = unsafeBitCast(f, to: Lock.self)()
+            return
+        }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset"); p.arguments = ["displaysleepnow"]
+        try? p.run()
+    }
+
+    /// Test hook: `dev.ferrylink.cmd` with object "ring", "clip", "pair" or "sendfile:/path".
+    @objc func command(_ n: Notification) {
+        guard let c = n.object as? String else { return }
+        DispatchQueue.main.async { [self] in
+            if c == "ring" { ring() }
+            else if c == "clip" { sendClipboard() }
+            else if c == "pair" { linkLog("pairing code: \(server.newPairingCode())") }
+            else if c.hasPrefix("sendfile:") { send(file: URL(fileURLWithPath: String(c.dropFirst(9)))) }
+            else if c.hasPrefix("reply:") {           // reply:<key>##<text>, as the notification's Reply button does
+                let kv = String(c.dropFirst(6)).components(separatedBy: "##")
+                if kv.count == 2 { session?.send(["t": "reply", "key": kv[0], "text": kv[1]]) }
+            }
+            else if c.hasPrefix("dismiss:") { session?.send(["t": "dismiss", "key": String(c.dropFirst(8))]) }
+            else if c == "state" {
+                linkLog("state: connected=\(session != nil) phone=\(phoneName) battery=\(battery) lockWhenAway=\(lockWhenAway) lockArmed=\(lockTimer?.isValid ?? false)")
+            }
+            else if c == "delivered" {
+                center.getDeliveredNotifications { ns in
+                    linkLog("delivered on Mac (\(ns.count)): " + ns.map { "\($0.request.identifier) [\($0.request.content.categoryIdentifier)] \($0.request.content.title): \($0.request.content.body)" }.joined(separator: " | "))
+                }
+            }
+            else if c == "statusitem" {
+                let w = item.button?.window
+                linkLog("status item: frame=\(w?.frame ?? .zero) visible=\(w?.occlusionState.contains(.visible) ?? false) front=\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") screen=\(NSScreen.main?.frame ?? .zero) safeTop=\(NSScreen.main?.safeAreaInsets.top ?? 0)")
+            }
+            else if c == "menu" { showMenu() }
+            else if c == "lockdry" { lockDryRun = true; linkLog("lock dry run on") }
+            else if c == "mirror" { openMirror() }
+            else if c.hasPrefix("vtap:"), let m = mirror {        // vtap:x,y in picture coordinates, through the rotation mapping
+                let v = c.dropFirst(5).split(separator: ",").compactMap { Double($0) }
+                if v.count == 2 { let p = m.naturalPoint(v[0], v[1]); hid.touch(true, p.x, p.y)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { self.hid.touch(false, p.x, p.y) }
+                    linkLog("vtap \(v) -> natural \(p)") }
+            }
+            else if c.hasPrefix("hidtap:") || c.hasPrefix("hidswipe:") || c.hasPrefix("hidkey:") || c.hasPrefix("hidbtn:") {
+                // hidtap:x,y  hidswipe:x1,y1,x2,y2  (0...1, phone's natural orientation)  hidkey:mods,usage  hidbtn:usage(hex)
+                let h = hid
+                h.ensure()
+                let parts = c.split(separator: ":", maxSplits: 1)
+                let v = parts[1].split(separator: ",").compactMap { Double($0) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + (h.available ? 0 : 1.0)) {
+                    if c.hasPrefix("hidtap:"), v.count == 2 {
+                        h.touch(true, v[0], v[1]); DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { h.touch(false, v[0], v[1]) }
+                    } else if c.hasPrefix("hidswipe:"), v.count == 4 {
+                        h.touch(true, v[0], v[1])
+                        for i in 1...10 { let t = Double(i) / 10
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02 * Double(i)) { h.touch(true, v[0] + (v[2] - v[0]) * t, v[1] + (v[3] - v[1]) * t, move: true) } }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { h.touch(false, v[2], v[3]) }
+                    } else if c.hasPrefix("hidkey:"), v.count == 2 {
+                        h.keyboard(UInt8(v[0]), [UInt8(v[1])]); DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { h.keyboard(0, []) }
+                    } else if c.hasPrefix("hidbtn:"), let u = UInt16(parts[1], radix: 16) { h.button(u) }
+                    linkLog("hid test: \(c) available=\(h.available)")
+                }
+            }
+            else if c == "mirrorclose" { mirror?.close() }
+            else if c.hasPrefix("mirrorsnap:") { mirror?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "mirror_key"]) }
+            else if c == "mirrorstats" {
+                linkLog("mirror stats: open=\(mirror != nil) shown=\(mirror?.framesShown ?? 0) dropped=\(mirror?.framesDropped ?? 0) size=\(mirror?.feed.size ?? .zero) layer=\(mirror?.view.display.status.rawValue ?? -1) usb=\(mirror?.hid.available ?? false) subtitle=\(mirror?.window?.subtitle ?? "")")
+            }
+            else if c.hasPrefix("sms:") {             // sms:<number>##<text>
+                let kv = String(c.dropFirst(4)).components(separatedBy: "##")
+                if kv.count == 2 { session?.send(["t": "sms_send", "to": kv[0], "text": kv[1], "id": 1]) }
+            }
+        }
+    }
+
+    // MARK: menu
+
+    /// ⌃⌥F opens Ferry's menu from anywhere, including when macOS has hidden the icon for lack of room.
+    func registerHotKey() {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, ctx in
+            let me = Unmanaged<LinkController>.fromOpaque(ctx!).takeUnretainedValue()
+            DispatchQueue.main.async { me.showMenu() }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+        let st = RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey),
+                                     EventHotKeyID(signature: OSType(0x4652_4C4B), id: 1), GetApplicationEventTarget(), 0, &hotKey)
+        if st != noErr { linkLog("hotkey ⌃⌥F unavailable (\(st))") }
+    }
+
+    /// Opens the menu under the icon if it is on screen, else at the pointer.
+    @objc public func showMenu() {
+        rebuildMenu()
+        let visible = item.button?.window?.occlusionState.contains(.visible) == true
+        linkLog("showMenu: icon visible=\(visible)")
+        if visible, let b = item.button { b.performClick(nil); return }
+        // Icon not on screen (a full-screen app hides the whole menu bar; the notch can hide icons too):
+        // pop the same menu up under the pointer. No app activation: that would pull the user out of a
+        // full-screen Space onto the desktop.
+        guard let m = item.menu else { return }
+        let shown = m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        linkLog("showMenu: popped up at pointer, chose item=\(shown)")
+    }
+
+    func rebuildMenu() {
+        let on = session != nil
+        let img = NSImage(systemSymbolName: on ? "iphone.radiowaves.left.and.right" : "iphone.slash", accessibilityDescription: "Ferry")?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+        img?.isTemplate = true
+        item.button?.image = img
+        let m = NSMenu()
+        let status = on ? "\(phoneName)" + (battery.isEmpty ? "" : " — \(battery)") : (store.pairs.isEmpty ? "No phone paired" : "Phone not connected")
+        m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
+        m.addItem(.separator())
+        for (t, s, k) in [("Show Phone Screen", #selector(openMirror), "p"), ("Ring Phone", #selector(ring), "r"), ("Send File to Phone…", #selector(sendFiles), "o"),
+                          ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Send Text Message…", #selector(sendText), "")] {
+            let i = NSMenuItem(title: t, action: on ? s : nil, keyEquivalent: k); i.target = self; m.addItem(i)
+        }
+        m.addItem(.separator())
+        let f = NSMenuItem(title: "Browse Phone Files (USB)…", action: #selector(openFiles), keyEquivalent: ""); f.target = self; m.addItem(f)
+        let p = NSMenuItem(title: "Pair New Phone…", action: #selector(pair), keyEquivalent: ""); p.target = self; m.addItem(p)
+        let l = NSMenuItem(title: "Lock Mac When Phone Leaves", action: #selector(toggleLock), keyEquivalent: ""); l.target = self
+        l.state = lockWhenAway ? .on : .off; m.addItem(l)
+        m.addItem(.separator())
+        let hint = NSMenuItem(title: "Open This Menu From Anywhere", action: nil, keyEquivalent: "f")
+        hint.keyEquivalentModifierMask = [.control, .option]; m.addItem(hint)
+        m.addItem(NSMenuItem(title: "Quit Ferry", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        item.menu = m
+    }
+
+    // MARK: notifications
+
+    func post(id: String, title: String, body: String) {
+        let c = UNMutableNotificationContent(); c.title = title; c.body = body
+        center.add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
+    }
+
+    public func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
+                                withCompletionHandler h: @escaping (UNNotificationPresentationOptions) -> Void) { h([.banner, .list]) }
+
+    public func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
+                                withCompletionHandler h: @escaping () -> Void) {
+        let id = r.notification.request.identifier
+        if let key = r.notification.request.content.userInfo["key"] as? String {
+            if let t = r as? UNTextInputNotificationResponse, r.actionIdentifier == "REPLY" {
+                session?.send(["t": "reply", "key": key, "text": t.userText])
+            } else if r.actionIdentifier == UNNotificationDismissActionIdentifier {
+                session?.send(["t": "dismiss", "key": key])
+            }
+        } else if let code = r.notification.request.content.userInfo["otp"] as? String,
+                  r.actionIdentifier == "COPY" || r.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(code, forType: .string)
+            center.removeDeliveredNotifications(withIdentifiers: [id])
+        } else if id.hasPrefix("file:") {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: String(id.dropFirst(5)))])
+        }
+        h()
+    }
+}
+

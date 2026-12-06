@@ -1,0 +1,378 @@
+import AppKit
+import AVFoundation
+import CoreMedia
+import LinkCore
+
+/// H.264 Annex B (what Android's MediaCodec emits) → CMSampleBuffers for AVSampleBufferDisplayLayer, which decodes in hardware.
+final class H264Feed {
+    private(set) var format: CMVideoFormatDescription?
+    var size: CGSize {
+        guard let f = format else { return .zero }
+        let d = CMVideoFormatDescriptionGetDimensions(f); return CGSize(width: Int(d.width), height: Int(d.height))
+    }
+
+    static func nals(_ d: Data) -> [Data] {
+        var out: [Data] = []
+        let b = [UInt8](d)
+        var i = 0, start = -1
+        while i + 2 < b.count {
+            if b[i] == 0, b[i + 1] == 0, b[i + 2] == 1 {
+                if start >= 0 { out.append(trim(b, start, i)) }
+                i += 3; start = i
+            } else { i += 1 }
+        }
+        if start >= 0, start < b.count { out.append(trim(b, start, b.count)) }
+        return out.filter { !$0.isEmpty }
+    }
+
+    private static func trim(_ b: [UInt8], _ s: Int, _ e: Int) -> Data {
+        var e = e
+        while e > s, b[e - 1] == 0 { e -= 1 }      // the zero of a following 4-byte start code
+        return Data(b[s..<e])
+    }
+
+    /// Returns true when the frame carried a new stream header (SPS + PPS).
+    @discardableResult
+    func header(_ d: Data) -> Bool {
+        let units = Self.nals(d)
+        guard let sps = units.first(where: { ($0.first ?? 0) & 0x1F == 7 }),
+              let pps = units.first(where: { ($0.first ?? 0) & 0x1F == 8 }) else { return false }
+        var fmt: CMFormatDescription?
+        let st = sps.withUnsafeBytes { s in pps.withUnsafeBytes { p -> OSStatus in
+            let ptrs = [s.bindMemory(to: UInt8.self).baseAddress!, p.bindMemory(to: UInt8.self).baseAddress!]
+            let sizes = [sps.count, pps.count]
+            return CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: 2, parameterSetPointers: ptrs,
+                parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &fmt)
+        } }
+        guard st == noErr, let fmt else { linkLog("mirror: bad stream header (\(st))"); return false }
+        format = fmt
+        return true
+    }
+
+    func sample(_ d: Data) -> CMSampleBuffer? {
+        guard let format else { return nil }
+        var avcc = Data()
+        for n in Self.nals(d) {
+            let t = (n.first ?? 0) & 0x1F
+            if t == 7 || t == 8 || t == 9 { continue }      // headers live in the format; AUDs are not needed
+            var len = UInt32(n.count).bigEndian
+            avcc.append(Data(bytes: &len, count: 4)); avcc.append(n)
+        }
+        guard !avcc.isEmpty else { return nil }
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: avcc.count, blockAllocator: nil,
+                customBlockSource: nil, offsetToData: 0, dataLength: avcc.count, flags: 0, blockBufferOut: &block) == noErr, let block,
+              avcc.withUnsafeBytes({ CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: avcc.count) }) == noErr
+        else { return nil }
+        var sb: CMSampleBuffer?
+        var size = avcc.count
+        guard CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1,
+                sampleTimingEntryCount: 0, sampleTimingArray: nil, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sb) == noErr,
+              let sb else { return nil }
+        if let a = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true), CFArrayGetCount(a) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(a, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        return sb
+    }
+}
+
+/// The phone's screen in a Mac window. Click, drag, scroll and type to use the phone (over USB, see UsbHid).
+final class MirrorWindowController: NSWindowController, NSWindowDelegate {
+    let view = MirrorView()
+    let feed = H264Feed()
+    let hid: UsbHid
+    private let send: ([String: Any]) -> Void
+    private let onClosed: () -> Void
+    private var rotation = 0              // Android Surface.ROTATION_* of the frames being shown
+    private var needKey = true
+    private var lastKeyAsk = Date.distantPast
+    private var phoneState = "Asking your phone…"
+    private var touching = false
+    private var scrollPoint: CGPoint?
+    private var scrollStart: CGPoint = .zero
+    private var scrollEnd: Timer?
+    private var keysDown: [UInt8] = []
+    private var hidTimer: Timer?
+    private(set) var framesShown = 0
+    var snapshotPath: String?
+    private(set) var framesDropped = 0
+
+    init(phoneName: String, hid: UsbHid, send: @escaping ([String: Any]) -> Void, onClosed: @escaping () -> Void) {
+        self.hid = hid; self.send = send; self.onClosed = onClosed
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let h = (screen.height * 0.8).rounded(), w = (h * 1080 / 2376).rounded()
+        let win = NSWindow(contentRect: NSRect(x: screen.midX - w / 2, y: screen.midY - h / 2, width: w, height: h),
+                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        win.title = phoneName
+        win.contentView = view
+        win.backgroundColor = .black
+        win.contentAspectRatio = NSSize(width: w, height: h)
+        win.isReleasedWhenClosed = false
+        win.setFrameAutosaveName("FerryMirror")
+        super.init(window: win)
+        win.delegate = self
+        view.ctl = self
+        addButtons(win)
+        hid.onAvailability = { [weak self] _ in self?.updateSubtitle() }
+        hidTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self, !self.hid.available else { return }
+            self.hid.ensure()
+        }
+        hid.ensure()
+        updateSubtitle()
+    }
+    required init?(coder: NSCoder) { nil }
+
+    private func addButtons(_ win: NSWindow) {
+        let stack = NSStackView()
+        stack.orientation = .horizontal; stack.spacing = 2
+        for (symbol, tip, sel) in [("chevron.backward", "Back (or right-click, or Esc)", #selector(back)),
+                                   ("circle", "Home", #selector(home)),
+                                   ("square.on.square", "Previous app (Alt+Tab)", #selector(recents))] {
+            let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip)!, target: self, action: sel)
+            b.bezelStyle = .texturedRounded; b.isBordered = false; b.toolTip = tip
+            b.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            stack.addArrangedSubview(b)
+        }
+        let acc = NSTitlebarAccessoryViewController()
+        stack.frame = NSRect(x: 0, y: 0, width: 90, height: 28)
+        acc.view = stack
+        acc.layoutAttribute = .trailing
+        win.addTitlebarAccessoryViewController(acc)
+    }
+
+    @objc func back() { hid.button(0x224) }
+    @objc func home() { hid.button(0x223) }
+    /// realme's launcher ignores the HID app-switch key (KEY_APPSELECT reaches Android but does nothing), so send Alt+Tab.
+    @objc func recents() {
+        hid.keyboard(0x04, [0x2B])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.hid.keyboard(0, []) }
+    }
+
+    func show() {
+        showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeFirstResponder(view)
+    }
+
+    private func updateSubtitle() {
+        let control = hid.available ? "Mouse and keyboard control the phone"
+                                    : "Plug in the USB cable to control the phone from the Mac"
+        window?.subtitle = phoneState + " · " + control
+    }
+
+    // MARK: stream
+
+    func phoneState(_ m: [String: Any]) {
+        switch m["state"] as? String {
+        case "asking": phoneState = "Allow sharing on your phone"
+        case "on":
+            phoneState = "Live"
+            if let r = m["rot"] as? Int { rotation = r }
+        case "off":
+            phoneState = "Not sharing" + ((m["reason"] as? String).map { " (\($0))" } ?? "")
+            view.display.flushAndRemoveImage()
+            needKey = true
+        default: break
+        }
+        updateSubtitle()
+    }
+
+    func phoneGone() { phoneState = "Phone disconnected"; updateSubtitle() }
+
+    func video(flags: UInt8, data: Data) {
+        if flags & 1 != 0 {
+            if feed.header(data) {
+                let s = feed.size
+                linkLog("mirror: stream \(Int(s.width))x\(Int(s.height))")
+                view.display.flush()
+                needKey = true
+                resizeFor(s)
+            }
+            if flags & 1 != 0 { return }
+        }
+        if H264Feed.nals(data).contains(where: { ($0.first ?? 0) & 0x1F == 7 }) { feed.header(data) }
+        if needKey && flags & 2 == 0 { askKey(); framesDropped += 1; return }
+        if view.display.status == .failed {
+            linkLog("mirror: display layer failed (\(view.display.error.map { "\($0)" } ?? "?")), resyncing")
+            view.display.flush(); needKey = true; askKey(); framesDropped += 1; return
+        }
+        guard let sb = feed.sample(data) else { askKey(); framesDropped += 1; return }
+        needKey = false
+        if let p = snapshotPath, flags & 2 != 0, let f = feed.format { snapshotPath = nil; MirrorSnapshot.write(sb, format: f, to: p) }
+        view.display.enqueue(sb)
+        framesShown += 1
+    }
+
+    private func askKey() {
+        guard Date().timeIntervalSince(lastKeyAsk) > 1 else { return }
+        lastKeyAsk = Date()
+        send(["t": "mirror_key"])
+    }
+
+    private func resizeFor(_ s: CGSize) {
+        guard let win = window, s.width > 0, s.height > 0 else { return }
+        win.contentAspectRatio = s
+        let cur = win.contentRect(forFrameRect: win.frame)
+        let screen = win.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        // Keep the area about the same when the phone rotates; fit on screen.
+        let area = cur.width * cur.height
+        var w = (area * s.width / s.height).squareRoot(), h = w * s.height / s.width
+        let fit = min(1, screen.width * 0.95 / w, screen.height * 0.95 / h)
+        w *= fit; h *= fit
+        if abs(w - cur.width) < 2 && abs(h - cur.height) < 2 { return }
+        var r = win.frameRect(forContentRect: NSRect(x: cur.midX - w / 2, y: cur.midY - h / 2, width: w, height: h))
+        r.origin.x = max(screen.minX, min(r.origin.x, screen.maxX - r.width))
+        r.origin.y = max(screen.minY, min(r.origin.y, screen.maxY - r.height))
+        win.setFrame(r, display: true, animate: false)
+    }
+
+    // MARK: input → phone
+
+    /// View point → 0...1 within the video picture (top-left origin), then into the phone's natural orientation,
+    /// which is what an orientation-aware touchscreen reports in.
+    private func phonePoint(_ p: CGPoint) -> CGPoint {
+        let b = view.bounds
+        var vx = b.width > 0 ? p.x / b.width : 0, vy = b.height > 0 ? 1 - p.y / b.height : 0
+        let s = feed.size
+        if s.width > 0, s.height > 0 {     // letterboxing while a live resize is in progress
+            let scale = min(b.width / s.width, b.height / s.height)
+            let w = s.width * scale, h = s.height * scale
+            vx = (p.x - (b.width - w) / 2) / w
+            vy = 1 - (p.y - (b.height - h) / 2) / h
+        }
+        return naturalPoint(vx, vy)
+    }
+
+    /// 0...1 picture coordinates (top-left origin) → the phone's natural orientation.
+    func naturalPoint(_ vx: Double, _ vy: Double) -> CGPoint {
+        let vx = max(0, min(1, vx)), vy = max(0, min(1, vy))
+        switch rotation {
+        case 1: return CGPoint(x: 1 - vy, y: vx)       // ROTATION_90
+        case 2: return CGPoint(x: 1 - vx, y: 1 - vy)   // ROTATION_180
+        case 3: return CGPoint(x: vy, y: 1 - vx)       // ROTATION_270
+        default: return CGPoint(x: vx, y: vy)
+        }
+    }
+
+    func mouse(_ e: NSEvent, phase: Int) {        // 0 down, 1 drag, 2 up
+        endScroll()
+        let p = phonePoint(view.convert(e.locationInWindow, from: nil))
+        switch phase {
+        case 0: touching = true; hid.touch(true, p.x, p.y)
+        case 1: if touching { hid.touch(true, p.x, p.y, move: true) }
+        default: if touching { touching = false; hid.touch(false, p.x, p.y) }
+        }
+    }
+
+    /// Scrolling becomes a finger drag that starts under the pointer. Trackpad momentum keeps the finger moving;
+    /// the finger lifts when the gesture (and its momentum) ends.
+    func scroll(_ e: NSEvent) {
+        guard !touching else { return }
+        let b = view.bounds
+        guard b.width > 0, b.height > 0 else { return }
+        var dx = e.scrollingDeltaX, dy = e.scrollingDeltaY
+        if !e.hasPreciseScrollingDeltas { dx *= b.height * 0.04; dy *= b.height * 0.04 }    // wheel notches
+        if scrollPoint == nil {
+            if e.phase == .ended || e.momentumPhase == .ended { return }
+            let p = view.convert(e.locationInWindow, from: nil)
+            scrollStart = p; scrollPoint = p
+            let q = phonePoint(p); hid.touch(true, q.x, q.y)
+        }
+        guard var p = scrollPoint else { return }
+        p.x += dx; p.y -= dy               // view y grows upwards; natural scrolling already matches finger direction
+        // Out of room: lift and put the finger back where the gesture started, like a second swipe.
+        if p.y < 4 || p.y > b.height - 4 || p.x < 4 || p.x > b.width - 4 {
+            let q = phonePoint(scrollPoint!); hid.touch(false, q.x, q.y)
+            p = scrollStart
+            let r = phonePoint(p); hid.touch(true, r.x, r.y)
+        }
+        scrollPoint = p
+        let q = phonePoint(p); hid.touch(true, q.x, q.y, move: true)
+        scrollEnd?.invalidate()
+        let gestureOver = e.momentumPhase == .ended || (e.phase == .ended && e.momentumPhase == [])
+        let wait: TimeInterval = e.momentumPhase == .ended ? 0 : (gestureOver ? 0.08 : (e.phase == [] && e.momentumPhase == [] ? 0.15 : 0.5))
+        scrollEnd = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in self?.endScroll() }
+    }
+
+    private func endScroll() {
+        scrollEnd?.invalidate(); scrollEnd = nil
+        guard let p = scrollPoint else { return }
+        scrollPoint = nil
+        let q = phonePoint(p); hid.touch(false, q.x, q.y)
+    }
+
+    func key(_ e: NSEvent, down: Bool) {
+        if e.type == .flagsChanged { sendKeys(e.modifierFlags); return }
+        guard !e.isARepeat, let k = HidKeys.map[e.keyCode] else { return }   // Android repeats held keys itself
+        if down { if !keysDown.contains(k) { keysDown.append(k) } } else { keysDown.removeAll { $0 == k } }
+        sendKeys(e.modifierFlags)
+    }
+
+    /// ⌘ is sent as Ctrl, so ⌘C, ⌘V, ⌘A, ⌘Z do what they do on the Mac. ⌥ is Alt, ⇧ is Shift.
+    private func sendKeys(_ f: NSEvent.ModifierFlags) {
+        var m: UInt8 = 0
+        if f.contains(.command) || f.contains(.control) { m |= 0x01 }
+        if f.contains(.shift) { m |= 0x02 }
+        if f.contains(.option) { m |= 0x04 }
+        hid.keyboard(m, keysDown)
+    }
+
+    func releaseAll() {
+        if !keysDown.isEmpty { keysDown = []; hid.keyboard(0, []) }
+        endScroll()
+        if touching { touching = false; hid.touch(false, 0, 0) }
+    }
+
+    func windowDidResignKey(_ n: Notification) { releaseAll() }
+
+    func windowWillClose(_ n: Notification) {
+        releaseAll()
+        hidTimer?.invalidate()
+        hid.stop()
+        send(["t": "mirror_stop"])
+        linkLog("mirror: window closed (shown \(framesShown), dropped \(framesDropped))")
+        onClosed()
+    }
+}
+
+final class MirrorView: NSView {
+    let display = AVSampleBufferDisplayLayer()
+    weak var ctl: MirrorWindowController?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer = CALayer()
+        layer?.backgroundColor = NSColor.black.cgColor
+        display.videoGravity = .resizeAspect
+        display.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        display.frame = bounds
+        layer?.addSublayer(display)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { ctl?.mouse(e, phase: 0) }
+    override func mouseDragged(with e: NSEvent) { ctl?.mouse(e, phase: 1) }
+    override func mouseUp(with e: NSEvent) { ctl?.mouse(e, phase: 2) }
+    override func rightMouseDown(with e: NSEvent) { ctl?.back() }
+    override func otherMouseDown(with e: NSEvent) { ctl?.home() }
+    override func scrollWheel(with e: NSEvent) { ctl?.scroll(e) }
+    override func keyDown(with e: NSEvent) { ctl?.key(e, down: true) }
+    override func keyUp(with e: NSEvent) { ctl?.key(e, down: false) }
+    override func flagsChanged(with e: NSEvent) { ctl?.key(e, down: true) }
+
+    /// ⌘-shortcuts go to the phone too, except the ones that manage this window and Ferry.
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard e.type == .keyDown, e.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: e) }
+        if let c = e.charactersIgnoringModifiers?.lowercased(), ["w", "q", "h", "m", "`"].contains(c) { return super.performKeyEquivalent(with: e) }
+        ctl?.key(e, down: true)
+        // AppKit delivers no keyUp for ⌘-combinations: release the key right away.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.ctl?.key(e, down: false) }
+        return true
+    }
+}

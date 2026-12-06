@@ -1,0 +1,531 @@
+package io.github.ferry_mtp.ferry;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.database.Cursor;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.util.Base64;
+import android.util.Log;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Random;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONObject;
+
+/** Keeps the link to the paired Mac alive (connectedDevice foreground service) and runs the phone-side features. */
+public class LinkService extends Service implements Link.Listener {
+    static final String TAG = "FerryLink";
+    static final String CH_LINK = "link", CH_EVENTS = "events";
+    static final String ACTION_PAIR = "pair", ACTION_SEND_TEXT = "send_text", ACTION_SEND_FILE = "send_file", ACTION_STOP_RING = "stop_ring";
+    static volatile LinkService instance;
+    static volatile String status = "Not connected";
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService sender = Executors.newSingleThreadExecutor();
+    /** Files go on their own thread so messages and pings are not stuck behind a large transfer. */
+    private final ExecutorService fileSender = Executors.newSingleThreadExecutor();
+    private int savedAlarmVolume = -1;
+    private Handler worker;
+    private volatile Link link;
+    private int backoff = 1000;
+    private MediaPlayer ringer;
+    private final Map<Integer, OutputStream> incoming = new HashMap<>();
+    private final Map<Integer, String> incomingNames = new HashMap<>();
+    private final Map<Integer, long[]> incomingSize = new HashMap<>();   // {expected, received}
+    private NsdManager.DiscoveryListener discovery;
+    private android.net.wifi.WifiManager.WifiLock wifiLock;
+    private int transfers = 0;
+
+    private synchronized void transferStarted() {
+        if (transfers++ == 0) {
+            wifiLock = getSystemService(android.net.wifi.WifiManager.class)
+                    .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "ferry:transfer");
+            wifiLock.acquire();
+        }
+    }
+
+    private synchronized void transferEnded() {
+        if (--transfers <= 0) { transfers = 0; if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); }
+    }
+
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("link", MODE_PRIVATE); }
+    static boolean isPaired(Context c) { return prefs(c).contains("lt"); }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        instance = this;
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CH_LINK, "Connection to your Mac", NotificationManager.IMPORTANCE_MIN));
+        nm.createNotificationChannel(new NotificationChannel(CH_EVENTS, "Ring and files", NotificationManager.IMPORTANCE_HIGH));
+        startForeground(1, ongoing("Connecting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        HandlerThread t = new HandlerThread("link"); t.start();
+        worker = new Handler(t.getLooper());
+        registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (isPaired(this)) worker.post(this::connectLoop);
+        // Wi-Fi back (or a new network): try at once instead of waiting out the backoff.
+        getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(android.net.Network n) {
+                Log.i(TAG, "network available");
+                if (link == null || link.closed) { backoff = 1000; worker.removeCallbacksAndMessages(null); worker.post(LinkService.this::connectLoop); }
+            }
+            @Override public void onLost(android.net.Network n) {
+                Log.i(TAG, "network lost");
+                Link l = link; if (l != null) l.close();
+            }
+        });
+        main.postDelayed(this::keepalive, 25_000);
+    }
+
+    @Override public int onStartCommand(Intent i, int flags, int startId) {
+        if (i == null) return START_STICKY;
+        String a = i.getAction();
+        if (ACTION_PAIR.equals(a)) {
+            String host = i.getStringExtra("host"), code = i.getStringExtra("code");
+            if (link != null) link.close();          // unblocks the worker if a session is running
+            worker.removeCallbacksAndMessages(null);
+            worker.post(() -> pair(host, code));
+        } else if (ACTION_SEND_TEXT.equals(a)) {
+            String text = i.getStringExtra("text");
+            if (text != null) send(json("clip").put2("text", text));
+        } else if (ACTION_SEND_FILE.equals(a)) {
+            Uri u = i.getData();
+            if (u != null) fileSender.execute(() -> sendFile(u));
+        } else if (ACTION_STOP_RING.equals(a)) {
+            stopRing();
+        }
+        return START_STICKY;
+    }
+
+    @Override public IBinder onBind(Intent i) { return null; }
+
+    @Override public void onDestroy() {
+        instance = null;
+        if (link != null) link.close();
+        unregisterReceiver(battery);
+        stopDiscovery();
+        super.onDestroy();
+    }
+
+    // ---------------------------------------------------------------- connection
+
+    private void pair(String host, String code) {
+        if (link != null) link.close();
+        Link l = new Link();
+        try {
+            setStatus("Pairing with " + host + "…");
+            l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, code, null);
+            prefs(this).edit().putString("lt", Base64.encodeToString(l.newSecret, Base64.NO_WRAP))
+                    .putString("host", host).putString("macId", l.macId).putString("macName", l.macName).apply();
+            Log.i(TAG, "paired with " + l.macName);
+            session(l);
+        } catch (Exception e) {
+            Log.w(TAG, "pairing failed", e);
+            setStatus("Pairing failed: " + e.getMessage());
+            l.close();
+        }
+        worker.post(this::connectLoop);
+    }
+
+    /** Resume-mode connect with capped backoff. Falls back to Bonjour discovery when the saved address stops working. */
+    private void connectLoop() {
+        if (!isPaired(this) || (link != null && !link.closed)) return;
+        SharedPreferences p = prefs(this);
+        String host = p.getString("host", null);
+        Link l = new Link();
+        try {
+            setStatus("Connecting to " + p.getString("macName", "Mac") + "…");
+            l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(p.getString("lt", ""), Base64.DEFAULT));
+            backoff = 1000;
+            session(l);
+        } catch (Exception e) {
+            Log.w(TAG, "connect to " + host + " failed: " + e);
+            l.close();
+            setStatus("Waiting for " + p.getString("macName", "Mac") + " (" + e.getMessage() + ")");
+            startDiscovery();
+        }
+        backoff = Math.min(backoff * 2, 30_000);
+        worker.postDelayed(this::connectLoop, backoff);
+    }
+
+    /** Runs an open session on the worker thread until it ends. */
+    private void session(Link l) {
+        link = l;
+        stopDiscovery();
+        setStatus("Connected to " + l.macName);
+        send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE));
+        lastLevel = -1;                         // a new session always gets the current battery level
+        sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
+        NotifListener.resendActive();
+        try { l.run(this); } catch (Exception e) { Log.i(TAG, "session ended: " + e); }
+        l.close();
+        if (link == l) link = null;
+        dropPartialFiles();
+        main.post(() -> MirrorService.stop("Mac disconnected"));
+        setStatus("Disconnected from " + l.macName);
+    }
+
+    private void keepalive() {
+        send(json("ping"));
+        main.postDelayed(this::keepalive, 25_000);
+    }
+
+    /** Thread-safe, never blocks the caller. */
+    void send(JSONX m) {
+        Link l = link;
+        if (l == null || l.closed) return;
+        sender.execute(() -> { try { l.send(m); } catch (Exception e) { Log.w(TAG, "send failed: " + e); l.close(); } });
+    }
+
+    // ---------------------------------------------------------------- discovery (Bonjour)
+
+    private void startDiscovery() {
+        if (discovery != null) return;
+        NsdManager nsd = getSystemService(NsdManager.class);
+        String macName = prefs(this).getString("macName", "");
+        discovery = new NsdManager.DiscoveryListener() {
+            public void onServiceFound(NsdServiceInfo s) {
+                if (!s.getServiceName().equals(macName)) return;
+                nsd.resolveService(s, new NsdManager.ResolveListener() {
+                    public void onResolveFailed(NsdServiceInfo s, int e) { }
+                    public void onServiceResolved(NsdServiceInfo s) {
+                        String h = s.getHost().getHostAddress();
+                        Log.i(TAG, "found " + macName + " at " + h);
+                        prefs(LinkService.this).edit().putString("host", h).apply();
+                        backoff = 1000;
+                        worker.removeCallbacksAndMessages(null);
+                        worker.post(LinkService.this::connectLoop);
+                    }
+                });
+            }
+            public void onServiceLost(NsdServiceInfo s) { }
+            public void onDiscoveryStarted(String t) { }
+            public void onDiscoveryStopped(String t) { }
+            public void onStartDiscoveryFailed(String t, int e) { discovery = null; }
+            public void onStopDiscoveryFailed(String t, int e) { }
+        };
+        nsd.discoverServices("_ferrylink._tcp", NsdManager.PROTOCOL_DNS_SD, discovery);
+        // Bounded: discovery holds a multicast lock, which costs battery (KDE bug 527012). Stop after 30 s.
+        main.postDelayed(this::stopDiscovery, 30_000);
+    }
+
+    private void stopDiscovery() {
+        if (discovery == null) return;
+        try { getSystemService(NsdManager.class).stopServiceDiscovery(discovery); } catch (Exception ignored) { }
+        discovery = null;
+    }
+
+    // ---------------------------------------------------------------- incoming messages
+
+    @Override public void onMessage(JSONObject m) {
+        String t = m.optString("t");
+        switch (t) {
+            case "welcome": break;
+            case "clip":
+                String text = m.optString("text");
+                main.post(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("From Mac", text)));
+                Log.i(TAG, "clip from Mac: " + text.length() + " chars");
+                break;
+            case "ring": main.post(this::ring); break;
+            case "reply": NotifListener.reply(m.optString("key"), m.optString("text")); break;
+            case "dismiss": NotifListener.dismiss(m.optString("key")); break;
+            case "file": openIncoming(m.optInt("id"), m.optString("name", "file"), m.optLong("size", -1)); break;
+            case "file_end": closeIncoming(m.optInt("id")); break;
+            case "mirror_start": main.post(this::askMirror); break;
+            case "mirror_stop": main.post(() -> MirrorService.stop("closed on the Mac")); break;
+            case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
+            case "sms_send": main.post(() -> sendSms(m.optString("to"), m.optString("text"), m.optInt("id"))); break;
+            default: break;
+        }
+    }
+
+    @Override public void onChunk(int id, byte[] d, int off, int len) {
+        OutputStream o = incoming.get(id);
+        if (o == null) return;
+        try { o.write(d, off, len); long[] sz = incomingSize.get(id); if (sz != null) sz[1] += len; }
+        catch (Exception e) { Log.w(TAG, "write failed", e); }
+    }
+
+    private void openIncoming(int id, String name, long size) {
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.Downloads.DISPLAY_NAME, name.replace('/', '_'));
+        v.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+        try {
+            incoming.put(id, new java.io.BufferedOutputStream(getContentResolver().openOutputStream(u), 1 << 20));
+            transferStarted();
+            incomingNames.put(id, u.toString() + "\n" + name);
+            incomingSize.put(id, new long[]{size, 0});
+        } catch (Exception e) { Log.w(TAG, "can't save " + name, e); }
+    }
+
+    /** A transfer cut off by a disconnect leaves no pending half-file behind. */
+    private void dropPartialFiles() {
+        for (Integer id : new java.util.ArrayList<>(incoming.keySet())) {
+            OutputStream o = incoming.remove(id);
+            String info = incomingNames.remove(id);
+            try { o.close(); } catch (Exception ignored) { }
+            if (info != null) {
+                getContentResolver().delete(Uri.parse(info.split("\n", 2)[0]), null, null);
+                Log.i(TAG, "partial file removed: " + info.split("\n", 2)[1]);
+            }
+            transferEnded();
+        }
+    }
+
+    private void closeIncoming(int id) {
+        OutputStream o = incoming.remove(id);
+        String info = incomingNames.remove(id);
+        if (o == null || info == null) return;
+        transferEnded();
+        try { o.close(); } catch (Exception ignored) { }
+        String[] parts = info.split("\n", 2);
+        Uri u = Uri.parse(parts[0]);
+        long[] sz = incomingSize.remove(id);
+        if (sz != null && sz[0] >= 0 && sz[0] != sz[1]) {
+            getContentResolver().delete(u, null, null);
+            Log.w(TAG, "file DISCARDED: " + parts[1] + " got " + sz[1] + " of " + sz[0]);
+            return;
+        }
+        ContentValues v = new ContentValues(); v.put(MediaStore.Downloads.IS_PENDING, 0);
+        getContentResolver().update(u, v, null, null);
+        Log.i(TAG, "file saved: " + parts[1] + " (" + (sz == null ? "?" : sz[1]) + " bytes)");
+        Intent open = new Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        event(id, "Received from " + prefs(this).getString("macName", "Mac"), parts[1],
+                PendingIntent.getActivity(this, id, open, PendingIntent.FLAG_IMMUTABLE));
+    }
+
+    // ---------------------------------------------------------------- screen mirror
+
+    /** Video goes out on the encoder's own thread. Returns false when there is no link (the mirror then stops). */
+    boolean sendVideo(int flags, long pts, byte[] data) {
+        Link l = link;
+        if (l == null || l.closed) return false;
+        if (data.length > (2 << 20) - 64) { Log.w(TAG, "mirror: frame too big, skipped"); return true; }
+        try { l.sendVideo(flags, pts, data); return true; }
+        catch (Exception e) { Log.w(TAG, "video send failed: " + e); l.close(); return false; }
+    }
+
+    /**
+     * The Mac asked to see the screen. Android requires the user's consent for every capture session, so: open the
+     * consent screen directly when Android allows it, and always post a notification that opens it with one tap.
+     */
+    private void askMirror() {
+        MirrorService ms = MirrorService.instance;
+        if (ms != null) { ms.requestKeyframe(); send(json("mirror_state").put2("state", "on")); return; }
+        send(json("mirror_state").put2("state", "asking"));
+        Intent ask = new Intent(this, MirrorActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(this, 5, ask, PendingIntent.FLAG_IMMUTABLE);
+        getSystemService(NotificationManager.class).notify(MIRROR_ASK, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.ic_menu_slideshow)
+                .setContentTitle(prefs(this).getString("macName", "Your Mac") + " wants to show your screen")
+                .setContentText("Tap to choose whether to share it").setContentIntent(pi).setAutoCancel(true)
+                .setTimeoutAfter(60_000).build());
+        if (!android.provider.Settings.canDrawOverlays(this)) { Log.i(TAG, "mirror: consent via the notification (no overlay permission)"); return; }
+        // Since Android 15 the overlay exemption from background-start limits needs a visible overlay window,
+        // so show a 1-pixel transparent one for as long as it takes to open the consent screen.
+        android.view.WindowManager wm = getSystemService(android.view.WindowManager.class);
+        android.view.View dot = new android.view.View(this);
+        android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(1, 1,
+                android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+        try { wm.addView(dot, lp); } catch (Exception e) { Log.w(TAG, "mirror: overlay failed: " + e); return; }
+        main.postDelayed(() -> {
+            try { startActivity(ask); Log.i(TAG, "mirror: consent screen opened directly");
+                  getSystemService(NotificationManager.class).cancel(MIRROR_ASK); }
+            catch (Exception e) { Log.i(TAG, "mirror: direct open failed (" + e + ")"); }
+            main.postDelayed(() -> { try { wm.removeView(dot); } catch (Exception ignored) { } }, 1500);
+        }, 150);
+    }
+    static final int MIRROR_ASK = 103;
+
+    // ---------------------------------------------------------------- SMS from the Mac
+
+    private void sendSms(String to, String text, int id) {
+        if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != 0) {
+            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "Allow text messages in Ferry on your phone first"));
+            return;
+        }
+        if (to.trim().isEmpty() || text.isEmpty()) {
+            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "Number or message is empty"));
+            return;
+        }
+        android.telephony.SmsManager sm = getSystemService(android.telephony.SmsManager.class);
+        java.util.ArrayList<String> parts = sm.divideMessage(text);
+        String action = "io.github.ferry_mtp.ferry.SMS_SENT." + id;
+        final int[] left = {parts.size()};
+        final boolean[] failed = {false};
+        BroadcastReceiver r = new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                if (getResultCode() != android.app.Activity.RESULT_OK) failed[0] = true;
+                if (--left[0] > 0) return;
+                unregisterReceiver(this);
+                Log.i(TAG, "sms: sent " + (failed[0] ? "FAILED" : "ok"));
+                send(json("sms_result").put2("id", id).put2("ok", !failed[0]).put2("error", failed[0] ? "The carrier did not accept it" : ""));
+            }
+        };
+        registerReceiver(r, new IntentFilter(action), RECEIVER_NOT_EXPORTED);
+        java.util.ArrayList<PendingIntent> sent = new java.util.ArrayList<>();
+        for (int k = 0; k < parts.size(); k++)
+            sent.add(PendingIntent.getBroadcast(this, id * 31 + k, new Intent(action).setPackage(getPackageName()), PendingIntent.FLAG_IMMUTABLE));
+        try { sm.sendMultipartTextMessage(to.trim(), null, parts, sent, null); Log.i(TAG, "sms: sending " + parts.size() + " part(s)"); }
+        catch (Exception e) {
+            unregisterReceiver(r);
+            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", String.valueOf(e.getMessage())));
+        }
+    }
+
+    // ---------------------------------------------------------------- outgoing files
+
+    private void sendFile(Uri u) {
+        Link l = link;
+        if (l == null) return;
+        String name = "file"; long size = -1;
+        try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst()) { name = c.getString(0); size = c.getLong(1); }
+        } catch (Exception ignored) { }
+        int id = new Random().nextInt(Integer.MAX_VALUE);
+        long t0 = System.nanoTime();
+        transferStarted();
+        try (InputStream in = getContentResolver().openInputStream(u)) {
+            l.send(json("file").put2("id", id).put2("name", name).put2("size", size));
+            byte[] buf = new byte[256 * 1024];
+            int n;
+            while ((n = readFull(in, buf)) > 0) l.sendChunk(id, buf, n);
+            l.send(json("file_end").put2("id", id));
+            double s = (System.nanoTime() - t0) / 1e9;
+            Log.i(TAG, String.format("file sent: %s %.1f MB in %.2f s (%.1f MB/s)", name, size / 1e6, s, size / 1e6 / s));
+        } catch (Exception e) { Log.w(TAG, "send file failed", e); }
+        finally { transferEnded(); }
+    }
+
+    private static int readFull(InputStream in, byte[] b) throws Exception {
+        int o = 0, n;
+        while (o < b.length && (n = in.read(b, o, b.length - o)) > 0) o += n;
+        return o;
+    }
+
+    // ---------------------------------------------------------------- ring, battery
+
+    private void ring() {
+        stopRing();
+        AudioManager am = getSystemService(AudioManager.class);
+        if (savedAlarmVolume < 0) savedAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM);
+        am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0);
+        ringer = new MediaPlayer();
+        try {
+            ringer.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+            ringer.setDataSource(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
+            ringer.setLooping(true);
+            ringer.prepare();
+            ringer.start();
+        } catch (Exception e) { Log.w(TAG, "ring failed", e); }
+        PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, LinkService.class).setAction(ACTION_STOP_RING), PendingIntent.FLAG_IMMUTABLE);
+        // Its own group (never bundled with file notifications); tap, Stop or swipe away all stop it.
+        getSystemService(NotificationManager.class).notify(RING_NOTIF, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("Ringing from your Mac").setContentText("Tap to stop")
+                .setCategory(Notification.CATEGORY_ALARM).setGroup("ring").setContentIntent(stop).setDeleteIntent(stop)
+                .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).setAutoCancel(true).build());
+        main.removeCallbacks(stopRingRunnable);
+        main.postDelayed(stopRingRunnable, 20_000);
+        Log.i(TAG, "ringing");
+    }
+
+    private final Runnable stopRingRunnable = this::stopRing;
+    private static final int RING_NOTIF = 102;
+
+    private void stopRing() {
+        if (ringer != null) { try { ringer.stop(); } catch (Exception ignored) { } ringer.release(); ringer = null; Log.i(TAG, "ring stopped"); }
+        if (savedAlarmVolume >= 0) {
+            getSystemService(AudioManager.class).setStreamVolume(AudioManager.STREAM_ALARM, savedAlarmVolume, 0);
+            savedAlarmVolume = -1;
+        }
+        getSystemService(NotificationManager.class).cancel(RING_NOTIF);
+    }
+
+    private int lastLevel = -1; private boolean lastCharging;
+    private final BroadcastReceiver battery = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) { sendBattery(i); }
+    };
+
+    private void sendBattery(Intent i) {
+        if (i == null) return;
+        int level = Math.round(100f * i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)));
+        boolean charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+        if (level == lastLevel && charging == lastCharging && link != null) return;
+        lastLevel = level; lastCharging = charging;
+        send(json("battery").put2("level", level).put2("charging", charging));
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private String phoneId() {
+        SharedPreferences p = prefs(this);
+        String id = p.getString("phoneId", null);
+        if (id == null) { id = UUID.randomUUID().toString(); p.edit().putString("phoneId", id).apply(); }
+        return id;
+    }
+
+    private void setStatus(String s) {
+        status = s;
+        Log.i(TAG, "status: " + s);
+        getSystemService(NotificationManager.class).notify(1, ongoing(s));
+        main.post(MainActivity::refreshIfVisible);
+    }
+
+    private Notification ongoing(String text) {
+        Intent sendClip = new Intent(this, ClipActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return new Notification.Builder(this, CH_LINK)
+                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setContentTitle("Ferry").setContentText(text).setOngoing(true)
+                .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
+                .addAction(new Notification.Action.Builder(null, "Send clipboard to Mac",
+                        PendingIntent.getActivity(this, 1, sendClip, PendingIntent.FLAG_IMMUTABLE)).build())
+                .build();
+    }
+
+    private void event(int id, String title, String text, PendingIntent tap) {
+        getSystemService(NotificationManager.class).notify(100 + id, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(title).setContentText(text)
+                .setContentIntent(tap).setAutoCancel(true).build());
+    }
+
+    static JSONX json(String t) { return new JSONX().put2("t", t); }
+
+    /** JSONObject with a non-throwing, chainable put. */
+    static final class JSONX extends JSONObject {
+        JSONX put2(String k, Object v) { try { put(k, v); } catch (Exception ignored) { } return this; }
+    }
+}
