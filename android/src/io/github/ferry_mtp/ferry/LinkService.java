@@ -229,7 +229,7 @@ public class LinkService extends Service implements Link.Listener {
                 nsd.resolveService(s, new NsdManager.ResolveListener() {
                     public void onResolveFailed(NsdServiceInfo s, int e) { }
                     public void onServiceResolved(NsdServiceInfo s) {
-                        String h = s.getHost().getHostAddress();
+                        String h = pickHost(s);
                         Log.i(TAG, "found " + macName + " at " + h);
                         prefs(LinkService.this).edit().putString("host", h).apply();
                         backoff = 1000;
@@ -247,6 +247,16 @@ public class LinkService extends Service implements Link.Listener {
         nsd.discoverServices("_ferrylink._tcp", NsdManager.PROTOCOL_DNS_SD, discovery);
         // Bounded: discovery holds a multicast lock, which costs battery (KDE bug 527012). Stop after 30 s.
         main.postDelayed(this::stopDiscovery, 30_000);
+    }
+
+    /** Prefer the Mac's IPv4 LAN address: a global IPv6 address from Bonjour can sit on another network and only time out. */
+    private static String pickHost(NsdServiceInfo s) {
+        java.util.List<java.net.InetAddress> all = new java.util.ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 34) all.addAll(s.getHostAddresses());
+        else if (s.getHost() != null) all.add(s.getHost());
+        for (java.net.InetAddress a : all) if (a instanceof java.net.Inet4Address) return a.getHostAddress();
+        for (java.net.InetAddress a : all) if (a.isLinkLocalAddress() || a.isSiteLocalAddress()) return a.getHostAddress();
+        return all.isEmpty() ? s.getHost().getHostAddress() : all.get(0).getHostAddress();
     }
 
     private void stopDiscovery() {

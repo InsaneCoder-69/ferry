@@ -43,6 +43,21 @@ final class AdbControl {
     }
 
     /// The first adb binary found: Homebrew (Apple silicon), Homebrew (Intel), then the Android SDK.
+    /// Serial of a phone attached over USB with debugging allowed ("device" state), if any.
+    static func usbSerial() -> String? {
+        guard let exe = adbPath() else { return nil }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: exe); p.arguments = ["devices", "-l"]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        for line in out.split(separator: "\n") {
+            let f = line.split(separator: " ", omittingEmptySubsequences: true)
+            if f.count >= 2, f[1] == "device", line.contains("usb:") { return String(f[0]) }
+        }
+        return nil
+    }
+
     static func adbPath() -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let candidates = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb",

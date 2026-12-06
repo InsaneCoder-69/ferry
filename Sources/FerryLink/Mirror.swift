@@ -88,7 +88,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     private var rotation = 0              // Android Surface.ROTATION_* of the frames being shown
     private var needKey = true
     private var lastKeyAsk = Date.distantPast
-    private var phoneState = "Asking your phone…"
+    private var phoneState = "Connecting…"
     private var touching = false
     private var scrollPoint: CGPoint?
     private var scrollStart: CGPoint = .zero
@@ -156,12 +156,28 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     var adbSize: (Int, Int)?
     /// scrcpy's server over the same adb connection: real-time input instead of one \`input\` process per event.
     var scrcpy: ScrcpyControl? { didSet { updateSubtitle() } }
-    private var fast: ScrcpyControl? { scrcpy?.isRunning == true ? scrcpy : nil }
+    /// Prompt-free mirror: scrcpy streams the screen and takes input. Touches are in picture coordinates.
+    var direct: ScrcpyControl? {
+        didSet {
+            if direct != nil { hidTimer?.invalidate(); hidTimer = nil; hid.stop(); rotation = 0; phoneState = "Live" }
+            updateSubtitle()
+        }
+    }
+    private var fast: ScrcpyControl? {
+        if let d = direct, d.isRunning { return d }
+        return scrcpy?.isRunning == true ? scrcpy : nil
+    }
     private var lastAdbMove = Date.distantPast
-    private var useAdb: Bool { !hid.available && adb?.isConnected == true && adbSize != nil }
+    private var useAdb: Bool { direct != nil || (!hid.available && adb?.isConnected == true && adbSize != nil) }
 
     /// One touch API for both transports. p is in the phone's natural orientation (0...1).
     private func touch(_ down: Bool, _ p: CGPoint, move: Bool = false) {
+        if let d = direct {
+            let s = feed.size
+            guard s.width > 0, s.height > 0 else { return }
+            let w = Int(s.width), h = Int(s.height)
+            return d.touch(action: !down ? .up : (move ? .move : .down), x: Int(p.x * Double(w - 1)), y: Int(p.y * Double(h - 1)), screenW: w, screenH: h)
+        }
         guard useAdb, let (w, h) = adbSize, let adb else { return hid.touch(down, p.x, p.y, move: move) }
         if move && down && fast == nil {                           // each adb input event costs a process on the phone: cap the rate
             guard Date().timeIntervalSince(lastAdbMove) > 0.04 else { return }
@@ -198,7 +214,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     /// Keyboard over adb: printable text goes as \`input text\`, a few editing keys as key events.
     private func adbKey(_ e: NSEvent) {
-        guard adb != nil else { return }
+        guard adb != nil || direct != nil else { return }
         let codes: [UInt16: Int] = [51: 67, 117: 112, 36: 66, 76: 66, 53: 4, 48: 61, 123: 21, 124: 22, 125: 20, 126: 19]
         if e.modifierFlags.contains(.command) {
             if let c = ["v": 279, "c": 278, "x": 277][e.charactersIgnoringModifiers ?? ""] { adbPress(c) }
@@ -223,7 +239,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func updateSubtitle() {
-        let control = hid.available ? "Mouse and keyboard control the phone"
+        let control = direct != nil || hid.available ? "Mouse and keyboard control the phone"
                     : adb?.isConnected == true ? (scrcpy?.isRunning == true ? "Controlling the phone over Wi-Fi" : "Controlling the phone over Wi-Fi (adb, slower)")
                     : "Plug in the USB cable (or use Control Phone over Wi-Fi) to control the phone from the Mac"
         window?.subtitle = phoneState + " · " + control
@@ -371,7 +387,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func key(_ e: NSEvent, down: Bool) {
-        if e.type == .flagsChanged { sendKeys(e.modifierFlags); return }
+        if e.type == .flagsChanged { if direct == nil { sendKeys(e.modifierFlags) }; return }
         if useAdb { if down { adbKey(e) }; return }
         guard !e.isARepeat, let k = HidKeys.map[e.keyCode] else { return }   // Android repeats held keys itself
         if down { if !keysDown.contains(k) { keysDown.append(k) } } else { keysDown.removeAll { $0 == k } }
@@ -399,6 +415,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         releaseAll()
         hidTimer?.invalidate()
         hid.stop()
+        direct?.onVideo = nil; direct?.stop(); direct = nil
         send(["t": "mirror_stop"])
         linkLog("mirror: window closed (shown \(framesShown), dropped \(framesDropped))")
         onClosed()
