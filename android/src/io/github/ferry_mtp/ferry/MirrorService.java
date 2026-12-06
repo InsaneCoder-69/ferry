@@ -64,7 +64,7 @@ public class MirrorService extends Service {
             Intent data = i.getParcelableExtra("data", Intent.class);
             projection = getSystemService(MediaProjectionManager.class).getMediaProjection(i.getIntExtra("code", 0), data);
             projection.registerCallback(new MediaProjection.Callback() {
-                @Override public void onStop() { Log.i(TAG, "mirror: projection stopped by Android"); stopReason = "phone stopped sharing"; stopSelf(); }
+                @Override public void onStop() { FerryInput.log("mirror: projection stopped by Android"); stopReason = "phone stopped sharing"; stopSelf(); }
             }, main);
             getSystemService(DisplayManager.class).registerDisplayListener(rotation, main);
             reconfigureIfNeeded();
@@ -108,7 +108,7 @@ public class MirrorService extends Service {
             draining = true;
             drain = new Thread(() -> drainLoop(c), "mirror-drain");
             drain.start();
-            Log.i(TAG, "mirror: encoding " + w + "x" + h + " rotation " + rot);
+            FerryInput.log("mirror: encoding " + w + "x" + h + " rotation " + rot);
             send(LinkService.json("mirror_state").put2("state", "on").put2("w", w).put2("h", h).put2("rot", rot)
                     .put2("ctl", FerryInput.on()));
         } catch (Exception e) {
@@ -184,7 +184,7 @@ public class MirrorService extends Service {
         paused = true;
         stopEncoder();
         if (vd != null) vd.setSurface(null);
-        Log.i(TAG, "mirror: paused (" + why + "), capture kept for next time");
+        FerryInput.log("mirror: paused (" + why + "), capture kept for next time");
         send(LinkService.json("mirror_state").put2("state", "off").put2("reason", why));
         notifyState("Ready to show your screen on your Mac");
     }
@@ -220,7 +220,7 @@ public class MirrorService extends Service {
         stopEncoder();
         if (vd != null) { vd.release(); vd = null; }
         if (projection != null) { projection.stop(); projection = null; }
-        Log.i(TAG, "mirror: off (" + stopReason + ")");
+        FerryInput.log("mirror: off (" + stopReason + ")");
         send(LinkService.json("mirror_state").put2("state", "off").put2("reason", stopReason));
         super.onDestroy();
     }
