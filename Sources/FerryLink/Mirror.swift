@@ -290,6 +290,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     /// Android shows the lock screen's keypad as black to any capture, so a locked phone gets a PIN box here instead:
     /// what you type goes (encrypted, over the link) to the phone, which presses those keys on its own keypad.
     private var lockPanel: NSVisualEffectView?
+    var lockBoxShown: Bool { lockPanel != nil }
     private let pinField = NSSecureTextField()
     private let lockLabel = NSTextField(wrappingLabelWithString: "")
     private let lockButton = NSButton(title: "Unlock", target: nil, action: nil)
@@ -361,6 +362,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         case "asking": phoneState = airControl ? "Starting…" : "Allow sharing on your phone"
         case "on":
             phoneState = "Live"
+            // Android stops sharing while the phone is locked, so a live picture means it is unlocked.
+            if phoneLocked { phoneLocked = false; showLockPanel(false) }
             if let r = m["rot"] as? Int { rotation = r }
             if let c = m["ctl"] as? Bool { airControl = c }
         case "off":

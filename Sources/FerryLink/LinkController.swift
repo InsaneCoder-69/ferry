@@ -759,8 +759,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if v.count == 2 { mirror?.latencyTest(v[0], v[1]) }
             }
             else if c.hasPrefix("mirrorsnap:") { mirror?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "mirror_key"]) }
+            else if c == "lockphone" { session?.send(["t": "in_key", "k": "lock"]) }
             else if c == "mirrorstats" {
-                linkLog("mirror stats: open=\(mirror != nil) shown=\(mirror?.framesShown ?? 0) dropped=\(mirror?.framesDropped ?? 0) size=\(mirror?.feed.size ?? .zero) layer=\(mirror?.view.display.status.rawValue ?? -1) usb=\(mirror?.hid.available ?? false) subtitle=\(mirror?.window?.subtitle ?? "")")
+                linkLog("mirror stats: open=\(mirror != nil) shown=\(mirror?.framesShown ?? 0) dropped=\(mirror?.framesDropped ?? 0) size=\(mirror?.feed.size ?? .zero) layer=\(mirror?.view.display.status.rawValue ?? -1) usb=\(mirror?.hid.available ?? false) subtitle=\(mirror?.window?.subtitle ?? "") lockbox=\(mirror?.lockBoxShown ?? false)")
             }
             else if c.hasPrefix("sms:") {             // sms:<number>##<text>
                 let kv = String(c.dropFirst(4)).components(separatedBy: "##")
