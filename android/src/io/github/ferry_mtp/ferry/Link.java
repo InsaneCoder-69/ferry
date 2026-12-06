@@ -20,9 +20,14 @@ final class Link {
     }
 
     static final int PORT = 47130;
-    private final Socket sock = new Socket();
+    private Socket sock;
+    private android.os.ParcelFileDescriptor usb;
     private DataInputStream in;
     private DataOutputStream out;
+    private java.io.FileOutputStream usbOut;
+    /** True when this link runs over the USB cable. */
+    boolean overUsb;
+    volatile long lastRx = android.os.SystemClock.elapsedRealtime();
     private LinkCrypto.FrameCipher tx, rx;
     volatile boolean closed;
     String macId, macName;
@@ -31,11 +36,37 @@ final class Link {
 
     /** Connects and runs the handshake. Pair mode when {@code code} is set, resume mode when {@code lt} is set. */
     void open(String host, String phoneId, String phoneName, String code, byte[] lt) throws Exception {
+        sock = new Socket();
         sock.connect(new InetSocketAddress(host, PORT), 2500);
         sock.setTcpNoDelay(true);
         sock.setSoTimeout(0);
         in = new DataInputStream(sock.getInputStream());
         out = new DataOutputStream(sock.getOutputStream());
+        handshake(phoneId, phoneName, code, lt);
+    }
+
+    /** The same handshake over the USB accessory pipes (resume mode only). */
+    void openUsb(android.os.ParcelFileDescriptor pfd, String phoneId, String phoneName, byte[] lt) throws Exception {
+        usb = pfd; overUsb = true;
+        in = new DataInputStream(new UsbIn(new java.io.FileInputStream(pfd.getFileDescriptor())));
+        usbOut = new java.io.FileOutputStream(pfd.getFileDescriptor());
+        handshake(phoneId, phoneName, null, lt);
+    }
+
+    /** AOA reads must always ask for a whole bulk buffer (a shorter read can lose the rest of a packet). */
+    private static final class UsbIn extends java.io.InputStream {
+        private final java.io.FileInputStream f; private final byte[] b = new byte[16384]; private int pos, end;
+        UsbIn(java.io.FileInputStream f) { this.f = f; }
+        private boolean fill() throws IOException { while (pos >= end) { int n = f.read(b, 0, b.length); if (n < 0) return false; pos = 0; end = n; } return true; }
+        @Override public int read() throws IOException { return fill() ? (b[pos++] & 0xFF) : -1; }
+        @Override public int read(byte[] d, int off, int len) throws IOException {
+            if (len == 0) return 0;
+            if (!fill()) return -1;
+            int n = Math.min(len, end - pos); System.arraycopy(b, pos, d, off, n); pos += n; return n;
+        }
+    }
+
+    private void handshake(String phoneId, String phoneName, String code, byte[] lt) throws Exception {
 
         KeyPair eph = LinkCrypto.newEphemeral();
         byte[] ekPhone = LinkCrypto.rawPublic(eph);
@@ -45,7 +76,7 @@ final class Link {
                 .put("ek", Base64.encodeToString(code != null ? LinkCrypto.mask(ekPhone, code, "pw-p2m") : ekPhone, Base64.NO_WRAP));
         writeFrame(hello.toString().getBytes(StandardCharsets.UTF_8));
 
-        sock.setSoTimeout(8000);
+        if (sock != null) sock.setSoTimeout(8000);
         JSONObject r = new JSONObject(new String(readFrame(), StandardCharsets.UTF_8));
         if (r.has("err")) throw new Exception(r.getString("err"));
         byte[] ekMac = Base64.decode(r.getString("ek"), Base64.DEFAULT);
@@ -64,7 +95,7 @@ final class Link {
         if (code != null) newSecret = LinkCrypto.hkdf(ikm, "lt");
         macId = r.getString("id");
         macName = r.optString("name", "Mac");
-        sock.setSoTimeout(30_000);   // the Mac pings every 10 s; a dead Mac is noticed within 30 s
+        if (sock != null) sock.setSoTimeout(30_000);   // the Mac pings every 10 s; a dead Mac is noticed within 30 s
     }
 
     /** Reads until the connection ends. */
@@ -109,10 +140,21 @@ final class Link {
         if (n <= 0 || n > (2 << 20)) throw new IOException("bad length " + n);
         byte[] b = new byte[n];
         in.readFully(b);
+        lastRx = android.os.SystemClock.elapsedRealtime();
         return b;
     }
 
     private void writeFrame(byte[] body) throws IOException {
+        if (usb != null) {
+            // One USB transfer per frame. A transfer that is an exact multiple of the packet size has no short packet
+            // to end it, so the Mac's read would wait: such a frame goes out as two transfers.
+            byte[] all = new byte[4 + body.length];
+            ByteBuffer.wrap(all).putInt(body.length);
+            System.arraycopy(body, 0, all, 4, body.length);
+            if (all.length % 512 == 0) { usbOut.write(all, 0, all.length - 1); usbOut.write(all, all.length - 1, 1); }
+            else usbOut.write(all);
+            return;
+        }
         out.writeInt(body.length);
         out.write(body);
         out.flush();
@@ -120,7 +162,8 @@ final class Link {
 
     void close() {
         closed = true;
-        try { sock.close(); } catch (IOException ignored) { }
+        try { if (sock != null) sock.close(); } catch (IOException ignored) { }
+        try { if (usb != null) usb.close(); } catch (IOException ignored) { }
     }
 
     static String hex(byte[] b) { StringBuilder s = new StringBuilder(); for (byte x : Arrays.copyOf(b, 4)) s.append(String.format("%02x", x)); return s.toString(); }

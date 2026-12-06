@@ -59,6 +59,54 @@ public class LinkService extends Service implements Link.Listener {
     private Handler worker;
     private volatile Link link;
     private int backoff = 1000;
+    private volatile boolean stopNow;
+    private volatile Link usbLink;
+
+    // ---------------------------------------------------------------- USB cable (Android Open Accessory)
+
+    /** The Mac switched the phone into Ferry's accessory mode: run the link over the cable (preferred over Wi-Fi). */
+    static void usbAttached(Context c, android.hardware.usb.UsbAccessory a) {
+        LinkService s = instance;
+        if (s == null) { ensure(c); new Handler(android.os.Looper.getMainLooper()).postDelayed(() -> { if (instance != null) instance.startUsb(a); }, 800); return; }
+        s.startUsb(a);
+    }
+
+    private static boolean isFerryAccessory(android.hardware.usb.UsbAccessory a) {
+        return a != null && "Ferry".equals(a.getManufacturer()) && "FerryLink".equals(a.getModel());
+    }
+
+    /** At start (e.g. after an update while plugged in): pick up an accessory that is already there. */
+    private void checkUsbAccessory() {
+        android.hardware.usb.UsbManager um = getSystemService(android.hardware.usb.UsbManager.class);
+        android.hardware.usb.UsbAccessory[] list = um.getAccessoryList();
+        if (list != null) for (android.hardware.usb.UsbAccessory a : list) if (isFerryAccessory(a) && um.hasPermission(a)) startUsb(a);
+    }
+
+    synchronized void startUsb(android.hardware.usb.UsbAccessory a) {
+        if (!isPaired(this) || !isFerryAccessory(a)) return;
+        Link cur = usbLink;
+        if (cur != null && !cur.closed) return;
+        android.os.ParcelFileDescriptor p;
+        try { p = getSystemService(android.hardware.usb.UsbManager.class).openAccessory(a); } catch (Exception e) { Log.w(TAG, "usb open: " + e); return; }
+        if (p == null) { Log.w(TAG, "usb: openAccessory gave nothing"); return; }
+        Link l = new Link();
+        usbLink = l;
+        new Thread(() -> {
+            SharedPreferences pr = prefs(this);
+            try {
+                l.openUsb(p, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, Base64.decode(pr.getString("lt", ""), Base64.DEFAULT));
+            } catch (Exception e) { Log.w(TAG, "usb handshake failed: " + e); l.close(); usbLink = null; return; }
+            Log.i(TAG, "usb link up");
+            Link old = link;
+            link = l;                                  // before closing Wi-Fi, so its ending is seen as a hand-over
+            if (old != null && old != l) old.close();
+            session(l);
+            usbLink = null;
+            Log.i(TAG, "usb link down: back to Wi-Fi");
+            if (link == null) { backoff = 1000; macQuit = false; worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop); }
+        }, "ferry-usb").start();
+    }
+
     /** The Mac app quit: retry slowly (it sends a wake when it starts again). */
     private volatile boolean macQuit;
     private MediaPlayer ringer;
@@ -113,6 +161,26 @@ public class LinkService extends Service implements Link.Listener {
         });
         main.postDelayed(this::keepalive, 25_000);
         startWakeListener();
+        android.content.IntentFilter uf = new android.content.IntentFilter(android.hardware.usb.UsbManager.ACTION_USB_ACCESSORY_DETACHED);
+        registerReceiver(new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) { Link u = usbLink; if (u != null) { Log.i(TAG, "usb accessory detached"); u.close(); } }
+        }, uf, RECEIVER_EXPORTED);
+        checkUsbAccessory();
+        // Tell the Mac when the phone is plugged into a computer, so it can switch it to the cable link.
+        registerReceiver(new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                usbStateOn = i.getBooleanExtra("connected", false);
+                Log.i(TAG, "usb state: connected=" + usbStateOn);
+                setUsbPlugged(usbStateOn);
+            }
+        }, new IntentFilter("android.hardware.usb.action.USB_STATE"), RECEIVER_EXPORTED);
+    }
+    private volatile boolean usbPlugged, usbStateOn;
+    private void setUsbPlugged(boolean on) {
+        if (on == usbPlugged) return;
+        usbPlugged = on;
+        Link l = link;
+        if (l != null && !l.overUsb) send(json("usb").put2("connected", on));
     }
 
     /** The Mac (re)starting or waking sends a UDP "ferry-wake" here: connect at once instead of waiting out the backoff. */
@@ -230,16 +298,27 @@ public class LinkService extends Service implements Link.Listener {
         NotifListener.resendActive();
         send(json("cameras").put2("list", CameraService.list(this)));
         sendLock();
+        if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
         main.post(this::startCalls);
-        try { l.run(this); } catch (Exception e) { Log.i(TAG, "session ended: " + e); }
+        try { l.run(this); } catch (Exception e) { Log.i(TAG, "session ended (" + (l.overUsb ? "usb" : "wifi") + "): " + e); }
         l.close();
-        if (link == l) { link = null; macWantsMirror = false; main.post(() -> relockIfMacUnlocked("Mac disconnected")); }
+        if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
+        link = null; macWantsMirror = false;
         dropPartialFiles();
-        main.post(() -> { MirrorService.stop("Mac disconnected"); CameraService.stop("Mac disconnected"); CallMonitor.stop(this); PresenceBeacon.stop(this); });
         setStatus("Disconnected from " + l.macName);
+        // A cable pulled or Wi-Fi blip: give the other transport a few seconds to take over before stopping the
+        // screen, camera and calls. The Mac quitting or sleeping stops them at once.
+        boolean now = stopNow; stopNow = false;
+        main.postDelayed(() -> {
+            if (link != null && !link.closed) return;
+            relockIfMacUnlocked("Mac disconnected");
+            MirrorService.stop("Mac disconnected"); CameraService.stop("Mac disconnected"); CallMonitor.stop(this); PresenceBeacon.stop(this);
+        }, now ? 0 : 6000);
     }
 
     private void keepalive() {
+        Link u = link;      // a USB read does not time out by itself: the Mac pings every 10 s
+        if (u != null && u.overUsb && android.os.SystemClock.elapsedRealtime() - u.lastRx > 35_000) { Log.i(TAG, "usb link silent: closing"); u.close(); }
         send(json("ping"));
         main.postDelayed(this::keepalive, 25_000);
     }
@@ -338,13 +417,13 @@ public class LinkService extends Service implements Link.Listener {
             case "presence_stop": main.post(() -> PresenceBeacon.stop(this)); break;
             case "bye": {                         // the Mac app is quitting: stop everything, then retry only slowly
                 Log.i(TAG, "Mac app quit");
-                macQuit = true; backoff = 30_000;
+                macQuit = true; backoff = 30_000; stopNow = true;
                 Link l = link; if (l != null) l.close();
                 break;
             }
             case "mac_sleep": {                   // the Mac is about to sleep: drop the link now and retry soon after
                 Log.i(TAG, "Mac is going to sleep");
-                backoff = 2000;
+                backoff = 2000; stopNow = true;
                 Link l = link; if (l != null) l.close();
                 break;
             }
@@ -715,6 +794,8 @@ public class LinkService extends Service implements Link.Listener {
 
     private void sendBattery(Intent i) {
         if (i == null) return;
+        // USB power from a computer also means "plugged into a Mac" (some phones don't let apps see USB_STATE).
+        setUsbPlugged(usbStateOn || i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) == BatteryManager.BATTERY_PLUGGED_USB);
         int level = Math.round(100f * i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) / Math.max(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)));
         boolean charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
         if (level == lastLevel && charging == lastCharging && link != null) return;

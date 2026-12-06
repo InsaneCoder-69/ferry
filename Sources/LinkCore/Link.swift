@@ -14,6 +14,42 @@ public protocol PairStore: AnyObject {
 }
 
 /// Accepts phone connections (Mac listens, phone connects; see PROTOCOL.md).
+/// A byte pipe a session runs over: the Wi-Fi TCP connection or the USB cable. Callbacks arrive on the server queue.
+public protocol LinkTransport: AnyObject {
+    var kind: String { get }                  // "wifi" or "usb"
+    var host: String? { get }
+    func start(queue: DispatchQueue, onFail: @escaping (String) -> Void)
+    func receive(exactly n: Int, _ cb: @escaping (Data?, String?) -> Void)
+    func send(_ d: Data, done: @escaping (String?) -> Void)
+    func cancel()
+}
+
+final class NWTransport: LinkTransport {
+    let conn: NWConnection
+    init(_ c: NWConnection) { conn = c }
+    var kind: String { "wifi" }
+    var host: String? {
+        if case .hostPort(let h, _) = conn.endpoint { return "\(h)".components(separatedBy: "%").first }
+        return nil
+    }
+    func start(queue: DispatchQueue, onFail: @escaping (String) -> Void) {
+        conn.stateUpdateHandler = { st in
+            if case .failed(let e) = st { onFail("failed: \(e)") }
+            if case .cancelled = st { onFail("cancelled") }
+        }
+        conn.start(queue: queue)
+    }
+    func receive(exactly n: Int, _ cb: @escaping (Data?, String?) -> Void) {
+        conn.receive(minimumIncompleteLength: n, maximumLength: n) { d, _, eof, err in
+            if let d, d.count == n { cb(d, nil) } else { cb(nil, err.map { "\($0)" } ?? (eof ? "eof" : "short read")) }
+        }
+    }
+    func send(_ d: Data, done: @escaping (String?) -> Void) {
+        conn.send(content: d, completion: .contentProcessed { e in done(e.map { "\($0)" }) })
+    }
+    func cancel() { conn.cancel() }
+}
+
 public final class LinkServer {
     public static let port: UInt16 = 47130
     public let queue = DispatchQueue(label: "ferrylink.net")
@@ -38,11 +74,16 @@ public final class LinkServer {
         l.stateUpdateHandler = { linkLog("listener: \($0)") }
         l.newConnectionHandler = { [weak self] c in
             guard let self else { return }
-            let s = Session(conn: c, server: self)
+            let s = Session(transport: NWTransport(c), server: self)
             s.start()
         }
         l.start(queue: queue)
         listener = l
+    }
+
+    /// A session over another transport (the USB cable). Same handshake, resume mode only.
+    public func accept(_ t: LinkTransport) {
+        queue.async { Session(transport: t, server: self).start() }
     }
 
     /// A fresh single-use 6-digit code, valid for 2 minutes.
@@ -60,7 +101,8 @@ public final class LinkServer {
 }
 
 public final class Session {
-    let conn: NWConnection
+    let conn: LinkTransport
+    public var transportKind: String { conn.kind }
     unowned let server: LinkServer
     var tx: FrameCipher?
     var rx: FrameCipher?
@@ -72,25 +114,18 @@ public final class Session {
     public private(set) var peerId = ""
     public private(set) var peerName = ""
     /// The phone's address on the network, for waking it later.
-    public var peerHost: String? {
-        if case .hostPort(let h, _) = conn.endpoint { return "\(h)".components(separatedBy: "%").first }
-        return nil
-    }
+    public var peerHost: String? { conn.host }
     public var onMessage: (([String: Any]) -> Void)?
     public var onChunk: ((UInt32, Data) -> Void)?
     /// Screen-mirror frames (type 0x03): flags (1 = stream header, 2 = keyframe) and H.264 Annex B data.
     public var onVideo: ((UInt8, Data) -> Void)?
     public var onClose: ((String) -> Void)?
 
-    init(conn: NWConnection, server: LinkServer) { self.conn = conn; self.server = server }
+    init(transport: LinkTransport, server: LinkServer) { self.conn = transport; self.server = server }
 
     func start() {
         retainSelf = self
-        conn.stateUpdateHandler = { [weak self] st in
-            if case .failed(let e) = st { self?.close("failed: \(e)") }
-            if case .cancelled = st { self?.close("cancelled") }
-        }
-        conn.start(queue: server.queue)
+        conn.start(queue: server.queue) { [weak self] why in self?.close(why) }
         // A peer that has not finished the handshake within 10 s is dropped.
         server.queue.asyncAfter(deadline: .now() + 10) { [weak self] in
             if let self, self.tx == nil { self.close("handshake timeout") }
@@ -101,13 +136,13 @@ public final class Session {
     // MARK: framing
 
     func readFrame(_ done: @escaping (Data) -> Void) {
-        conn.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] d, _, eof, err in
+        conn.receive(exactly: 4) { [weak self] d, err in
             guard let self, !self.closed else { return }
-            guard let d, d.count == 4 else { return self.close(err.map { "\($0)" } ?? (eof ? "eof" : "short header")) }
+            guard let d else { return self.close(err ?? "short header") }
             let n = d.withUnsafeBytes { Int(UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self))) }
             guard n > 0, n <= 2 << 20 else { return self.close("bad length \(n)") }
-            self.conn.receive(minimumIncompleteLength: n, maximumLength: n) { b, _, _, err in
-                guard let b, b.count == n else { return self.close(err.map { "\($0)" } ?? "short body") }
+            self.conn.receive(exactly: n) { b, err in
+                guard let b else { return self.close(err ?? "short body") }
                 self.lastRx = Date()
                 done(b)
             }
@@ -116,10 +151,10 @@ public final class Session {
 
     func writeFrame(_ body: Data, done: (() -> Void)? = nil) {
         var len = UInt32(body.count).bigEndian
-        conn.send(content: Data(bytes: &len, count: 4) + body, completion: .contentProcessed { [weak self] e in
-            if let e { self?.close("send: \(e)") }
+        conn.send(Data(bytes: &len, count: 4) + body) { [weak self] e in
+            if let e { self?.server.queue.async { self?.close("send: \(e)") } }
             done?()
-        })
+        }
     }
 
     func json(_ d: Data) -> [String: Any]? { (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] }
@@ -171,7 +206,7 @@ public final class Session {
                 self.server.store.save(phoneId: id, name: self.peerName, secret: lt)
                 self.server.onPaired?(self.peerName)
             }
-            linkLog("session open: \(self.peerName) (\(mode))")
+            linkLog("session open: \(self.peerName) (\(mode), \(self.conn.kind))")
             self.send(["t": "welcome", "paired": lt != nil])
             self.startKeepalive()
             self.server.onSession?(self)
