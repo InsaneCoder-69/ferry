@@ -222,6 +222,7 @@ public class MirrorService extends Service {
         if (wake != null && wake.isHeld()) wake.release();
         wake = pm.newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "ferry:mirror");
         wake.acquire(6 * 60 * 60 * 1000L);
+        if (LinkService.prefs(this).getBoolean("darkWhileMirrored", true)) dim();
         main.postDelayed(() -> {
             if (paused || stopping || pm.isInteractive()) return;
             FerryInput.log("mirror: screen still off, waking it");
@@ -231,7 +232,34 @@ public class MirrorService extends Service {
         }, 700);
     }
 
-    private void releaseScreen() { if (wake != null && wake.isHeld()) wake.release(); wake = null; }
+    // ---- the phone's own screen goes dark while the Mac uses it. Backlight only: the picture sent to the Mac is untouched.
+
+    private void dim() {
+        if (!android.provider.Settings.System.canWrite(this)) { FerryInput.allowWriteSettings(this); return; }
+        android.content.SharedPreferences p = LinkService.prefs(this);
+        android.content.ContentResolver r = getContentResolver();
+        try {
+            if (!p.contains("savedBrightness")) {
+                p.edit().putInt("savedBrightness", android.provider.Settings.System.getInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128))
+                        .putInt("savedBrightnessMode", android.provider.Settings.System.getInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, 1)).apply();
+            }
+            android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
+            android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 0);
+            FerryInput.log("mirror: phone screen dimmed while the Mac uses it");
+        } catch (Exception e) { FerryInput.log("mirror: could not dim: " + e); }
+    }
+
+    static void restoreBrightness(android.content.Context c) {
+        android.content.SharedPreferences p = LinkService.prefs(c);
+        if (!p.contains("savedBrightness") || !android.provider.Settings.System.canWrite(c)) return;
+        android.content.ContentResolver r = c.getContentResolver();
+        android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, p.getInt("savedBrightness", 128));
+        android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, p.getInt("savedBrightnessMode", 1));
+        p.edit().remove("savedBrightness").remove("savedBrightnessMode").apply();
+        FerryInput.log("mirror: phone brightness restored");
+    }
+
+    private void releaseScreen() { if (wake != null && wake.isHeld()) wake.release(); wake = null; restoreBrightness(this); }
 
     void screenWentOff() {
         if (paused || stopping || projection == null) return;

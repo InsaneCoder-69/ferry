@@ -94,6 +94,7 @@ public class LinkService extends Service implements Link.Listener {
         IntentFilter sf = new IntentFilter(Intent.ACTION_SCREEN_ON);
         sf.addAction(Intent.ACTION_SCREEN_OFF); sf.addAction(Intent.ACTION_USER_PRESENT);
         registerReceiver(screen, sf, RECEIVER_NOT_EXPORTED);
+        MirrorService.restoreBrightness(this);
         if (isPaired(this)) worker.post(this::connectLoop);
         // Wi-Fi back (or a new network): try at once instead of waiting out the backoff.
         getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
@@ -196,7 +197,7 @@ public class LinkService extends Service implements Link.Listener {
         main.post(this::startCalls);
         try { l.run(this); } catch (Exception e) { Log.i(TAG, "session ended: " + e); }
         l.close();
-        if (link == l) { link = null; macWantsMirror = false; }
+        if (link == l) { link = null; macWantsMirror = false; main.post(() -> relockIfMacUnlocked("Mac disconnected")); }
         dropPartialFiles();
         main.post(() -> { MirrorService.stop("Mac disconnected"); CameraService.stop("Mac disconnected"); CallMonitor.stop(this); PresenceBeacon.stop(this); });
         setStatus("Disconnected from " + l.macName);
@@ -309,7 +310,7 @@ public class LinkService extends Service implements Link.Listener {
             case "in_text": FerryInput.text(m.optString("s")); break;
             case "unlock": FerryInput.unlock(m.optString("code")); break;
             case "input_setup": main.post(this::openInputSetup); break;
-            case "mirror_stop": macWantsMirror = false; main.post(() -> MirrorService.pause("closed on the Mac")); break;
+            case "mirror_stop": macWantsMirror = false; main.post(() -> { MirrorService.pause("closed on the Mac"); relockIfMacUnlocked("Mac closed the phone screen"); }); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
             case "hotspot_prompt": main.post(() -> {
                 if (HotspotHelper.isHotspotOn(this)) { send(json("hotspot_state").put2("on", true)); return; }
@@ -477,6 +478,16 @@ public class LinkService extends Service implements Link.Listener {
             }
         }
     };
+
+    /** The Mac unlocked the phone (with the PIN typed on the Mac): lock it again when the Mac stops using it. */
+    static volatile boolean relockWhenDone;
+
+    static void relockIfMacUnlocked(String why) {
+        if (!relockWhenDone) return;
+        relockWhenDone = false;
+        FerryInput.log("lock: locking the phone again (" + why + ")");
+        FerryInput.key("lock");
+    }
 
     /** The Mac's mirror window is open (it asked for the screen and hasn't closed). */
     static volatile boolean macWantsMirror;

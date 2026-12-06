@@ -14,6 +14,7 @@ import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.content.Intent;
 import java.util.List;
 
 /**
@@ -70,31 +71,51 @@ public class FerryInput extends AccessibilityService {
     static void hotspotOn(android.content.Context c) {
         if (instance == null) { log("hotspot: control service off, asking on the phone"); return; }
         if (c.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) log("hotspot: phone is locked, Settings opens after unlock");
+        instance.switchPattern = java.util.regex.Pattern.compile("(?i).*hotspot.*");
+        instance.switchName = "hotspot"; instance.onlySwitch = false;
         expectHotspotUntil = SystemClock.uptimeMillis() + 15_000;
         instance.hotspotSteps = 0;
     }
 
+    /** Ferry's own "Modify system settings" switch (so it can dim the screen while the Mac uses the phone). */
+    static void allowWriteSettings(android.content.Context c) {
+        FerryInput f = instance;
+        if (f == null || android.provider.Settings.System.canWrite(c)) return;
+        f.switchPattern = java.util.regex.Pattern.compile("(?i).*(modif|system setting|write).*");
+        f.switchName = "modify system settings"; f.onlySwitch = true;
+        expectHotspotUntil = SystemClock.uptimeMillis() + 12_000;
+        f.hotspotSteps = 1;
+        LinkService s = LinkService.instance;
+        Intent go = new Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:" + c.getPackageName()))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (s != null) s.openFromBackground(go, 0);
+    }
+
     private int hotspotSteps;
+    private java.util.regex.Pattern switchPattern = java.util.regex.Pattern.compile("(?i).*hotspot.*");
+    private String switchName = "hotspot";
+    private boolean onlySwitch;
     private final Runnable hotspot = () -> {
         if (SystemClock.uptimeMillis() > expectHotspotUntil) return;
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null || !String.valueOf(root.getPackageName()).contains("settings")) return;
-        java.util.regex.Pattern hs = java.util.regex.Pattern.compile("(?i).*hotspot.*");
-        // A switch on a row that says "hotspot": turn it on.
+        java.util.regex.Pattern hs = switchPattern;
+        // A switch on a row that matches: turn it on.
         AccessibilityNodeInfo sw = find(root, n -> n.isCheckable() && rowMatches(n, hs));
+        if (sw == null && onlySwitch) sw = find(root, AccessibilityNodeInfo::isCheckable);
         if (sw != null) {
             if (!sw.isChecked()) {
                 AccessibilityNodeInfo c = sw; while (c != null && !c.isClickable()) c = c.getParent();
                 boolean ok = c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                log("hotspot: switched on in Settings: " + ok);
-            } else log("hotspot: already on");
+                log(switchName + ": switched on in Settings: " + ok);
+            } else log(switchName + ": already on");
             expectHotspotUntil = 0;
             int back = hotspotSteps + 1;
             for (int i = 0; i < back; i++) h.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_BACK), 900 + i * 250L);
             return;
         }
         // Otherwise open the hotspot page (e.g. Tethering → Personal hotspot).
-        if (hotspotSteps < 2) {
+        if (hotspotSteps < 2 && !onlySwitch) {
             AccessibilityNodeInfo row = find(root, n -> n.getText() != null && hs.matcher(n.getText()).matches(), true);
             if (row != null && row.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { hotspotSteps++; log("hotspot: opened " + row.getText()); }
         }
@@ -454,6 +475,7 @@ public class FerryInput extends AccessibilityService {
 
     private void checkUnlocked() {
         boolean locked = getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
+        if (!locked) LinkService.relockWhenDone = true;     // the Mac unlocked it: lock it again when the Mac is done
         log("unlock: " + (locked ? "still locked" : "unlocked"));
         sendUnlock(!locked, locked ? "Wrong PIN or password?" : "");
     }
