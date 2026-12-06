@@ -402,6 +402,9 @@ public class LinkService extends Service implements Link.Listener {
      * consent screen directly when Android allows it, and always post a notification that opens it with one tap.
      */
     private void askMirror() {
+        if (android.os.SystemClock.uptimeMillis() < FerryInput.expectInstallUntil) {      // an update prompt is up: don't cover it
+            main.postDelayed(this::askMirror, 2000); return;
+        }
         MirrorService ms = MirrorService.instance;
         if (ms != null) {
             if (!ms.resume()) { ms.requestKeyframe(); send(json("mirror_state").put2("state", "on").put2("ctl", FerryInput.on())); }
@@ -457,6 +460,9 @@ public class LinkService extends Service implements Link.Listener {
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             sendLock();
+            // The keyguard reports "locked" for a moment after unlocking starts: tell the Mac again once it has gone.
+            main.postDelayed(LinkService.this::sendLock, 600);
+            main.postDelayed(LinkService.this::sendLock, 1800);
             if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) { MirrorService ms = MirrorService.instance; if (ms != null) ms.screenWentOff(); }
             boolean unlocked = Intent.ACTION_USER_PRESENT.equals(i.getAction()) || (Intent.ACTION_SCREEN_ON.equals(i.getAction())
                     && !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked());

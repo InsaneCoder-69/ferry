@@ -275,6 +275,7 @@ public class FerryInput extends AccessibilityService {
             case "home": performGlobalAction(GLOBAL_ACTION_HOME); return;
             case "recents": performGlobalAction(GLOBAL_ACTION_RECENTS); return;
             case "notifications": performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); return;
+            case "lock": performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN); return;
             default: break;
         }
         AccessibilityNodeInfo n = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
