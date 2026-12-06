@@ -47,6 +47,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var lockDryRun = false
     var shown: [String: String] = [:]     // notification key -> content already shown on the Mac
     var mirror: MirrorWindowController?
+    /// The phone's "Ferry: use from Mac" accessibility service is on: touches and keys go over the link.
+    var phoneInput = false
+    var phoneCameras: [[String: Any]] = []
     var camera: CameraWindowController?
     lazy var adbCtl = AdbControl(log: { linkLog("adb: " + $0) })
     var hotspotJoin: HotspotJoin?
@@ -156,7 +159,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         } }
         if mirror != nil, mirror?.direct == nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
         if lockWhenAway { startPresence(s) }
-        if let c = camera { s.send(["t": "camera_start", "front": c.front]) }
+        if let c = camera { s.send(c.startMessage) }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
             guard let self, self.session === s else { return }
             self.session = nil; self.battery = ""
@@ -171,7 +174,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     func handle(_ m: [String: Any]) {
         switch m["t"] as? String {
-        case "info": linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
+        case "info":
+            linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
+            phoneInput = m["input"] as? Bool ?? false
+            mirror?.airControl = phoneInput
+        case "cameras":
+            phoneCameras = m["list"] as? [[String: Any]] ?? []
+            linkLog("phone cameras: " + phoneCameras.compactMap { $0["name"] as? String }.joined(separator: ", "))
+            camera?.setCameras(phoneCameras)
+        case "input_state":
+            phoneInput = m["on"] as? Bool ?? false
+            linkLog("phone control service: \(phoneInput ? "on" : "off")")
+            mirror?.airControl = phoneInput
+        case "log": linkLog("phone: \(m["m"] ?? "")")
         case "battery":
             let lvl = m["level"] as? Int ?? 0
             battery = "\(lvl)%" + ((m["charging"] as? Bool ?? false) ? " charging" : "")
@@ -334,19 +349,22 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                        send: { [weak self] msg in self?.session?.send(msg) },
                                        onClosed: { [weak self] in self?.mirror = nil })
         mirror = m
+        m.airControl = phoneInput
         if adbCtl.isConnected { m.adb = adbCtl; m.adbSize = adbSize; m.scrcpy = scrcpy }
         m.show()
         // Prefer scrcpy over adb (USB debugging, or Wi-Fi control): no "start casting?" prompt, full control.
         // Fall back to the phone app's MediaProjection stream only when adb can't reach the phone.
         let wifiSerial = adbCtl.connectedSerial
         DispatchQueue.global().async { [weak self] in
-            let serial = AdbControl.usbSerial() ?? wifiSerial
+            let serial = UserDefaults.standard.bool(forKey: "mirrorNoAdb") ? nil : (AdbControl.usbSerial() ?? wifiSerial)
             DispatchQueue.main.async {
                 guard let self, self.mirror === m else { return }
                 guard let adb = AdbControl.adbPath(), let serial,
                       let jar = Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else {
-                    linkLog("mirror: no adb device, using the phone's screen-share prompt")
-                    self.session?.send(["t": "mirror_start"]); return
+                    linkLog("mirror: over Wi-Fi (phone control \(self.phoneInput ? "on" : "off"))")
+                    self.session?.send(["t": "mirror_start"])
+                    if !self.phoneInput && !self.hid.available { self.session?.send(["t": "input_setup"]) }
+                    return
                 }
                 let sc = ScrcpyControl(adbPath: adb, serial: serial, serverJar: jar, version: "5.0.1", video: true, log: { linkLog("mirror scrcpy: " + $0) })
                 sc.onVideo = { [weak m] f, d in m?.video(flags: f, data: d) }
@@ -448,7 +466,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if let c = camera { c.showWindow(nil); NSApp.activate(ignoringOtherApps: true); return }
         let c = CameraWindowController(send: { [weak self] msg in self?.session?.send(msg) }, onClosed: { [weak self] in self?.camera = nil })
         camera = c
-        c.start(front: false)
+        c.setCameras(phoneCameras)
+        if phoneCameras.isEmpty { session?.send(["t": "camera_list"]) }
+        c.start()
     }
 
     // MARK: phone hotspot
@@ -676,7 +696,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "callanswer" || c == "calldecline" { session?.send(["t": c == "callanswer" ? "call_answer" : "call_decline"]) }
             else if c == "sleepsim" { sleeping = true; session?.send(["t": "mac_sleep"]); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.sleeping = false } }
             else if c == "cameraclose" { camera?.close() }
-            else if c == "cameraswitch" { camera?.switchCamera() }
+            else if c.hasPrefix("camerapick:"), let i = Int(c.dropFirst(11)) { camera?.pick(index: i) }
             else if c == "camerastats" { linkLog("camera stats: open=\(camera != nil) shown=\(camera?.framesShown ?? 0) size=\(camera?.streamSize ?? .zero) front=\(camera?.front ?? false) subtitle=\(camera?.window?.subtitle ?? "")") }
             else if c.hasPrefix("camerasnap:") { camera?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "camera_key"]) }
             else if c.hasPrefix("adbconnect:") { adbConnect(String(c.dropFirst(11))) }
@@ -715,6 +735,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 }
             }
             else if c == "mirrorclose" { mirror?.close() }
+            else if c.hasPrefix("pushapk:") { send(file: URL(fileURLWithPath: String(c.dropFirst(8)))) }
+            else if c == "mirrorwifi" { UserDefaults.standard.set(true, forKey: "mirrorNoAdb"); openMirror() }
+            else if c == "mirrorusb" { UserDefaults.standard.removeObject(forKey: "mirrorNoAdb") }
+            else if c == "mirrorlegacy" { UserDefaults.standard.set(true, forKey: "mirrorNoAdb"); openMirror() }
+            else if c == "swipeL" { mirror?.swipeTest(from: 0.85, to: 0.15, y: 0.45) }
+            else if c == "swipeR" { mirror?.swipeTest(from: 0.15, to: 0.85, y: 0.45) }
             else if c.hasPrefix("mirrorlat:") {
                 let v = c.dropFirst(10).split(separator: ",").compactMap { Double($0) }
                 if v.count == 2 { mirror?.latencyTest(v[0], v[1]) }

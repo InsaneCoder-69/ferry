@@ -35,7 +35,8 @@ public class CameraActivity extends Activity {
 
     private void go() {
         Log.i(LinkService.TAG, "camera: starting");
-        startForegroundService(new Intent(this, CameraService.class).putExtra("front", getIntent().getBooleanExtra("front", false)));
+        startForegroundService(new Intent(this, CameraService.class).putExtra("front", getIntent().getBooleanExtra("front", false))
+                .putExtra("cam", getIntent().getStringExtra("cam")).putExtra("zoom", getIntent().getFloatExtra("zoom", 0)));
         finish();
     }
 }

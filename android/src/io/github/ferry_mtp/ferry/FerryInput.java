@@ -1,0 +1,294 @@
+package io.github.ferry_mtp.ferry;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.graphics.Point;
+import android.hardware.display.DisplayManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Display;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import java.util.List;
+
+/**
+ * Control from the Mac with no cable and no USB debugging: the Mac's touches, keys and text arrive over the link and
+ * are replayed here as real gestures. One finger is streamed live (a stroke continued segment by segment), so drags,
+ * scrolls and flings keep the speed of the Mac's finger. Also presses Start on Ferry's own screen-share prompt.
+ */
+public class FerryInput extends AccessibilityService {
+    static final String TAG = LinkService.TAG;
+    static volatile FerryInput instance;
+    /** Set just before Ferry itself asks for screen sharing; the prompt is accepted only inside this window. */
+    static volatile long expectConsentUntil;
+
+    private final Handler h = new Handler(Looper.getMainLooper());
+
+    static boolean on() { return instance != null; }
+
+    @Override protected void onServiceConnected() {
+        instance = this;
+        Log.i(TAG, "input: control service on");
+        LinkService s = LinkService.instance;
+        if (s != null) s.send(LinkService.json("input_state").put2("on", true));
+        MainActivity.refreshIfVisible();
+    }
+
+    @Override public boolean onUnbind(android.content.Intent i) {
+        instance = null;
+        LinkService s = LinkService.instance;
+        if (s != null) s.send(LinkService.json("input_state").put2("on", false));
+        h.post(MainActivity::refreshIfVisible);
+        return super.onUnbind(i);
+    }
+
+    @Override public void onDestroy() { instance = null; super.onDestroy(); }
+    @Override public void onInterrupt() { }
+
+    // ------------------------------------------------------------------ the screen-share prompt
+
+    @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+        if (SystemClock.uptimeMillis() > expectConsentUntil) return;
+        if (getPackageName().equals(String.valueOf(e.getPackageName()))) return;
+        h.removeCallbacks(accept);
+        h.postDelayed(accept, 120);      // let the dialog finish laying out
+    }
+
+    private int acceptTries;
+    private final Runnable accept = () -> {
+        if (SystemClock.uptimeMillis() > expectConsentUntil) return;
+        if (!LinkService.prefs(this).getBoolean("autoAcceptMirror", true)) return;
+        for (AccessibilityWindowInfo w : getWindows()) {
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root == null) continue;
+            String pkg = String.valueOf(root.getPackageName());
+            if (pkg.equals(getPackageName())) continue;
+            // Only the system's own prompt that names Ferry.
+            if (!pkg.contains("systemui") && !pkg.contains("android") && !pkg.contains("oplus") && !pkg.contains("coloros")) continue;
+            if (!mentions(root, "Ferry")) continue;
+            AccessibilityNodeInfo start = findStart(root);
+            if (start != null) {
+                boolean ok = start.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                log("input: pressed \"" + start.getText() + "\" on the screen-share prompt (" + pkg + "): " + ok);
+                if (ok) { expectConsentUntil = 0; acceptTries = 0; }
+                return;
+            }
+            if (++acceptTries == 3) log("input: screen-share prompt found but no Start button: " + dump(root));
+        }
+    };
+
+    private static boolean mentions(AccessibilityNodeInfo n, String s) {
+        List<AccessibilityNodeInfo> l = n.findAccessibilityNodeInfosByText(s);
+        return l != null && !l.isEmpty();
+    }
+
+    private static AccessibilityNodeInfo findStart(AccessibilityNodeInfo root) {
+        List<AccessibilityNodeInfo> b = root.findAccessibilityNodeInfosByViewId("android:id/button1");
+        if (b != null) for (AccessibilityNodeInfo n : b) if (n.isEnabled() && n.isVisibleToUser()) return n;
+        for (String t : new String[]{"Start now", "Start", "Share screen", "Allow", "Next", "Begin", "OK"}) {
+            List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByText(t);
+            if (l == null) continue;
+            for (AccessibilityNodeInfo n : l) {
+                CharSequence x = n.getText();
+                if (x == null || !x.toString().trim().equalsIgnoreCase(t)) continue;
+                AccessibilityNodeInfo c = n;
+                while (c != null && !c.isClickable()) c = c.getParent();
+                if (c != null && c.isEnabled()) return c;
+            }
+        }
+        return null;
+    }
+
+    private static String dump(AccessibilityNodeInfo n) {
+        StringBuilder b = new StringBuilder();
+        dump(n, b, 0);
+        return b.length() > 1500 ? b.substring(0, 1500) : b.toString();
+    }
+    private static void dump(AccessibilityNodeInfo n, StringBuilder b, int depth) {
+        if (n == null || depth > 25) return;
+        CharSequence t = n.getText();
+        if (t != null || n.getViewIdResourceName() != null)
+            b.append('[').append(n.getViewIdResourceName()).append(' ').append(t).append(n.isClickable() ? " click" : "").append("] ");
+        for (int i = 0; i < n.getChildCount(); i++) dump(n.getChild(i), b, depth + 1);
+    }
+
+    // ------------------------------------------------------------------ one live finger
+
+    private GestureDescription.StrokeDescription stroke;   // the segment last dispatched
+    private boolean down, inFlight, upPending, moved;
+    private float lastX, lastY, tgtX, tgtY;
+    private long lastAt;
+
+    /** a: 0 down, 1 move, 2 up. x, y: 0…1 of the screen as it is shown now (current rotation). */
+    static void touch(int a, double x, double y) {
+        FerryInput f = instance;
+        if (f != null) f.h.post(() -> f.onTouch(a, x, y));
+    }
+
+    private void onTouch(int a, double vx, double vy) {
+        Point p = new Point();
+        getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
+        float x = (float) Math.max(0, Math.min(p.x - 1, vx * (p.x - 1)));
+        float y = (float) Math.max(0, Math.min(p.y - 1, vy * (p.y - 1)));
+        long now = SystemClock.uptimeMillis();
+        if (a == 0) {
+            // A fresh gesture cancels whatever was still held (a lost "up").
+            down = true; upPending = false; moved = false;
+            lastX = tgtX = x; lastY = tgtY = y; lastAt = now;
+            Path path = new Path(); path.moveTo(x, y);
+            stroke = new GestureDescription.StrokeDescription(path, 0, 1, true);
+            dispatch(stroke);
+            return;
+        }
+        if (!down) return;
+        tgtX = x; tgtY = y; moved = true;
+        if (a == 2) upPending = true;
+        pump();
+    }
+
+    /** Sends the next segment once the previous one has played: last point → newest point, over the real elapsed time. */
+    private void pump() {
+        if (inFlight || !down || stroke == null) return;
+        if (!moved && !upPending) return;
+        long now = SystemClock.uptimeMillis();
+        long dur = Math.max(1, Math.min(upPending ? 400 : 50, now - lastAt));
+        Path path = new Path();
+        path.moveTo(lastX, lastY);
+        path.lineTo(tgtX, tgtY);
+        boolean last = upPending;
+        try {
+            stroke = stroke.continueStroke(path, 0, dur, !last);
+        } catch (Exception e) {
+            Log.w(TAG, "input: continue failed", e);
+            reset();
+            return;
+        }
+        lastX = tgtX; lastY = tgtY; lastAt = now; moved = false;
+        if (last) { down = false; upPending = false; }
+        dispatch(stroke);
+    }
+
+    private void dispatch(GestureDescription.StrokeDescription s) {
+        inFlight = true;
+        boolean ok = dispatchGesture(new GestureDescription.Builder().addStroke(s).build(), new GestureResultCallback() {
+            @Override public void onCompleted(GestureDescription g) {
+                inFlight = false;
+                if (!s.willContinue()) stroke = null;
+                pump();
+            }
+            @Override public void onCancelled(GestureDescription g) {
+                inFlight = false;
+                if (stroke == s) reset();
+            }
+        }, h);
+        if (!ok) { inFlight = false; reset(); }
+    }
+
+    private void reset() { down = false; upPending = false; moved = false; stroke = null; }
+
+    // ------------------------------------------------------------------ buttons and typing
+
+    static void key(String k) {
+        FerryInput f = instance;
+        if (f != null) f.h.post(() -> f.onKey(k));
+    }
+
+    private void onKey(String k) {
+        switch (k) {
+            case "back": performGlobalAction(GLOBAL_ACTION_BACK); return;
+            case "home": performGlobalAction(GLOBAL_ACTION_HOME); return;
+            case "recents": performGlobalAction(GLOBAL_ACTION_RECENTS); return;
+            case "notifications": performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); return;
+            default: break;
+        }
+        AccessibilityNodeInfo n = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (n == null) return;
+        switch (k) {
+            case "enter":
+                if (!n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) insert(n, "\n");
+                break;
+            case "backspace": edit(n, -1); break;
+            case "delete": edit(n, +1); break;
+            case "paste": n.performAction(AccessibilityNodeInfo.ACTION_PASTE); break;
+            case "copy": n.performAction(AccessibilityNodeInfo.ACTION_COPY); break;
+            case "cut": n.performAction(AccessibilityNodeInfo.ACTION_CUT); break;
+            case "selectall": {
+                CharSequence t = text(n);
+                Bundle b = new Bundle();
+                b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+                b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, t.length());
+                n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, b);
+                break;
+            }
+            case "left": case "right": {
+                int s = Math.max(0, n.getTextSelectionStart());
+                int to = Math.max(0, Math.min(text(n).length(), s + (k.equals("left") ? -1 : 1)));
+                select(n, to, to);
+                break;
+            }
+            default: break;
+        }
+    }
+
+    static void text(String s) {
+        FerryInput f = instance;
+        if (f != null) f.h.post(() -> {
+            AccessibilityNodeInfo n = f.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (n != null) f.insert(n, s);
+        });
+    }
+
+    private static CharSequence text(AccessibilityNodeInfo n) {
+        CharSequence t = n.getText();
+        return t == null || n.isShowingHintText() ? "" : t;
+    }
+
+    private void insert(AccessibilityNodeInfo n, String s) {
+        CharSequence t = text(n);
+        int a = n.getTextSelectionStart(), b = n.getTextSelectionEnd();
+        if (a < 0 || b < 0 || a > t.length() || b > t.length()) { a = b = t.length(); }
+        if (a > b) { int c = a; a = b; b = c; }
+        String out = t.subSequence(0, a) + s + t.subSequence(b, t.length());
+        setText(n, out, a + s.length());
+    }
+
+    private void edit(AccessibilityNodeInfo n, int dir) {
+        CharSequence t = text(n);
+        int a = n.getTextSelectionStart(), b = n.getTextSelectionEnd();
+        if (a < 0 || b < 0 || a > t.length() || b > t.length()) { a = b = t.length(); }
+        if (a > b) { int c = a; a = b; b = c; }
+        if (a == b) {
+            if (dir < 0 && a > 0) a = Character.isLowSurrogate(t.charAt(a - 1)) && a > 1 ? a - 2 : a - 1;
+            else if (dir > 0 && b < t.length()) b = Character.isHighSurrogate(t.charAt(b)) && b + 1 < t.length() ? b + 2 : b + 1;
+            else return;
+        }
+        setText(n, t.subSequence(0, a).toString() + t.subSequence(b, t.length()), a);
+    }
+
+    private void setText(AccessibilityNodeInfo n, String s, int cursor) {
+        Bundle b = new Bundle();
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, s);
+        n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+        n.refresh();
+        select(n, cursor, cursor);
+    }
+
+    private static void select(AccessibilityNodeInfo n, int a, int b) {
+        Bundle sel = new Bundle();
+        sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, a);
+        sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, b);
+        n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
+    }
+
+    /** Logs here and on the Mac (Ferry's log), so it can be read without a cable. */
+    static void log(String m) {
+        Log.i(TAG, m);
+        LinkService s = LinkService.instance;
+        if (s != null) s.send(LinkService.json("log").put2("m", m));
+    }
+}

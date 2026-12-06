@@ -143,8 +143,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         win.addTitlebarAccessoryViewController(acc)
     }
 
-    @objc func back() { if useAdb { if let sc = fast { sc.back() } else { adb?.key(4) } } else { hid.button(0x224) } }
-    @objc func home() { if useAdb { adbPress(3) } else { hid.button(0x223) } }
+    @objc func back() { if useAir { airKey("back"); return }; if useAdb { if let sc = fast { sc.back() } else { adb?.key(4) } } else { hid.button(0x224) } }
+    @objc func home() { if useAir { airKey("home"); return }; if useAdb { adbPress(3) } else { hid.button(0x223) } }
     private func adbPress(_ code: Int) {
         if let sc = fast { sc.key(androidKeycode: code, down: true); sc.key(androidKeycode: code, down: false) } else { adb?.key(code) }
     }
@@ -172,6 +172,20 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         return scrcpy?.isRunning == true ? scrcpy : nil
     }
     private var lastAdbMove = Date.distantPast
+    /// Wi-Fi control through the phone's accessibility service; used when there is no cable and no adb.
+    var airControl = false { didSet { updateSubtitle() } }
+    private var useAir: Bool { direct == nil && !hid.available && airControl && fast == nil }
+
+    /// Natural-orientation point → 0...1 of the picture as shown now (the phone's current rotation).
+    private func shownPoint(_ p: CGPoint) -> (Double, Double) {
+        switch rotation {
+        case 1: return (p.y, 1 - p.x)
+        case 2: return (1 - p.x, 1 - p.y)
+        case 3: return (1 - p.y, p.x)
+        default: return (p.x, p.y)
+        }
+    }
+    private func airKey(_ k: String) { send(["t": "in_key", "k": k]) }
     private var useAdb: Bool { direct != nil || (!hid.available && adb?.isConnected == true && adbSize != nil) }
 
     /// One touch API for both transports. p is in the phone's natural orientation (0...1).
@@ -181,6 +195,11 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             guard s.width > 0, s.height > 0 else { return }
             let w = Int(s.width), h = Int(s.height)
             return d.touch(action: !down ? .up : (move ? .move : .down), x: Int(p.x * Double(w - 1)), y: Int(p.y * Double(h - 1)), screenW: w, screenH: h)
+        }
+        if useAir {
+            let (x, y) = shownPoint(p)
+            send(["t": "in_touch", "a": !down ? 2 : (move ? 1 : 0), "x": x, "y": y])
+            return
         }
         guard useAdb, let (w, h) = adbSize, let adb else { return hid.touch(down, p.x, p.y, move: move) }
         if move && down && fast == nil {                           // each adb input event costs a process on the phone: cap the rate
@@ -229,8 +248,21 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             if let sc = fast { sc.text(s) } else { adb?.text(s) }
         }
     }
+    /// Typing over Wi-Fi: text goes into the focused field on the phone; editing keys and ⌘ shortcuts map to actions.
+    private func airTyping(_ e: NSEvent) {
+        let keys: [UInt16: String] = [51: "backspace", 117: "delete", 36: "enter", 76: "enter", 53: "back", 123: "left", 124: "right"]
+        if e.modifierFlags.contains(.command) {
+            if let k = ["v": "paste", "c": "copy", "x": "cut", "a": "selectall"][e.charactersIgnoringModifiers ?? ""] { airKey(k) }
+            return
+        }
+        if let k = keys[e.keyCode] { airKey(k); return }
+        if let s = e.characters, !s.isEmpty, s.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) {
+            send(["t": "in_text", "s": s])
+        }
+    }
     /// realme's launcher ignores the HID app-switch key (KEY_APPSELECT reaches Android but does nothing), so send Alt+Tab.
     @objc func recents() {
+        if useAir { airKey("recents"); return }
         if useAdb { adbPress(187); return }
         hid.keyboard(0x04, [0x2B])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.hid.keyboard(0, []) }
@@ -244,8 +276,9 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     private func updateSubtitle() {
         let control = direct != nil || hid.available ? "Mouse and keyboard control the phone"
+                    : airControl ? "Mouse and keyboard control the phone over Wi-Fi"
                     : adb?.isConnected == true ? (scrcpy?.isRunning == true ? "Controlling the phone over Wi-Fi" : "Controlling the phone over Wi-Fi (adb, slower)")
-                    : "Plug in the USB cable (or use Control Phone over Wi-Fi) to control the phone from the Mac"
+                    : "To control it: on the phone turn on Accessibility → Ferry: use from Mac (one time)"
         window?.subtitle = phoneState + " · " + control
     }
 
@@ -257,6 +290,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         case "on":
             phoneState = "Live"
             if let r = m["rot"] as? Int { rotation = r }
+            if let c = m["ctl"] as? Bool { airControl = c }
         case "off":
             phoneState = "Not sharing" + ((m["reason"] as? String).map { " (\($0))" } ?? "")
             view.display.flushAndRemoveImage()
@@ -276,7 +310,36 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.touch(false, self?.naturalPoint(vx, vy) ?? .zero) }
     }
 
+    /// Smoothness probe: a 0.6 s finger swipe across the picture (x0 → x1 at height y), logging frame pacing.
+    private var frameTimes: [CFAbsoluteTime]?
+    func swipeTest(from x0: Double, to x1: Double, y: Double) {
+        frameTimes = []
+        let steps = 60
+        touch(true, naturalPoint(x0, y))
+        for i in 1...steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.01) { [weak self] in
+                guard let self else { return }
+                let x = x0 + (x1 - x0) * Double(i) / Double(steps)
+                self.touch(true, self.naturalPoint(x, y), move: i < steps)
+                if i == steps { self.touch(false, self.naturalPoint(x, y)) }
+            }
+        }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        // Judge only frames that arrive while the finger moves (plus 60 ms of travel), not the idle repeats around it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.66) { [weak self] in
+            guard let self, let all = self.frameTimes, let first = all.first else { self?.frameTimes = nil; return linkLog("swipe: no frames") }
+            self.frameTimes = nil
+            let t = all.filter { $0 >= first }
+            let gaps = zip(t.dropFirst(), t).map { ($0 - $1) * 1000 }
+            let span = max((t.last ?? first) - first, 0.001)
+            linkLog(String(format: "swipe: first frame %.0f ms after touch; then %d frames in %.0f ms = %.0f fps, max gap %.0f ms, gaps>25ms: %d",
+                           (first - t0) * 1000, t.count, span * 1000, Double(t.count - 1) / span,
+                           gaps.max() ?? 0, gaps.filter { $0 > 25 }.count))
+        }
+    }
+
     func video(flags: UInt8, data: Data) {
+        frameTimes?.append(CFAbsoluteTimeGetCurrent())
         if let t0 = latT0, data.count > 4000 {
             latT0 = nil
             linkLog("mirror latency: \(Int(Date().timeIntervalSince(t0) * 1000)) ms to first changed frame (\(data.count) B)")
@@ -402,6 +465,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     func key(_ e: NSEvent, down: Bool) {
         if e.type == .flagsChanged { if direct == nil { sendKeys(e.modifierFlags) }; return }
+        if useAir { if down { airTyping(e) }; return }
         if useAdb { if down { adbKey(e) }; return }
         guard !e.isARepeat, let k = HidKeys.map[e.keyCode] else { return }   // Android repeats held keys itself
         if down { if !keysDown.contains(k) { keysDown.append(k) } } else { keysDown.removeAll { $0 == k } }
