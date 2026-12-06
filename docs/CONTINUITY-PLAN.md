@@ -1,0 +1,68 @@
+# Ferry ↔ Continuity: the full plan
+
+Goal: an Android phone and a Mac behave together the way an iPhone and a Mac do. Pair once, then never
+touch the phone to make the Mac use it. Applies to every user, phone brand and Android 10–16.
+
+Status key: ✅ works and tested on device · 🟡 built, not fully tested · 🔴 not built · ⛔ blocked by the
+platform (what we do instead is written next to it).
+
+## 0. Foundation (everything else rides on it)
+
+| # | Item | Status |
+|---|------|--------|
+| 0.1 | **Cable first.** Phone on the Mac's USB → every feature runs over the cable (Android Open Accessory link, no USB debugging); unplugged → Wi-Fi link, automatically, mid-session, no user action | 🔴 |
+| 0.2 | Wi-Fi link: pairing, encryption, resume, Bonjour fallback | ✅ |
+| 0.3 | Link comes back after a force-stop, crash, update or reboot | ✅ (0.4.2) |
+| 0.4 | Phone app updates itself from the Mac, silently | ✅ (realme's install scan can still block one; see 3.x) |
+| 0.5 | Mac app ↔ phone app version check, clear "update the phone" path | 🟡 |
+| 0.6 | Bluetooth presence (near / far) | 🟡 |
+| 0.7 | Works across brands: Samsung, Pixel, Xiaomi/HyperOS, OnePlus/realme/OPPO (ColorOS), vivo, Motorola | 🔴 (only realme tested) |
+| 0.8 | Survives OEM battery killers: detect, guide once (lock in Recents, autostart, no battery limit) | 🔴 |
+| 0.9 | Recover the control service when Android turns it off (force-stop) | 🟡 (0.4.6) |
+
+## 1. Feature parity with Continuity
+
+| # | Apple feature | Ferry | Status |
+|---|---------------|-------|--------|
+| 1.1 | iPhone Mirroring: picture, mouse, keyboard, scroll, gestures | Phone Screen | ✅ picture, 🟡 control |
+| 1.2 | Mirroring with no prompt, ever | auto-press "Cast" via the control service | ✅ when control is on |
+| 1.3 | Mirroring while the phone stays locked/dark | ⛔ Android stops capture on lock. Instead: PIN typed on the Mac, phone screen kept dark, relock when done | 🟡 unlock not tested with a real PIN |
+| 1.4 | Phone notifications on the Mac with actions and reply | Notifications | ✅ (dedupe fixed) |
+| 1.5 | Universal Clipboard (text, images, files) both ways, automatic | Clipboard | 🟡 text; 🔴 images and files |
+| 1.6 | AirDrop | Files both ways + Quick Share both ways | ✅ Mac→phone, 🟡 phone→Mac, 🟡 Quick Share |
+| 1.7 | Transfer progress on both devices + notch | Progress | ✅ |
+| 1.8 | Continuity Camera: live view, lens choice, zoom, focus, exposure, torch, quality | Camera | 🟡 (0.4.4) |
+| 1.9 | Continuity Camera in Zoom / Meet / FaceTime | ⛔ needs a signed macOS camera extension (paid Apple Developer ID) | 🔴 |
+| 1.10 | Desk View, Center Stage, Portrait | Camera extras | 🔴 |
+| 1.11 | Phone mic as the Mac's mic | Audio | 🔴 |
+| 1.12 | Calls on the Mac: see, answer, decline, dial | Call | 🟡 |
+| 1.13 | Call audio on the Mac | ⛔ Android gives no app the call audio; Bluetooth hands-free from macOS is private | 🔴 investigate |
+| 1.14 | Messages: SMS read, reply, send, threads, OTP auto-fill | Text Message | 🟡 send; 🔴 threads; 🟡 codes |
+| 1.15 | Instant Hotspot: one click, phone turns it on, Mac joins | Hotspot | 🟡 not tested end to end |
+| 1.16 | Handoff: open on the Mac what's open on the phone (links, pages) | Handoff | 🔴 |
+| 1.17 | Universal Control: Mac cursor and keyboard on the phone | Universal Control | 🔴 |
+| 1.18 | Find My / Ring | Ring | ✅ |
+| 1.19 | Phone battery and status on the Mac | Battery | ✅ |
+| 1.20 | Auto Unlock: Mac unlocks with the phone near | Walk-away lock / unlock | 🟡 lock only |
+| 1.21 | Wi-Fi password sharing | Wi-Fi share | 🔴 |
+| 1.22 | Photos from the phone on the Mac (recent shots) | Recent photos | 🔴 |
+| 1.23 | Phone files on the Mac (Finder-like) | Phone Files | ✅ over USB (MTP); 🔴 over Wi-Fi |
+| 1.24 | Live Activities / ongoing phone status in the menu bar (timer, ride, delivery) | Live status | 🔴 |
+| 1.25 | Do Not Disturb / Focus synced | Focus sync | 🔴 |
+
+## 2. Phases
+
+1. **Build**: everything 🔴/🟡 above that is not ⛔, cable-first (0.1) first.
+2. **Test**: every feature as a real user, both directions, Wi-Fi and cable.
+3. **Fix**: all bugs from phase 2 in one pass.
+4. **Rigorous testing** (the priority): bad Wi-Fi, switching networks, plug/unplug mid-transfer, phone
+   locked/asleep/rebooted, Mac asleep/woken, app force-stopped, low battery saver, a different phone brand,
+   two Macs, huge files, many notifications, calls during mirroring, camera taken by another app,
+   update during use.
+5. **UI/UX** polish.
+
+## 3. Known issues to fix
+
+- 3.1 realme's install scan sometimes refuses Ferry's silent update (INSTALL_FAILED_VERIFICATION_FAILURE).
+- 3.2 Wi-Fi transfer speed is the network (2.4 GHz home Wi-Fi ≈ 1.5–2.3 MB/s); cable mode (0.1) fixes it.
+- 3.3 Reconnect after the Mac app restarts can take up to ~25 s.
