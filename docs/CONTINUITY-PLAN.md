@@ -10,7 +10,7 @@ platform (what we do instead is written next to it).
 
 | # | Item | Status |
 |---|------|--------|
-| 0.1 | **Cable first.** Phone on the Mac's USB → every feature runs over the cable (Android Open Accessory link, no USB debugging); unplugged → Wi-Fi link, automatically, mid-session, no user action | 🔴 |
+| 0.1 | **Cable first.** Phone on the Mac's USB → every feature runs over the cable (Android Open Accessory link, no USB debugging); unplugged → Wi-Fi link, automatically, mid-session, no user action | ✅ 0.4.10 on realme: switch in ~2 s, 16.6 MB/s, 0.26 ms raw round trip, mirror/camera/files keep running across a drop; real unplug by hand still to test |
 | 0.2 | Wi-Fi link: pairing, encryption, resume, Bonjour fallback | ✅ |
 | 0.3 | Link comes back after a force-stop, crash, update or reboot | ✅ (0.4.2) |
 | 0.4 | Phone app updates itself from the Mac, silently | ✅ (realme's install scan can still block one; see 3.x) |
@@ -19,6 +19,7 @@ platform (what we do instead is written next to it).
 | 0.7 | Works across brands: Samsung, Pixel, Xiaomi/HyperOS, OnePlus/realme/OPPO (ColorOS), vivo, Motorola | 🔴 (only realme tested) |
 | 0.8 | Survives OEM battery killers: detect, guide once (lock in Recents, autostart, no battery limit) | 🔴 |
 | 0.9 | Recover the control service when Android turns it off (force-stop) | 🟡 (0.4.6) |
+| 0.10 | Closing a window ends its work: mirror lets go after 5 idle min (reopen 0.31 s, no prompt), camera released at once, quitting the Mac app stops everything and hands USB back | ✅ 0.4.7–0.4.10 |
 
 ## 1. Feature parity with Continuity
 
@@ -31,7 +32,7 @@ platform (what we do instead is written next to it).
 | 1.5 | Universal Clipboard (text, images, files) both ways, automatic | Clipboard | 🟡 text; 🔴 images and files |
 | 1.6 | AirDrop | Files both ways + Quick Share both ways | ✅ Mac→phone, 🟡 phone→Mac, 🟡 Quick Share |
 | 1.7 | Transfer progress on both devices + notch | Progress | ✅ |
-| 1.8 | Continuity Camera: live view, lens choice, zoom, focus, exposure, torch, quality | Camera | 🟡 (0.4.4) |
+| 1.8 | Continuity Camera: live view, lens choice, zoom, focus, exposure, torch, quality | Camera | ✅ lens chips + front/back, 1080p60 over the cable; pause/resume when another app takes the camera still to test |
 | 1.9 | Continuity Camera in Zoom / Meet / FaceTime | ⛔ needs a signed macOS camera extension (paid Apple Developer ID) | 🔴 |
 | 1.10 | Desk View, Center Stage, Portrait | Camera extras | 🔴 |
 | 1.11 | Phone mic as the Mac's mic | Audio | 🔴 |
@@ -46,7 +47,7 @@ platform (what we do instead is written next to it).
 | 1.20 | Auto Unlock: Mac unlocks with the phone near | Walk-away lock / unlock | 🟡 lock only |
 | 1.21 | Wi-Fi password sharing | Wi-Fi share | 🔴 |
 | 1.22 | Photos from the phone on the Mac (recent shots) | Recent photos | 🔴 |
-| 1.23 | Phone files on the Mac (Finder-like) | Phone Files | ✅ over USB (MTP); 🔴 over Wi-Fi |
+| 1.23 | Phone files on the Mac (Finder-like) | Phone Files | ✅ over the link (cable: list 18 ms, up 13 MB/s, down 22 MB/s); Wi-Fi same code, to test unplugged |
 | 1.24 | Live Activities / ongoing phone status in the menu bar (timer, ride, delivery) | Live status | 🔴 |
 | 1.25 | Do Not Disturb / Focus synced | Focus sync | 🔴 |
 
@@ -65,4 +66,4 @@ platform (what we do instead is written next to it).
 
 - 3.1 realme's install scan sometimes refuses Ferry's silent update (INSTALL_FAILED_VERIFICATION_FAILURE).
 - 3.2 Wi-Fi transfer speed is the network (2.4 GHz home Wi-Fi ≈ 1.5–2.3 MB/s); cable mode (0.1) fixes it.
-- 3.3 Reconnect after the Mac app restarts can take up to ~25 s.
+- 3.3 ~~Reconnect after the Mac app restarts can take up to ~25 s~~ fixed: UDP wake, ~1 s.
