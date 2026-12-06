@@ -144,3 +144,9 @@ Same phone and Mac. Phase 4 was done without the paid Apple Developer account; s
 | Stable code signature (free) | PASS | `scripts/make-signing-identity.sh` makes a self-signed "Ferry Self-Signed" identity in its own keychain; `bundle.sh` uses it. Designated requirement is now the certificate, so macOS privacy grants survive rebuilds. Gatekeeper still asks once ("Open Anyway") |
 | BLE wake of the phone | Not feasible | macOS apps can't advertise service data (Quick Share's FE2C wake beacon); presence stays on the Wi-Fi link |
 | Phone calls through the Mac (HFP) | Not feasible | macOS has no public API for a third-party app to act as a hands-free unit |
+
+## 2026-12-06, fresh install end-to-end (both apps deleted, re-paired from scratch)
+
+PASS: pairing with a new code; every permission granted from the app's own buttons; clipboard both ways; notification mirror; file Mac→phone and phone→Mac (SHA-256 match); battery; Mac sleep → phone reconnects in under 1 s; mirror 872×1920 with 0 dropped and USB Home; camera 1280×720 (first-run permission race found and fixed); hotspot prompt opens the phone's tethering settings; Wi-Fi control through bundled scrcpy 5.0.1 (connected, control ready, tap sent).
+
+Not re-run on the fresh install: Quick Share receive (passed before the reinstall), Quick Share send Mac→phone, BLE presence, SMS code / Send Text, incoming call banner (needs a real call), Services menu, drop on the menu-bar icon, hotspot join (would drop the Mac's Wi-Fi).
