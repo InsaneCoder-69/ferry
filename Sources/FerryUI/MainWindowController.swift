@@ -381,6 +381,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func clearBrowser() {
         listGeneration += 1
+        listCache = [:]; cacheOrder = []
         path = []
         backStack = []
         forwardStack = []
@@ -470,12 +471,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         show(newPath)
     }
 
+    /// Folders listed this session (the phone answers a folder in 0.3–1 s over USB): a folder opened again, or
+    /// reached with Back, shows at once and is then refreshed quietly. Cleared when the phone goes away.
+    private var listCache: [FolderRef: [MTPObject]] = [:]
+    private var cacheOrder: [FolderRef] = []
+    private func remember(_ objs: [MTPObject], for f: FolderRef) {
+        listCache[f] = objs
+        cacheOrder.removeAll { $0 == f }; cacheOrder.append(f)
+        if cacheOrder.count > 60 { listCache[cacheOrder.removeFirst()] = nil }
+    }
+
     private func show(_ newPath: [Crumb]) {
         path = newPath
         roots = []
         rootsLoaded = false
         outline.reloadData()
         emptyHint.isHidden = true
+        if let f = newPath.last?.ref, let cached = listCache[f] {
+            apply(cached, to: nil)
+            rootsLoaded = true
+            updateStatus()
+        }
         updatePathControl()
         updateNav()
         updateSubtitle()
@@ -491,7 +507,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self, gen == self.listGeneration, folder == self.currentFolder else { return }
             switch result {
             case .success(let objs):
-                self.apply(objs, to: nil)
+                self.remember(objs, for: folder)
+                if !(self.rootsLoaded && self.same(objs, self.roots)) { self.apply(objs, to: nil) }
                 self.rootsLoaded = true
                 self.updateStatus()
                 self.reloadExpanded(in: self.roots)
@@ -505,6 +522,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 done?()
             }
         }
+    }
+
+    /// The refreshed listing is what is already shown: leave the rows alone (no flicker, selection kept).
+    private func same(_ objs: [MTPObject], _ nodes: [Node]) -> Bool {
+        guard objs.count == nodes.count else { return false }
+        let shown = Dictionary(nodes.map { ($0.obj.handle, $0.obj) }, uniquingKeysWith: { a, _ in a })
+        return objs.allSatisfy { o in shown[o.handle].map { $0.name == o.name && $0.size == o.size && $0.modified == o.modified } ?? false }
     }
 
     private func reloadExpanded(in nodes: [Node]) {
@@ -789,7 +813,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func outlineView(_ ov: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?,
                             proposedChildIndex index: Int) -> NSDragOperation {
         guard case .ready = controller.state, currentFolder != nil else { return [] }
-        if (info.draggingSource as? NSView) === outline { return [] }
+        // Only drags from other apps (Finder) copy to the phone. A drag that starts in Ferry itself, such as a file
+        // being dragged out of this list to the Desktop, must never light the list up.
+        if info.draggingSource != nil { return [] }
         if let n = item as? Node, n.obj.isFolder, index == NSOutlineViewDropOnItemIndex { return .copy }
         ov.setDropItem(nil, dropChildIndex: NSOutlineViewDropOnItemIndex)
         return .copy

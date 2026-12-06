@@ -29,6 +29,15 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
     private var turn = 1                    // quarter turns clockwise applied to the picture
     private var flip = false
     var snapshotPath: String?
+    // Live camera controls (what the phone says this camera can do, and their values).
+    private let bar = CameraControlBar()
+    private var live = false, paused = false, camId = ""
+    private var zoom = 1.0, zmin = 1.0, zmax = 1.0, ev = 0, evmin = 0, evmax = 0, evstep = 0.0
+    private var torch = false, aeLock = false, fps = 30, height = 1080
+    private var quality: (res: Int, fps: Int) {
+        get { let d = UserDefaults.standard; return (d.integer(forKey: "cameraRes") == 720 ? 720 : 1080, d.integer(forKey: "cameraFps") == 60 ? 60 : 30) }
+        set { UserDefaults.standard.set(newValue.res, forKey: "cameraRes"); UserDefaults.standard.set(newValue.fps, forKey: "cameraFps") }
+    }
 
     init(send: @escaping ([String: Any]) -> Void, onClosed: @escaping () -> Void) {
         self.send = send; self.onClosed = onClosed
@@ -51,6 +60,53 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
         let acc = NSTitlebarAccessoryViewController(); acc.view = stack; acc.layoutAttribute = .trailing
         win.addTitlebarAccessoryViewController(acc)
         win.subtitle = "Starting…"
+        box.addSubview(bar)
+        bar.isHidden = true
+        bar.onZoom = { [weak self] z in self?.setZoom(z, fromBar: true) }
+        bar.onEV = { [weak self] v in self?.ev = v; self?.ctl(["ev": v]) }
+        bar.onAELock = { [weak self] on in self?.aeLock = on; self?.ctl(["aelock": on]) }
+        bar.onTorch = { [weak self] on in self?.torch = on; self?.ctl(["torch": on]) }
+        bar.onQuality = { [weak self] res, fps in
+            guard let self else { return }
+            self.quality = (res, fps)
+            self.window?.subtitle = "Switching quality…"
+            self.ctl(["res": res, "fps": fps])
+        }
+        box.onFocus = { [weak self] u, v in self?.ctl(["focus": ["x": u, "y": v]]) }
+        box.onFocusAuto = { [weak self] in self?.ctl(["focus": "auto"]) }
+        box.onZoomBy = { [weak self] f in guard let self else { return }; self.setZoom(self.zoom * f, fromBar: false) }
+    }
+
+    private func ctl(_ m: [String: Any]) {
+        guard live || paused else { return }
+        var o = m; o["t"] = "camera_ctl"; send(o)
+    }
+
+    private func setZoom(_ z: Double, fromBar: Bool) {
+        let nz = min(max(z, zmin), zmax)
+        guard live, abs(nz - zoom) > 0.001 else { return }
+        zoom = nz
+        if !fromBar { bar.setZoom(nz) }
+        ctl(["zoom": nz])
+        syncPicker()
+    }
+
+    /// Keeps the camera menu honest while zooming: 0.6× and 2× pick their entries, anything else is the plain lens.
+    private func syncPicker() {
+        let same = cameras.enumerated().filter { ($0.element["id"] as? String) == camId }
+        if let hit = same.first(where: { abs(($0.element["zoom"] as? Double ?? 0) - zoom) < 0.05 }) ?? same.first(where: { ($0.element["zoom"] as? Double ?? 0) == 0 }) {
+            picker.selectItem(at: hit.offset)
+        }
+    }
+
+    /// Test hooks.
+    func control(_ m: [String: Any]) {
+        if let z = m["zoom"] as? Double { setZoom(z, fromBar: false); return }
+        ctl(m)
+    }
+    func clickForTest(x: Double, y: Double) { box.clickAt(CGPoint(x: x * box.bounds.width, y: y * box.bounds.height)) }
+    var debugState: String {
+        "live=\(live) cam=\(camId) zoom=\(String(format: "%.2f", zoom)) [\(zmin)–\(zmax)] ev=\(ev) [\(evmin)…\(evmax)] torch=\(torch) aelock=\(aeLock) \(height)p\(fps) frames=\(framesShown) bar=\(bar.debug)"
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -61,8 +117,8 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
 
     /// What to send to (re)start the camera: the chosen one, or the back camera.
     var startMessage: [String: Any] {
-        guard let c = choice else { return ["t": "camera_start", "front": false] }
-        return ["t": "camera_start", "cam": c.id, "zoom": c.zoom, "front": front]
+        guard let c = choice else { return ["t": "camera_start", "front": false, "res": quality.res, "fps": quality.fps] }
+        return ["t": "camera_start", "cam": c.id, "zoom": c.zoom, "front": front, "res": quality.res, "fps": quality.fps]
     }
 
     func setCameras(_ list: [[String: Any]]) {
@@ -89,8 +145,15 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
             send(["t": "camera_stop"]); restart(["t": "camera_start", "front": front]); return
         }
         guard i >= 0, i < cameras.count, let id = cameras[i]["id"] as? String else { return }
-        choice = (id, cameras[i]["zoom"] as? Double ?? 0)
+        let z = cameras[i]["zoom"] as? Double ?? 0
+        choice = (id, z)
         front = cameras[i]["front"] as? Bool ?? false
+        if live || paused {
+            if live, id == camId { setZoom(z > 0 ? z : 1, fromBar: false); return }       // same lens: just zoom
+            window?.subtitle = "Switching…"; needKey = true
+            ctl(["cam": id, "zoom": z])                                              // the phone swaps lenses in place
+            return
+        }
         send(["t": "camera_stop"])
         restart(startMessage)
     }
@@ -108,6 +171,20 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
         switch m["state"] as? String {
         case "asking": window?.subtitle = "Allow the camera on your phone"
         case "on":
+            let lensChanged = (m["cam"] as? String ?? camId) != camId || !live
+            live = true; paused = false
+            camId = m["cam"] as? String ?? camId
+            zoom = m["zoom"] as? Double ?? 1; zmin = m["zmin"] as? Double ?? 1; zmax = m["zmax"] as? Double ?? 1
+            ev = m["ev"] as? Int ?? 0; evmin = m["evmin"] as? Int ?? 0; evmax = m["evmax"] as? Int ?? 0; evstep = m["evstep"] as? Double ?? 0
+            torch = m["torch"] as? Bool ?? false; aeLock = m["aelock"] as? Bool ?? false
+            fps = m["fps"] as? Int ?? 30; height = m["h"] as? Int ?? 1080
+            bar.configure(zoom: zoom, zmin: zmin, zmax: zmax, ev: ev, evmin: evmin, evmax: evmax, evstep: evstep,
+                          torch: torch, hasTorch: m["hasTorch"] as? Bool ?? false, aeLock: aeLock,
+                          res: height >= 1080 ? 1080 : 720, fps: fps, can60: m["can60"] as? Bool ?? false)
+            bar.isHidden = false; box.poke()
+            box.canFocus = m["focus"] as? Bool ?? false
+            syncPicker()
+            guard lensChanged || window?.subtitle.hasPrefix("Switching") == true || window?.subtitle.hasPrefix("Starting") == true else { return }
             front = m["front"] as? Bool ?? front
             // Sensor orientation (degrees clockwise) turns the picture upright for a phone held upright.
             turn = ((m["rot"] as? Int ?? 90) / 90) % 4
@@ -115,16 +192,21 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
             flip = front
             let name = picker.titleOfSelectedItem ?? (front ? "Front camera" : "Back camera")
             let size = (m["w"] as? Int).map { w in " · \(w)×\(m["h"] as? Int ?? 0)" } ?? ""
-            window?.subtitle = name + size + " · live · capture this window in OBS to use it as a webcam"
+            window?.subtitle = name + size + (fps == 60 ? " · 60 fps" : "") + " · live"
             layout()
+        case "paused":
+            live = false; paused = true; bar.isHidden = true
+            window?.subtitle = "Paused: " + (m["reason"] as? String ?? "the camera is busy") + ". It comes back by itself."
+            box.display.flushAndRemoveImage(); needKey = true
         case "off":
+            live = false; paused = false; bar.isHidden = true
             window?.subtitle = "Off" + ((m["reason"] as? String).map { " (\($0))" } ?? "")
             box.display.flushAndRemoveImage(); needKey = true
         default: break
         }
     }
 
-    func phoneGone() { window?.subtitle = "Phone disconnected" }
+    func phoneGone() { live = false; paused = false; bar.isHidden = true; window?.subtitle = "Phone disconnected" }
 
     func video(flags: UInt8, data: Data) {
         if flags & 1 != 0 {
@@ -169,6 +251,88 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
 final class CameraView: NSView {
     let display = AVSampleBufferDisplayLayer()
     var turn = 1, flip = false, source = CGSize(width: 1280, height: 720)
+    var canFocus = true
+    var onFocus: ((Double, Double) -> Void)?
+    var onFocusAuto: (() -> Void)?
+    var onZoomBy: ((Double) -> Void)?
+    private var hideTimer: Timer?
+    private var downAt: CGPoint?
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func mouseMoved(with e: NSEvent) { poke() }
+    override func mouseEntered(with e: NSEvent) { poke() }
+    override func mouseExited(with e: NSEvent) { hideSoon(0.6) }
+
+    private var bar: CameraControlBar? { subviews.compactMap { $0 as? CameraControlBar }.first }
+
+    /// Shows the controls; they fade away after a few quiet seconds, like a video player.
+    func poke() {
+        guard let b = bar, !b.isHidden else { return }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.15; b.animator().alphaValue = 1 }
+        hideSoon(2.8)
+    }
+    private func hideSoon(_ t: TimeInterval) {
+        hideTimer?.invalidate()
+        hideTimer = Timer.scheduledTimer(withTimeInterval: t, repeats: false) { [weak self] _ in
+            guard let b = self?.bar, !b.isBusy else { self?.hideSoon(1.5); return }
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.4; b.animator().alphaValue = 0 }
+        }
+    }
+
+    override func mouseDown(with e: NSEvent) { downAt = convert(e.locationInWindow, from: nil) }
+    override func mouseUp(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        defer { downAt = nil }
+        guard let d = downAt, hypot(p.x - d.x, p.y - d.y) < 6 else { return }
+        if e.clickCount == 2 { onFocusAuto?(); ring(at: p, auto: true); return }
+        clickAt(p)
+    }
+    override func magnify(with e: NSEvent) { onZoomBy?(1 + e.magnification); poke() }
+    override func scrollWheel(with e: NSEvent) {
+        let dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 200 : e.scrollingDeltaY / 20
+        guard dy != 0 else { return }
+        onZoomBy?(exp(dy)); poke()
+    }
+
+    /// A click on the picture → the same point of the phone's streamed frame (0…1, top-left), through rotation and mirroring.
+    func clickAt(_ p: CGPoint) {
+        guard canFocus, let root = layer else { return }
+        let q = display.convert(p, from: root)
+        let b = display.bounds.size
+        let k = min(b.width / source.width, b.height / source.height)
+        let vw = source.width * k, vh = source.height * k
+        let u = (q.x - (b.width - vw) / 2) / vw
+        let vUp = (q.y - (b.height - vh) / 2) / vh
+        guard (0...1).contains(u), (0...1).contains(vUp) else { return }
+        let v = display.contentsAreFlipped() ? vUp : 1 - vUp
+        onFocus?(Double(u), Double(v))
+        ring(at: p, auto: false)
+    }
+
+    /// The yellow focus square (or a brief "AF" ring for back-to-auto).
+    private func ring(at p: CGPoint, auto: Bool) {
+        guard let root = layer else { return }
+        let s: CGFloat = auto ? 90 : 64
+        let l = CAShapeLayer()
+        l.path = auto ? CGPath(ellipseIn: CGRect(x: 0, y: 0, width: s, height: s), transform: nil)
+                      : CGPath(roundedRect: CGRect(x: 0, y: 0, width: s, height: s), cornerWidth: 4, cornerHeight: 4, transform: nil)
+        l.bounds = CGRect(x: 0, y: 0, width: s, height: s); l.position = auto ? CGPoint(x: bounds.midX, y: bounds.midY) : p
+        l.fillColor = nil; l.strokeColor = NSColor.systemYellow.cgColor; l.lineWidth = 1.5
+        root.addSublayer(l)
+        let grow = CABasicAnimation(keyPath: "transform.scale"); grow.fromValue = 1.4; grow.toValue = 1; grow.duration = 0.2
+        l.add(grow, forKey: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            CATransaction.begin(); CATransaction.setAnimationDuration(0.4); l.opacity = 0; CATransaction.commit()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { l.removeFromSuperlayer() }
+        }
+    }
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -189,5 +353,119 @@ final class CameraView: NSView {
         if flip { t = t.scaledBy(x: -1, y: 1) }
         display.setAffineTransform(t)
         CATransaction.commit()
+        if let b = bar {
+            let w = min(bounds.width - 16, b.fittingSize.width)
+            b.frame = NSRect(x: (bounds.width - w) / 2, y: 10, width: w, height: 34)
+        }
+    }
+}
+
+/// The controls over the picture: zoom, exposure (with lock), torch and quality, only those this camera supports.
+final class CameraControlBar: NSVisualEffectView {
+    var onZoom: ((Double) -> Void)?
+    var onEV: ((Int) -> Void)?
+    var onAELock: ((Bool) -> Void)?
+    var onTorch: ((Bool) -> Void)?
+    var onQuality: ((Int, Int) -> Void)?
+    private let zoomLabel = NSButton(title: "1×", target: nil, action: nil)
+    private let zoomSlider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
+    private let evIcon = NSImageView(image: NSImage(systemSymbolName: "sun.max", accessibilityDescription: "Exposure")!)
+    private let evSlider = NSSlider(value: 0, minValue: -1, maxValue: 1, target: nil, action: nil)
+    private let lockButton = NSButton(image: NSImage(systemSymbolName: "lock.open", accessibilityDescription: "Lock exposure")!, target: nil, action: nil)
+    private let torchButton = NSButton(image: NSImage(systemSymbolName: "flashlight.off.fill", accessibilityDescription: "Flashlight")!, target: nil, action: nil)
+    private let qualityPop = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var zmin = 1.0, zmax = 1.0, evstep = 0.0, torchOn = false, locked = false
+    private var qualities: [(Int, Int)] = []
+    private(set) var isBusy = false
+
+    init() {
+        super.init(frame: .zero)
+        material = .hudWindow; blendingMode = .withinWindow; state = .active
+        wantsLayer = true; layer?.cornerRadius = 10; layer?.masksToBounds = true
+        appearance = NSAppearance(named: .darkAqua)
+        zoomLabel.bezelStyle = .inline; zoomLabel.target = self; zoomLabel.action = #selector(zoomReset)
+        zoomLabel.toolTip = "Zoom (click for 1×; pinch or scroll on the picture to zoom)"
+        zoomLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        zoomSlider.controlSize = .small; zoomSlider.target = self; zoomSlider.action = #selector(zoomMoved); zoomSlider.isContinuous = true
+        evSlider.controlSize = .small; evSlider.target = self; evSlider.action = #selector(evMoved); evSlider.isContinuous = true
+        evSlider.toolTip = "Exposure (double-click the picture to return to auto focus)"
+        evIcon.contentTintColor = .white; evIcon.toolTip = "Exposure"
+        for b in [lockButton, torchButton] { b.bezelStyle = .inline; b.isBordered = false; b.contentTintColor = .white; b.target = self }
+        lockButton.action = #selector(lockTapped); lockButton.toolTip = "Lock exposure"
+        torchButton.action = #selector(torchTapped); torchButton.toolTip = "Phone flashlight"
+        qualityPop.controlSize = .small; qualityPop.target = self; qualityPop.action = #selector(qualityPicked); qualityPop.toolTip = "Picture quality"
+        let st = NSStackView(views: [zoomLabel, zoomSlider, evIcon, evSlider, lockButton, torchButton, qualityPop])
+        st.spacing = 8; st.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        st.setCustomSpacing(14, after: zoomSlider); st.setCustomSpacing(14, after: torchButton)
+        zoomSlider.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        evSlider.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        zoomLabel.widthAnchor.constraint(equalToConstant: 38).isActive = true
+        st.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(st)
+        NSLayoutConstraint.activate([st.leadingAnchor.constraint(equalTo: leadingAnchor), st.trailingAnchor.constraint(equalTo: trailingAnchor),
+                                     st.centerYAnchor.constraint(equalTo: centerYAnchor)])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseEntered(with e: NSEvent) { isBusy = true }
+    override func mouseExited(with e: NSEvent) { isBusy = false }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    var debug: String { "zoom[\(zoomLabel.title)] ev[\(evSlider.isHidden ? "-" : String(Int(evSlider.doubleValue.rounded())))] torch[\(torchButton.isHidden ? "-" : (torchOn ? "on" : "off"))] q[\(qualityPop.titleOfSelectedItem ?? "-")] alpha=\(String(format: "%.1f", alphaValue))" }
+
+    func configure(zoom: Double, zmin: Double, zmax: Double, ev: Int, evmin: Int, evmax: Int, evstep: Double,
+                   torch: Bool, hasTorch: Bool, aeLock: Bool, res: Int, fps: Int, can60: Bool) {
+        self.zmin = max(zmin, 0.1); self.zmax = max(zmax, self.zmin); self.evstep = evstep
+        let canZoom = self.zmax > self.zmin + 0.01
+        zoomSlider.isHidden = !canZoom; zoomLabel.isHidden = !canZoom
+        setZoom(zoom)
+        let canEV = evmax > evmin && evstep > 0
+        evSlider.isHidden = !canEV; evIcon.isHidden = !canEV; lockButton.isHidden = !canEV
+        evSlider.minValue = Double(evmin); evSlider.maxValue = Double(evmax); evSlider.doubleValue = Double(ev)
+        evSlider.numberOfTickMarks = 0
+        locked = aeLock; lockButton.image = NSImage(systemSymbolName: aeLock ? "lock.fill" : "lock.open", accessibilityDescription: "Lock exposure")
+        torchOn = torch; torchButton.isHidden = !hasTorch; paintTorch()
+        qualities = [(720, 30), (1080, 30)] + (can60 ? [(1080, 60)] : [])
+        qualityPop.removeAllItems()
+        for q in qualities { qualityPop.addItem(withTitle: "\(q.0)p" + (q.1 == 60 ? " 60" : "")) }
+        qualityPop.selectItem(at: qualities.firstIndex { $0.0 == res && $0.1 == fps } ?? 1)
+        needsLayout = true; superview?.needsLayout = true
+    }
+
+    /// Zoom slider is logarithmic: 0.6× → 1× gets as much room as 1× → 1.7×.
+    func setZoom(_ z: Double) {
+        let lo = log(zmin), hi = log(zmax)
+        zoomSlider.doubleValue = hi > lo ? (log(max(z, zmin)) - lo) / (hi - lo) : 0
+        zoomLabel.title = z < 0.95 || abs(z - z.rounded()) > 0.05 ? String(format: "%.1f×", z) : "\(Int(z.rounded()))×"
+    }
+    @objc private func zoomMoved() {
+        let z = exp(log(zmin) + zoomSlider.doubleValue * (log(zmax) - log(zmin)))
+        let snapped = abs(z - 1) < 0.04 ? 1 : z                 // a gentle detent at 1×
+        setZoom(snapped); onZoom?(snapped)
+    }
+    @objc private func zoomReset() { setZoom(1); onZoom?(1) }
+    @objc private func evMoved() {
+        let v = Int(evSlider.doubleValue.rounded())
+        evSlider.toolTip = String(format: "Exposure %+.1f EV", Double(v) * evstep)
+        onEV?(v)
+    }
+    @objc private func lockTapped() {
+        locked.toggle()
+        lockButton.image = NSImage(systemSymbolName: locked ? "lock.fill" : "lock.open", accessibilityDescription: "Lock exposure")
+        onAELock?(locked)
+    }
+    @objc private func torchTapped() { torchOn.toggle(); paintTorch(); onTorch?(torchOn) }
+    private func paintTorch() {
+        torchButton.image = NSImage(systemSymbolName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill", accessibilityDescription: "Flashlight")
+        torchButton.contentTintColor = torchOn ? .systemYellow : .white
+    }
+    @objc private func qualityPicked() {
+        let i = qualityPop.indexOfSelectedItem
+        guard i >= 0, i < qualities.count else { return }
+        onQuality?(qualities[i].0, qualities[i].1)
     }
 }

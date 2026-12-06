@@ -121,10 +121,7 @@ public class MainActivity extends Activity {
 
     /** Straight to Ferry's own switch in Accessibility; the full list if this phone has no such page. */
     private void openInputSwitch() {
-        try {
-            startActivity(new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
-                    .putExtra(Intent.EXTRA_COMPONENT_NAME, new ComponentName(this, FerryInput.class).flattenToString()));
-        } catch (Exception e) { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+        startActivity(LinkService.accessibilityPage(this));
     }
 
     void refresh() {

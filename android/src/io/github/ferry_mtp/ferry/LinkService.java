@@ -24,6 +24,7 @@ import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -334,7 +335,9 @@ public class LinkService extends Service implements Link.Listener {
                 else HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
-            case "camera_start": main.post(() -> askCamera(m.optBoolean("front", false), m.optString("cam", null), (float) m.optDouble("zoom", 0))); break;
+            case "camera_ctl": { CameraService cs = CameraService.instance; if (cs != null) cs.control(m); break; }
+            case "camera_start": CameraService.wantRes = m.optInt("res", 1080); CameraService.wantFps = m.optInt("fps", 30);
+                main.post(() -> askCamera(m.optBoolean("front", false), m.optString("cam", null), (float) m.optDouble("zoom", 0))); break;
             case "camera_list": send(json("cameras").put2("list", CameraService.list(this))); break;
             case "camera_stop": main.post(() -> CameraService.stop("closed on the Mac")); break;
             case "camera_key": { CameraService cs = CameraService.instance; if (cs != null) cs.requestKeyframe(); break; }
@@ -426,7 +429,11 @@ public class LinkService extends Service implements Link.Listener {
      * The Mac asked to see the screen. Android requires the user's consent for every capture session, so: open the
      * consent screen directly when Android allows it, and always post a notification that opens it with one tap.
      */
-    private void askMirror() {
+    /** Set while the Mac waits for the control switch to be turned on; mirroring then starts by itself. */
+    volatile boolean mirrorAfterInput;
+    private long inputAskedAt;
+
+    void askMirror() {
         if (android.os.SystemClock.uptimeMillis() < FerryInput.expectInstallUntil) {      // an update prompt is up: don't cover it
             main.postDelayed(this::askMirror, 2000); return;
         }
@@ -435,6 +442,19 @@ public class LinkService extends Service implements Link.Listener {
             if (!ms.resume()) { ms.requestKeyframe(); send(json("mirror_state").put2("state", "on").put2("ctl", FerryInput.on())); }
             return;
         }
+        // Without Ferry's control service nobody can press "Cast" for the user, and the Mac can't touch the phone.
+        // Android turns that service off whenever the app is force-stopped (e.g. "clear all" in Recents on some
+        // phones), so bring the switch up first; the share prompt only comes if it stays off for 30 s.
+        long now = android.os.SystemClock.uptimeMillis();
+        if (!FerryInput.on() && (inputAskedAt == 0 || now - inputAskedAt > 120_000)) {
+            inputAskedAt = now;
+            mirrorAfterInput = true;
+            send(json("mirror_state").put2("state", "needs_control"));
+            openInputSetup();
+            main.postDelayed(() -> { if (mirrorAfterInput && macWantsMirror) { mirrorAfterInput = false; askMirror(); } }, 30_000);
+            return;
+        }
+        mirrorAfterInput = false;
         send(json("mirror_state").put2("state", "asking"));
         Intent ask = new Intent(this, MirrorActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent pi = PendingIntent.getActivity(this, 5, ask, PendingIntent.FLAG_IMMUTABLE);
@@ -524,15 +544,30 @@ public class LinkService extends Service implements Link.Listener {
 
     /** The Mac asked for control but the control service is off: open its switch (and say so in a notification). */
     private void openInputSetup() {
-        Intent go = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent go = accessibilityPage(this);
+        boolean wasOn = prefs(this).getBoolean("inputWasOn", false);
         getSystemService(NotificationManager.class).notify(INPUT_ASK, new Notification.Builder(this, CH_EVENTS)
                 .setSmallIcon(android.R.drawable.ic_menu_slideshow)
-                .setContentTitle("Use this phone from your Mac")
-                .setContentText("One time: Accessibility → Ferry: use from Mac → On").setAutoCancel(true).setTimeoutAfter(120_000)
+                .setContentTitle(wasOn ? "Turn Ferry's Mac control back on" : "Use this phone from your Mac")
+                .setStyle(new Notification.BigTextStyle().bigText(wasOn
+                        ? "Android switched it off because Ferry was force-stopped. Turn on \"Ferry: use from Mac\". "
+                          + "Tip: lock Ferry in Recent apps so clearing them doesn't stop it."
+                        : "One time: turn on \"Ferry: use from Mac\"."))
+                .setContentText(wasOn ? "Android switched it off; tap to turn it on" : "One time: turn on \"Ferry: use from Mac\"")
+                .setAutoCancel(true).setTimeoutAfter(120_000)
                 .setContentIntent(PendingIntent.getActivity(this, 9, go, PendingIntent.FLAG_IMMUTABLE)).build());
         openFromBackground(go, INPUT_ASK);
     }
     static final int INPUT_ASK = 106;
+
+    /** Accessibility settings scrolled to Ferry's switch, highlighted (the per-app page is for system apps only). */
+    static Intent accessibilityPage(Context c) {
+        String key = new android.content.ComponentName(c, FerryInput.class).flattenToString();
+        Bundle args = new Bundle(); args.putString(":settings:fragment_args_key", key);
+        return new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .putExtra(":settings:fragment_args_key", key).putExtra(":settings:show_fragment_args", args)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
 
     // ---------------------------------------------------------------- SMS from the Mac
 
