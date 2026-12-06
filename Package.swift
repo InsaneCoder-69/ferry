@@ -24,7 +24,7 @@ let package = Package(
                                                                     .linkedFramework("IOUSBHost"), .linkedFramework("IOKit"),
                                                                     .linkedFramework("VideoToolbox"), .linkedFramework("CoreImage")]),
         // App, AppKit views and controllers.
-        .target(name: "FerryUI", dependencies: ["FerryCore", "FerryLink"], linkerSettings: [.linkedFramework("AppKit")]),
+        .target(name: "FerryUI", dependencies: ["FerryCore", "FerryLink", "MTPKit", "LinkCore"], linkerSettings: [.linkedFramework("AppKit")]),
         // App executable (bundled into Ferry.app by scripts/bundle.sh).
         .executableTarget(name: "Ferry", dependencies: ["FerryUI"]),
 

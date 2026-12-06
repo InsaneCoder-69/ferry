@@ -116,7 +116,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // again when the app quits; FERRY_CONFINE=@<handle> stays inside an existing folder.
         let newFolder = env["FERRY_TEST_FOLDER"].flatMap { $0.isEmpty || $0.contains("/") ? nil : $0 }
         let confined = newFolder == nil ? env["FERRY_CONFINE"].flatMap(Automation.parseHandle) : nil
-        controller = PhoneController(provider: makeProvider(), confinedHandle: confined, confineToNewFolder: newFolder)
+        let combined = CombinedProvider(usb: makeProvider())
+        controller = PhoneController(provider: combined, confinedHandle: confined, confineToNewFolder: newFolder)
         wc = MainWindowController(controller: controller)
         // The scripted run needs something to do; FERRY_TEST_FOLDER alone is an interactive test session.
         let scripted = ["FERRY_TEST_UPLOAD", "FERRY_TEST_DOWNLOAD_TO", "FERRY_TEST_REPORT", "FERRY_TEST_SNAPSHOT_DIR"].contains { env[$0] != nil }
@@ -128,8 +129,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.start()
         if automation == nil, Bundle.main.bundleIdentifier != nil, env["FERRY_NO_LINK"] == nil {
             link = LinkController(openFerryWindow: { [weak self] in self?.showFilesWindow() })
-            link?.filesNeedMtp = { [weak self] in self?.wc.window?.isVisible == true }
             link?.start()
+            // Phone Files over the link (cable or Wi-Fi) whenever the phone isn't plugged in in its normal file mode.
+            if let l = link {
+                var asked = false
+                combined.linkPhone = { [weak l] in
+                    guard let l, l.fs.isAlive, l.phoneFiles != nil else { return nil }
+                    return PhoneDescriptor(id: 0xF3A7, name: l.linkPhoneName, owner: nil, open: {
+                        LinkPhone(fs: l.fs, name: l.linkPhoneName, onNeedsPermission: {
+                            DispatchQueue.main.async { if !asked { asked = true; l.askFilesPermission() } }
+                        })
+                    }, isPresent: { l.fs.isAlive })
+                }
+                l.onFilesChanged = { [weak self] in combined.notify(); self?.controller.devicesChanged() }
+            }
             // Phone transfers (Ferry link and Quick Share) in the notch, like USB copies, whenever Ferry isn't in front.
             linkIsland.shouldShow = { !NSApp.isActive }
             TransferBoard.shared.onChange = { [weak self] f, t, d, toPhone in self?.linkIsland.update(fraction: f, title: t, detail: d, toPhone: toPhone) }
