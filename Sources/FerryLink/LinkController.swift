@@ -29,7 +29,7 @@ final class FileStore: PairStore {
 
 /// Ferry's Continuity side: the menu-bar item, the phone link and its services.
 /// Owned by Ferry's AppDelegate; runs for as long as Ferry runs.
-public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
+public final class LinkController: NSObject, UNUserNotificationCenterDelegate, NSWindowDelegate {
     let openFerryWindow: () -> Void
     public init(openFerryWindow: @escaping () -> Void) { self.openFerryWindow = openFerryWindow }
 
@@ -50,6 +50,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
     var camera: CameraWindowController?
     lazy var adbCtl = AdbControl(log: { linkLog("adb: " + $0) })
     var hotspotJoin: HotspotJoin?
+    lazy var qsPicker = QuickSharePicker(receiver: quickShare, ownServiceName: quickShare.serviceName,
+                                         post: { [weak self] t, b in self?.post(id: "qssend", title: t, body: b) })
+    private var activity: NSObjectProtocol?
+    lazy var ble = BlePresence(log: { linkLog("ble: " + $0) })
+    private var farSince: Date?, lastBleLock = Date.distantPast
+    private var sleeping = false
     let hid = UsbHid()     // one controller for the whole app: two would fight over the same AOA HID ids
     let quickShare = QuickShareReceiver()
     var quickShareOn: Bool {
@@ -89,11 +95,31 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
             UNNotificationCategory(identifier: "QS", actions: [UNNotificationAction(identifier: "ACCEPT", title: "Accept", options: []),
                                                              UNNotificationAction(identifier: "DECLINE", title: "Decline", options: [.destructive])],
                                    intentIdentifiers: [], options: [.customDismissAction]),
+            UNNotificationCategory(identifier: "CALL", actions: [UNNotificationAction(identifier: "ANSWER", title: "Answer on Phone", options: []),
+                                                               UNNotificationAction(identifier: "DECLINE", title: "Decline", options: [.destructive])],
+                                   intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: "OTP", actions: [UNNotificationAction(identifier: "COPY", title: "Copy Code", options: [])], intentIdentifiers: [], options: []),
         ])
         center.requestAuthorization(options: [.alert, .sound]) { ok, e in linkLog("notification auth: \(ok) \(e.map { "\($0)" } ?? "")") }
 
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.pollClipboard() }
+        // Finder/Services menu: "Send to Phone with Ferry" and "Send with Quick Share".
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+        // Files dropped on the menu-bar icon go to the phone.
+        if let w = item.button?.window { w.registerForDraggedTypes([.fileURL]); w.delegate = self }
+        // Mac sleep: tell the phone first so it reconnects quickly after wake instead of waiting out a dead socket.
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.sleeping = true
+            self.session?.send(["t": "mac_sleep"])
+            linkLog("mac going to sleep")
+        }
+        ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.sleeping = false
+            linkLog("mac woke")
+        }
         // Test hook only: any local process could otherwise ring the phone or send it files.
         // Enable with: defaults write io.github.ferry-mtp.Ferry linkTestHook -bool YES
         if UserDefaults.standard.bool(forKey: "linkTestHook") {
@@ -113,16 +139,21 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
         session = s
         phoneName = s.peerName
         lockTimer?.invalidate()
+        if activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Phone link")
+        }
         s.onMessage = { [weak self] m in DispatchQueue.main.async { self?.handle(m) } }
         s.onChunk = { [weak self] id, data in DispatchQueue.main.async { self?.chunk(id, data) } }
         s.onVideo = { [weak self] flags, data in DispatchQueue.main.async {
             if flags & 4 != 0 { self?.camera?.video(flags: flags & 3, data: data) } else { self?.mirror?.video(flags: flags, data: data) }
         } }
         if mirror != nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
+        if lockWhenAway { startPresence(s) }
         if let c = camera { s.send(["t": "camera_start", "front": c.front]) }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
             guard let self, self.session === s else { return }
             self.session = nil; self.battery = ""
+            if let a = self.activity { ProcessInfo.processInfo.endActivity(a); self.activity = nil }
             self.mirror?.phoneGone(); self.camera?.phoneGone()
             self.dropPartialDownloads()
             self.rebuildMenu()
@@ -185,6 +216,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
             post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
         case "mirror_state": mirror?.phoneState(m)
         case "camera_state": camera?.phoneState(m)
+        case "call": callState(m)
+        case "call_result": if m["ok"] as? Bool == false { post(id: "call", title: "The phone couldn't do that", body: "Allow calls in Ferry on the phone (Phone and Call log permissions).") }
         case "otp":
             guard let code = m["code"] as? String else { return }
             let c = UNMutableNotificationContent()
@@ -294,7 +327,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
                                        send: { [weak self] msg in self?.session?.send(msg) },
                                        onClosed: { [weak self] in self?.mirror = nil })
         mirror = m
-        if adbCtl.isConnected { m.adb = adbCtl; m.adbSize = adbSize }
+        if adbCtl.isConnected { m.adb = adbCtl; m.adbSize = adbSize; m.scrcpy = scrcpy }
         m.show()
         session?.send(["t": "mirror_start"])
     }
@@ -314,7 +347,73 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
         session?.send(["t": "sms_send", "to": to.stringValue, "text": text.stringValue, "id": Int.random(in: 1...1_000_000)])
     }
 
-    @objc func toggleLock() { lockWhenAway.toggle(); rebuildMenu() }
+    @objc func toggleLock() {
+        lockWhenAway.toggle(); rebuildMenu()
+        if lockWhenAway, let s = session { startPresence(s) } else if !lockWhenAway { ble.stopTracking(); session?.send(["t": "presence_stop"]) }
+    }
+
+    // MARK: calls (control only: the call's audio stays on the phone)
+
+    func callState(_ m: [String: Any]) {
+        let state = m["state"] as? String ?? "", number = m["number"] as? String ?? ""
+        let who = (m["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (number.isEmpty ? "Unknown caller" : number)
+        linkLog("call: \(state)")
+        switch state {
+        case "ringing":
+            let c = UNMutableNotificationContent()
+            c.title = "Incoming call: \(who)"
+            c.body = (who == number || number.isEmpty) ? "On \(phoneName)" : "\(number) · on \(phoneName)"
+            c.categoryIdentifier = "CALL"; c.userInfo = ["call": true]; c.sound = .default
+            c.interruptionLevel = .timeSensitive
+            center.add(UNNotificationRequest(identifier: "call", content: c, trigger: nil))
+        default:
+            center.removeDeliveredNotifications(withIdentifiers: ["call"])
+        }
+    }
+
+    @objc func dialNumber() {
+        let a = NSAlert()
+        a.messageText = "Call from \(phoneName)"
+        a.informativeText = "The phone places the call; talk on the phone or its speaker."
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24)); f.placeholderString = "Phone number"
+        if let s = NSPasteboard.general.string(forType: .string), s.count < 20, s.range(of: "^[+0-9 ()-]{3,}$", options: .regularExpression) != nil { f.stringValue = s }
+        a.accessoryView = f
+        a.addButton(withTitle: "Call"); a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = f
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn, !f.stringValue.isEmpty else { return }
+        session?.send(["t": "call_dial", "number": f.stringValue])
+    }
+
+    // MARK: sending: Quick Share, Services menu, drop on the menu-bar icon
+
+    @objc func quickShareSend() {
+        let p = NSOpenPanel(); p.allowsMultipleSelection = true; p.canChooseDirectories = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, !p.urls.isEmpty else { return }
+        qsPicker.run(files: p.urls, text: nil)
+    }
+
+    @objc func sendToPhoneService(_ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard session != nil else { error.pointee = "Your phone isn't connected to Ferry."; return }
+        urls.forEach(send(file:))
+    }
+
+    @objc func quickShareService(_ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        let text = urls.isEmpty ? pb.string(forType: .string) : nil
+        guard !urls.isEmpty || text != nil else { return }
+        DispatchQueue.main.async { self.qsPicker.run(files: urls, text: text) }
+    }
+
+    public func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { session != nil ? .copy : [] }
+    public func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        let urls = (s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard session != nil, !urls.isEmpty else { return false }
+        urls.forEach(send(file:))
+        return true
+    }
 
     // MARK: phone camera
 
@@ -354,6 +453,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
     // MARK: Wi-Fi control (adb)
 
     var adbSize: (Int, Int)?
+    var scrcpy: ScrcpyControl?
 
     /// Mouse and keyboard control without the USB cable, through Android's Wireless debugging. Needs adb on the Mac.
     @objc func wifiControl() {
@@ -377,7 +477,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
         if adbCtl.isConnected { a.addButton(withTitle: "Disconnect") }
         a.window.initialFirstResponder = addr
         let r = a.runModal()
-        if r == .alertThirdButtonReturn { adbCtl.disconnect(); mirror?.adb = nil; rebuildMenu(); return }
+        if r == .alertThirdButtonReturn { scrcpy?.stop(); scrcpy = nil; mirror?.scrcpy = nil; adbCtl.disconnect(); mirror?.adb = nil; rebuildMenu(); return }
         guard r == .alertFirstButtonReturn else { return }
         let host = addr.stringValue.trimmingCharacters(in: .whitespaces)
         guard !host.isEmpty else { return }
@@ -389,6 +489,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
         } else { connect() }
     }
 
+    /// Bundled scrcpy server (Apache-2.0, vendor/scrcpy): low-latency touch and keys over the adb connection.
+    func startScrcpy() {
+        scrcpy?.stop(); scrcpy = nil
+        guard let adb = AdbControl.adbPath(), let serial = adbCtl.connectedSerial,
+              let jar = Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else { return linkLog("scrcpy: not available") }
+        let sc = ScrcpyControl(adbPath: adb, serial: serial, serverJar: jar, version: "5.0.1", log: { linkLog("scrcpy: " + $0) })
+        sc.start { [weak self] ok, msg in
+            linkLog("scrcpy: \(ok ? "control ready" : "failed: " + msg)")
+            guard ok, let self else { return }
+            self.scrcpy = sc; self.mirror?.scrcpy = sc
+        }
+    }
+
     func adbConnect(_ host: String) {
         adbCtl.connect(host: host) { [weak self] ok, msg in
             guard let self else { return }
@@ -398,6 +511,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
                 self.adbSize = size
                 self.mirror?.adbSize = size; self.mirror?.adb = self.adbCtl
                 linkLog("adb: connected \(host), screen \(size.map { "\($0.0)x\($0.1)" } ?? "?")")
+                self.startScrcpy()
                 self.rebuildMenu()
                 self.post(id: "adb", title: "Controlling the phone over Wi-Fi", body: "Open Show Phone Screen; the mouse and keyboard work without the cable.")
             }
@@ -445,10 +559,38 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Bluetooth presence: a fresh random token per session, advertised by the phone, so the Mac can tell distance (RSSI)
+    /// even while the Wi-Fi link stays up, and can ignore a Wi-Fi blip while the phone is still next to it.
+    func startPresence(_ s: Session) {
+        let token = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
+        s.send(["t": "presence_token", "token": token.base64EncodedString()])
+        ble.track(token: token)
+        farSince = nil
+        if presenceTimer == nil {
+            presenceTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.checkPresence() }
+        }
+    }
+    private var presenceTimer: Timer?
+
+    private func checkPresence() {
+        guard lockWhenAway, session != nil, !sleeping else { farSince = nil; return }
+        switch ble.isNear() {
+        case false?:
+            if farSince == nil { farSince = Date(); linkLog("ble: phone seems far, watching") }
+            if Date().timeIntervalSince(farSince!) > 30, Date().timeIntervalSince(lastBleLock) > 300 {
+                linkLog("ble: phone far for 30 s: locking")
+                lastBleLock = Date(); farSince = nil
+                if !lockDryRun { LinkController.lockScreen() }
+            }
+        default: farSince = nil
+        }
+    }
+
     func armLock() {
-        guard lockWhenAway else { return }
+        guard lockWhenAway, !sleeping else { return }
         lockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
             guard self?.session == nil else { return }
+            if self?.ble.isNear() == true { linkLog("link lost but the phone is near over Bluetooth: not locking"); return }
             linkLog("phone gone 30 s: locking")
             if self?.lockDryRun == true { return }
             LinkController.lockScreen()
@@ -497,12 +639,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
             else if c == "lockdry" { lockDryRun = true; linkLog("lock dry run on") }
             else if c == "mirror" { openMirror() }
             else if c == "camera" { openCamera() }
+            else if c == "blestats" { linkLog("ble stats: state=\(ble.state) near=\(ble.isNear().map { "\($0)" } ?? "nil") lastSeen=\(ble.lastSeen.map { "\(Int(-$0.timeIntervalSinceNow))s ago" } ?? "never")") }
+            else if c.hasPrefix("qssend:") { qsPicker.run(files: [URL(fileURLWithPath: String(c.dropFirst(7)))], text: nil, autoPick: true) }
+            else if c.hasPrefix("qstext:") { qsPicker.run(files: [], text: String(c.dropFirst(7)), autoPick: true) }
+            else if c.hasPrefix("dial:") { session?.send(["t": "call_dial", "number": String(c.dropFirst(5))]) }
+            else if c == "callanswer" || c == "calldecline" { session?.send(["t": c == "callanswer" ? "call_answer" : "call_decline"]) }
+            else if c == "sleepsim" { sleeping = true; session?.send(["t": "mac_sleep"]); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.sleeping = false } }
             else if c == "cameraclose" { camera?.close() }
             else if c == "cameraswitch" { camera?.switchCamera() }
             else if c == "camerastats" { linkLog("camera stats: open=\(camera != nil) shown=\(camera?.framesShown ?? 0) size=\(camera?.streamSize ?? .zero) front=\(camera?.front ?? false) subtitle=\(camera?.window?.subtitle ?? "")") }
             else if c.hasPrefix("camerasnap:") { camera?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "camera_key"]) }
             else if c.hasPrefix("adbconnect:") { adbConnect(String(c.dropFirst(11))) }
-            else if c == "adbdisconnect" { adbCtl.disconnect(); mirror?.adb = nil }
+            else if c == "adbdisconnect" { scrcpy?.stop(); scrcpy = nil; mirror?.scrcpy = nil; adbCtl.disconnect(); mirror?.adb = nil }
             else if c.hasPrefix("adbtap:"), let m = mirror {        // adbtap:x,y picture coords → mirror's adb path (forced)
                 let v = c.dropFirst(7).split(separator: ",").compactMap { Double($0) }
                 if v.count == 2 { m.testAdbTap(v[0], v[1]) }
@@ -589,9 +737,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
         m.addItem(.separator())
         for (t, s, k) in [("Show Phone Screen", #selector(openMirror), "p"), ("Ring Phone", #selector(ring), "r"), ("Send File to Phone…", #selector(sendFiles), "o"),
                           ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Send Text Message…", #selector(sendText), ""),
-                          ("Use Phone Camera", #selector(openCamera), "")] {
+                          ("Use Phone Camera", #selector(openCamera), ""), ("Call a Number…", #selector(dialNumber), "")] {
             let i = NSMenuItem(title: t, action: on ? s : nil, keyEquivalent: k); i.target = self; m.addItem(i)
         }
+        let qss = NSMenuItem(title: "Send with Quick Share…", action: #selector(quickShareSend), keyEquivalent: ""); qss.target = self
+        qss.toolTip = "Send files to any Android phone nearby that has Quick Share open on Receive, on this Wi-Fi."
+        m.addItem(qss)
         let hs = NSMenuItem(title: "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
         hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
         m.addItem(hs)
@@ -631,6 +782,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
             } else if r.actionIdentifier == UNNotificationDismissActionIdentifier {
                 session?.send(["t": "dismiss", "key": key])
             }
+        } else if r.notification.request.content.userInfo["call"] != nil {
+            if r.actionIdentifier == "ANSWER" { session?.send(["t": "call_answer"]) }
+            else if r.actionIdentifier == "DECLINE" { session?.send(["t": "call_decline"]) }
         } else if let qs = r.notification.request.content.userInfo["qs"] as? String {
             // Clicking the banner itself counts as accepting, like AirDrop's banner.
             let accept = r.actionIdentifier == "ACCEPT" || r.actionIdentifier == UNNotificationDefaultActionIdentifier

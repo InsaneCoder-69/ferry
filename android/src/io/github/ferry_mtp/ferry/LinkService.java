@@ -186,17 +186,28 @@ public class LinkService extends Service implements Link.Listener {
         lastLevel = -1;                         // a new session always gets the current battery level
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
+        main.post(this::startCalls);
         try { l.run(this); } catch (Exception e) { Log.i(TAG, "session ended: " + e); }
         l.close();
         if (link == l) link = null;
         dropPartialFiles();
-        main.post(() -> { MirrorService.stop("Mac disconnected"); CameraService.stop("Mac disconnected"); });
+        main.post(() -> { MirrorService.stop("Mac disconnected"); CameraService.stop("Mac disconnected"); CallMonitor.stop(this); PresenceBeacon.stop(this); });
         setStatus("Disconnected from " + l.macName);
     }
 
     private void keepalive() {
         send(json("ping"));
         main.postDelayed(this::keepalive, 25_000);
+    }
+
+    /** Starts call reporting when the phone permissions are granted (also called after the user grants them). */
+    void startCalls() { if (link != null) CallMonitor.start(this, this::sendObj); }
+
+    /** Sends a plain JSONObject (from helpers that don't know JSONX). */
+    void sendObj(JSONObject o) {
+        JSONX x = new JSONX();
+        for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) { String k = it.next(); try { x.put(k, o.opt(k)); } catch (Exception ignored) { } }
+        send(x);
     }
 
     /** Thread-safe, never blocks the caller. */
@@ -256,6 +267,21 @@ public class LinkService extends Service implements Link.Listener {
                 Log.i(TAG, "clip from Mac: " + text.length() + " chars");
                 break;
             case "ring": main.post(this::ring); break;
+            case "call_answer": { boolean ok = CallMonitor.answer(this); send(json("call_result").put2("ok", ok)); break; }
+            case "call_decline": { boolean ok = CallMonitor.decline(this); send(json("call_result").put2("ok", ok)); break; }
+            case "call_dial": { boolean ok = CallMonitor.dial(this, m.optString("number")); send(json("call_result").put2("ok", ok)); break; }
+            case "presence_token": {
+                byte[] tok = android.util.Base64.decode(m.optString("token"), android.util.Base64.DEFAULT);
+                main.post(() -> Log.i(TAG, "presence beacon: " + (PresenceBeacon.start(this, tok) ? "on" : "off")));
+                break;
+            }
+            case "presence_stop": main.post(() -> PresenceBeacon.stop(this)); break;
+            case "mac_sleep": {                   // the Mac is about to sleep: drop the link now and retry soon after
+                Log.i(TAG, "Mac is going to sleep");
+                backoff = 2000;
+                Link l = link; if (l != null) l.close();
+                break;
+            }
             case "reply": NotifListener.reply(m.optString("key"), m.optString("text")); break;
             case "dismiss": NotifListener.dismiss(m.optString("key")); break;
             case "file": openIncoming(m.optInt("id"), m.optString("name", "file"), m.optLong("size", -1)); break;

@@ -67,6 +67,10 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))));
         col.addView(button("Allow text messages (copy codes on the Mac, send texts from the Mac)", v ->
                 requestPermissions(new String[]{Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, 2)));
+        col.addView(button("Allow calls (see who's calling on the Mac, answer, decline, call from the Mac)", v ->
+                requestPermissions(CallMonitor.permissions(), 3)));
+        col.addView(button("Let the Mac sense when you walk away (Nearby devices, Bluetooth)", v ->
+                requestPermissions(PresenceBeacon.permissions(), 4)));
 
         ScrollView sv = new ScrollView(this); sv.addView(col);
         // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars.
@@ -137,6 +141,12 @@ public class MainActivity extends Activity {
 
     private TextView label(String s) {
         TextView t = new TextView(this); t.setText(s); t.setPadding(0, 40, 0, 10); return t;
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) {
+        super.onRequestPermissionsResult(req, p, r);
+        LinkService s = LinkService.instance;
+        if (req == 3 && s != null) s.startCalls();
     }
 
     private Button button(String s, View.OnClickListener l) {

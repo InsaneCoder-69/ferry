@@ -16,6 +16,7 @@ final class AdbControl {
 
     // State below is only touched on `q`.
     private var serial: String?          // "ip:port" of the connected wireless device
+    var connectedSerial: String? { serial }
     private var wanted = false           // false after disconnect(): do not restart the shell
     private var shell: Process?          // the long-lived `adb -s <serial> shell`
     private var stdin: FileHandle?       // its stdin pipe, kept open while the shell runs

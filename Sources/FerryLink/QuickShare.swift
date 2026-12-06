@@ -2,6 +2,7 @@ import AppKit
 import CommonCrypto
 import CryptoKit
 import Network
+import UniformTypeIdentifiers
 import UserNotifications
 import LinkCore
 
@@ -23,6 +24,7 @@ struct PBWriter {
     private mutating func key(_ f: Int, _ wt: Int) { put(UInt64(f << 3 | wt)) }
     private mutating func put(_ v: UInt64) { var v = v; while v >= 0x80 { data.append(UInt8(v & 0x7F) | 0x80); v >>= 7 }; data.append(UInt8(v)) }
     static func build(_ b: (inout PBWriter) -> Void) -> Data { var w = PBWriter(); b(&w); return w.data }
+    static func concat(_ w: PBWriter, _ d: Data) -> PBWriter { var n = w; n.data.append(d); return n }
 }
 
 struct PBMessage {
@@ -63,6 +65,31 @@ final class QuickShareReceiver {
     let queue = DispatchQueue(label: "ferry.quickshare")
     private var listener: NWListener?
     private var connections: [String: QuickShareConnection] = [:]
+    var serviceName: String { Data([0x23] + endpointId + [0xFC, 0x9F, 0x5E, 0, 0]).base64URL }
+    let endpointId: [UInt8] = (0..<4).map { _ in UInt8("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".utf8.randomElement()!) }
+    static var endpointInfo: Data {
+        var info = Data([3 << 1])                                  // device type 3 = laptop, visible
+        info.append(Data((0..<16).map { _ in UInt8.random(in: 0...255) }))
+        let mac = Array((Host.current().localizedName ?? "Mac").utf8.prefix(255))
+        info.append(UInt8(mac.count)); info.append(contentsOf: mac)
+        return info
+    }
+
+    /// Sends files (or one piece of text) to an Android phone that is in Quick Share receive mode.
+    /// onPin reports the PIN to show (it must match the phone's); onDone gets nil on success or an error message.
+    func send(to endpoint: NWEndpoint, files: [URL], text: String?, onPin: @escaping (String) -> Void,
+              onProgress: @escaping (Double) -> Void, onDone: @escaping (String?) -> Void) {
+        queue.async {
+            let id = UUID().uuidString
+            let qc = QuickShareConnection(NWConnection(to: endpoint, using: .tcp), id: id, owner: self)
+            qc.outgoing = files; qc.outgoingText = text
+            qc.clientPin = { p in DispatchQueue.main.async { onPin(p) } }
+            qc.clientProgress = { p in DispatchQueue.main.async { onProgress(p) } }
+            qc.clientDone = { e in DispatchQueue.main.async { onDone(e) } }
+            self.connections[id] = qc
+            qc.start()
+        }
+    }
     /// Asks the user (main thread). Called with a summary; answer with `respond(id, accept)`.
     var onAsk: ((_ id: String, _ from: String, _ summary: String, _ pin: String) -> Void)?
     var onDone: ((_ id: String, _ files: [URL], _ text: String?, _ error: String?) -> Void)?
@@ -71,12 +98,8 @@ final class QuickShareReceiver {
         guard listener == nil else { return }
         do {
             let l = try NWListener(using: .tcp)
-            let endpointId = (0..<4).map { _ in UInt8("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".utf8.randomElement()!) }
-            let name = Data([0x23] + endpointId + [0xFC, 0x9F, 0x5E, 0, 0]).base64URL
-            var info = Data([3 << 1])                                  // device type 3 = laptop, visible
-            info.append(Data((0..<16).map { _ in UInt8.random(in: 0...255) }))
-            let mac = Array((Host.current().localizedName ?? "Mac").utf8.prefix(255))
-            info.append(UInt8(mac.count)); info.append(contentsOf: mac)
+            let name = serviceName
+            let info = Self.endpointInfo
             l.service = NWListener.Service(name: name, type: "_FC9F5ED42C8A._tcp", domain: nil, txtRecord: NWTXTRecord(["n": info.base64URL]))
             l.stateUpdateHandler = { linkLog("quick share: listener \($0)") }
             l.newConnectionHandler = { [weak self] c in
@@ -97,6 +120,7 @@ final class QuickShareReceiver {
 
     fileprivate func finished(_ c: QuickShareConnection, files: [URL], text: String?, error: String?) {
         connections[c.id] = nil
+        if let done = c.clientDone { return done(error) }
         DispatchQueue.main.async { self.onDone?(c.id, files, text, error) }
     }
 
@@ -108,7 +132,17 @@ final class QuickShareReceiver {
 // MARK: - One incoming transfer
 
 final class QuickShareConnection {
-    enum State { case initial, gotRequest, sentServerInit, gotFinish, secure, waitingConsent, receiving, done }
+    enum State { case initial, gotRequest, sentServerInit, gotFinish, secure, waitingConsent, receiving, done,
+                 sentClientInit, sentClientFinish, sentIntroduction, sending }
+    // Client (sending) role
+    var outgoing: [URL] = [], outgoingText: String?
+    var clientPin: ((String) -> Void)?, clientProgress: ((Double) -> Void)?, clientDone: ((String?) -> Void)?
+    private var isClient: Bool { clientDone != nil }
+    private var clientFinishRaw = Data()
+    private struct Outgoing { let url: URL; let pid: Int64; let size: Int64; let handle: FileHandle }
+    private var sendQueue: [Outgoing] = []
+    private var textPid: Int64 = 0
+    private var totalOut: Int64 = 0, sentOut: Int64 = 0
     let conn: NWConnection, id: String
     unowned let owner: QuickShareReceiver
     private var state = State.initial
@@ -126,12 +160,24 @@ final class QuickShareConnection {
     private var receivedText: String?
     private var keepAlive: DispatchSourceTimer?
     private var closed = false
+    private var finishError: String?
 
     init(_ c: NWConnection, id: String, owner: QuickShareReceiver) { conn = c; self.id = id; self.owner = owner }
 
     func start() {
         conn.stateUpdateHandler = { [weak self] s in
             if case .failed(let e) = s { self?.close("failed: \(e)") }
+        }
+        if isClient {
+            conn.stateUpdateHandler = { [weak self] s in
+                guard let self else { return }
+                switch s {
+                case .ready: self.clientHello()
+                case .failed(let e): self.close("failed: \(e)")
+                case .waiting(let e): self.close("can't reach the phone: \(e)")
+                default: break
+                }
+            }
         }
         conn.start(queue: owner.queue)
         read()
@@ -157,9 +203,106 @@ final class QuickShareConnection {
         }
     }
 
-    private func send(_ d: Data) {
+    private func send(_ d: Data, then: (() -> Void)? = nil) {
         var n = UInt32(d.count).bigEndian
-        conn.send(content: Data(bytes: &n, count: 4) + d, completion: .contentProcessed { _ in })
+        conn.send(content: Data(bytes: &n, count: 4) + d, completion: .contentProcessed { [weak self] e in
+            guard let self, e == nil, let then else { return }
+            self.owner.queue.async(execute: then)
+        })
+    }
+
+    // MARK: client role (Mac sends to a phone)
+
+    private func clientHello() {
+        let info = QuickShareReceiver.endpointInfo
+        send(PBWriter.build { w in w.varint(1, 1); w.msg(2) { v in v.varint(1, 1); v.msg(2) { r in
+            r.string(1, String(decoding: owner.endpointId, as: UTF8.self))
+            r.string(2, Host.current().localizedName ?? "Mac")
+            r.bytes(6, info)
+            r.varint(5, 5)                                              // mediums: WIFI_LAN
+        } } })
+        let raw = key.publicKey.x963Representation
+        let x = Data([0]) + raw[1..<33], y = Data([0]) + raw[33..<65]
+        let pub = PBWriter.build { w in w.varint(1, 1); w.msg(2) { $0.bytes(1, x); $0.bytes(2, y) } }
+        clientFinishRaw = PBWriter.build { w in w.varint(1, 4); w.msg(2) { $0.bytes(1, pub) } }
+        let commit = Data(SHA512.hash(data: clientFinishRaw))
+        let ci = PBWriter.build { w in
+            w.int(1, 1); w.bytes(2, Data((0..<32).map { _ in UInt8.random(in: 0...255) }))
+            w.msg(3) { $0.varint(1, 100); $0.bytes(2, commit) }
+            w.string(4, "AES_256_CBC-HMAC_SHA256")
+        }
+        clientInitRaw = PBWriter.build { w in w.varint(1, 2); w.bytes(2, ci) }
+        send(clientInitRaw)
+        state = .sentClientInit
+    }
+
+    private func clientIntroduction() throws {
+        var v1 = PBWriter()
+        v1.varint(1, 1)
+        if let t = outgoingText {
+            textPid = Int64.random(in: 1...Int64.max)
+            let isURL = URL(string: t)?.scheme?.hasPrefix("http") == true
+            v1.msg(2) { i in i.msg(2) { m in
+                m.string(2, isURL ? (URL(string: t)?.host ?? "Link") : String(t.prefix(40)))
+                m.varint(3, isURL ? 2 : 1); m.int(4, textPid); m.int(5, Int64(t.utf8.count)) } }
+        } else {
+            var metas: [Data] = []
+            for url in outgoing {
+                let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+                let pid = Int64.random(in: 1...Int64.max)
+                sendQueue.append(Outgoing(url: url, pid: pid, size: size, handle: try FileHandle(forReadingFrom: url)))
+                totalOut += size
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                let type: UInt64 = mime.hasPrefix("image/") ? 1 : mime.hasPrefix("video/") ? 2 : mime.hasPrefix("audio/") ? 4
+                    : url.pathExtension.lowercased() == "apk" ? 3 : 0
+                metas.append(PBWriter.build { m in
+                    m.string(1, url.lastPathComponent.replacingOccurrences(of: "[\\/\\\\?%*:|\"<>=]", with: "_", options: .regularExpression))
+                    m.varint(2, type); m.int(3, pid); m.int(4, size); m.string(5, mime) })
+            }
+            v1.msg(2) { i in for m in metas { i.bytes(1, m) } }
+        }
+        let body = v1.data
+        sendSharing { $0 = Self.raw(body) }
+        state = .sentIntroduction
+    }
+
+    /// Lets sendSharing take pre-built V1Frame bytes.
+    private static func raw(_ d: Data) -> PBWriter { var w = PBWriter(); w.appendRaw(d); return w }
+
+    private func sendBytesPayload(_ pid: Int64, _ body: Data) {
+        for last in [false, true] {
+            sendOffline(PBWriter.build { w in w.varint(1, 1); w.msg(2) { v in v.varint(1, 3); v.msg(4) { p in
+                p.varint(1, 1)
+                p.msg(2) { h in h.int(1, pid); h.varint(2, 1); h.int(3, Int64(body.count)); h.bool(4, false) }
+                p.msg(3) { c in c.int(1, last ? 1 : 0); c.int(2, last ? Int64(body.count) : 0); if !last { c.bytes(3, body) } } } } })
+        }
+    }
+
+    private func sendNextChunk() {
+        guard !closed else { return }
+        guard let f = sendQueue.first else {
+            clientProgress?(1)
+            state = .done
+            return disconnect()
+        }
+        let chunk = (try? f.handle.read(upToCount: 512 * 1024)) ?? Data()
+        let offset = Int64((try? f.handle.offset()) ?? 0) - Int64(chunk.count)
+        let last = offset + Int64(chunk.count) >= f.size
+        sentOut += Int64(chunk.count)
+        clientProgress?(totalOut > 0 ? Double(sentOut) / Double(totalOut) : 1)
+        func frame(_ off: Int64, _ flags: Int64, _ body: Data?) -> Data {
+            PBWriter.build { w in w.varint(1, 1); w.msg(2) { v in v.varint(1, 3); v.msg(4) { p in
+                p.varint(1, 1)
+                p.msg(2) { h in h.int(1, f.pid); h.varint(2, 2); h.int(3, f.size); h.bool(4, false) }
+                p.msg(3) { c in c.int(1, flags); c.int(2, off); if let body { c.bytes(3, body) } } } } }
+        }
+        if !chunk.isEmpty { sendOffline(frame(offset, 0, chunk), then: last ? nil : { [weak self] in self?.sendNextChunk() }) }
+        if last || chunk.isEmpty {
+            try? f.handle.close()
+            sendQueue.removeFirst()
+            sendOffline(frame(f.size, 1, nil)) { [weak self] in self?.sendNextChunk() }
+            linkLog("quick share: sent \(f.url.lastPathComponent) (\(f.size) bytes)")
+        }
     }
 
     struct Err: Error, CustomStringConvertible { let description: String; init(_ s: String) { description = s } }
@@ -168,6 +311,25 @@ final class QuickShareConnection {
 
     private func handle(_ d: Data) throws {
         switch state {
+        case .sentClientInit:
+            serverInitRaw = d
+            guard let m = PBMessage(d), m.int(1) == 3, let si = m.msg(2), si.int(1) == 1, si.int(3) == 100,
+                  let pk = si.msg(4), let ec = pk.msg(2), let x = ec.bytes(1), let y = ec.bytes(2) else { throw Err("bad server init") }
+            let peer = try P256.KeyAgreement.PublicKey(x963Representation: Data([4]) + pad32(x) + pad32(y))
+            let shared = try key.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) }
+            deriveKeys(dhs: shared)
+            clientPin?(pin)
+            send(clientFinishRaw)
+            send(PBWriter.build { w in w.varint(1, 1); w.msg(2) { v in v.varint(1, 2)
+                v.msg(3) { r in r.int(1, 0); r.varint(3, 1); r.msg(4) { $0.varint(1, 4) } } } })
+            state = .sentClientFinish
+        case .sentClientFinish:
+            guard let v1 = PBMessage(d)?.msg(2), v1.int(1) == 2 else { throw Err("expected connection response") }
+            guard v1.msg(3)?.int(3) == 1 else { throw Err("the phone refused the connection") }
+            state = .secure
+            sendSharing { v in v.varint(1, 3); v.msg(4) { p in
+                p.bytes(1, Data((0..<72).map { _ in UInt8.random(in: 0...255) }))
+                p.bytes(2, Data((0..<6).map { _ in UInt8.random(in: 0...255) })) } }
         case .initial:
             guard let v1 = PBMessage(d)?.msg(2), v1.int(1) == 1, let info = v1.msg(2)?.bytes(6), info.count > 17 else { throw Err("expected connection request") }
             let b = [UInt8](info), n = Int(b[17])
@@ -221,8 +383,9 @@ final class QuickShareConnection {
         let server = HKDF<SHA256>.deriveKey(inputKeyMaterial: next, salt: d2dSalt, info: Data("server".utf8), outputByteCount: 32)
         let smSalt = Data(SHA256.hash(data: Data("SecureMessage".utf8)))
         func k(_ ikm: SymmetricKey, _ i: String) -> SymmetricKey { HKDF<SHA256>.deriveKey(inputKeyMaterial: ikm, salt: smSalt, info: Data(i.utf8), outputByteCount: 32) }
-        decKey = k(client, "ENC:2").withUnsafeBytes { Data($0) }; recvMac = k(client, "SIG:1")
-        encKey = k(server, "ENC:2").withUnsafeBytes { Data($0) }; sendMac = k(server, "SIG:1")
+        let (mine, theirs) = isClient ? (client, server) : (server, client)
+        decKey = k(theirs, "ENC:2").withUnsafeBytes { Data($0) }; recvMac = k(theirs, "SIG:1")
+        encKey = k(mine, "ENC:2").withUnsafeBytes { Data($0) }; sendMac = k(mine, "SIG:1")
     }
 
     static func pin(_ key: [UInt8]) -> String {
@@ -242,7 +405,7 @@ final class QuickShareConnection {
         return out.prefix(n)
     }
 
-    private func sendOffline(_ frame: Data) {
+    private func sendOffline(_ frame: Data, then: (() -> Void)? = nil) {
         sendSeq += 1
         let d2d = PBWriter.build { $0.bytes(1, frame); $0.int(2, Int64(sendSeq)) }
         let iv = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
@@ -250,7 +413,7 @@ final class QuickShareConnection {
         let meta = PBWriter.build { $0.varint(1, 13); $0.int(2, 1) }         // DEVICE_TO_DEVICE_MESSAGE, version 1
         let hb = PBWriter.build { w in w.msg(1) { h in h.varint(1, 1); h.varint(2, 2); h.bytes(5, iv); h.bytes(6, meta) }; w.bytes(2, body) }
         let sig = Data(HMAC<SHA256>.authenticationCode(for: hb, using: sendMac))
-        send(PBWriter.build { $0.bytes(1, hb); $0.bytes(2, sig) })
+        send(PBWriter.build { $0.bytes(1, hb); $0.bytes(2, sig) }, then: then)
     }
 
     /// Wraps a Sharing frame (wire_format.proto V1Frame contents) in a bytes payload, sent as Android does: data, then an empty last chunk.
@@ -317,7 +480,18 @@ final class QuickShareConnection {
         guard let v1 = PBMessage(buf)?.msg(2) else { return }
         switch v1.int(1) {
         case 3: sendSharing { v in v.varint(1, 4); v.msg(5) { $0.varint(1, 3) } }       // our paired key result: UNABLE
-        case 4: break                                                                    // theirs
+        case 4: if isClient && state == .secure { try clientIntroduction() }             // theirs
+        case 2 where isClient && state == .sentIntroduction:                             // their answer to our introduction
+            let status = v1.msg(3)?.int(1) ?? 0
+            guard status == 1 else {
+                let why = [2: "declined on the phone", 3: "not enough space on the phone", 4: "the phone doesn't accept this type", 5: "timed out"][Int(status)] ?? "declined"
+                finishError = why
+                return disconnect()
+            }
+            state = .sending
+            if let t = outgoingText { sendBytesPayload(textPid, Data(t.utf8)); state = .done; clientProgress?(1)
+                owner.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.disconnect() }
+            } else { sendNextChunk() }
         case 1: try introduction(v1.msg(2))
         case 6: linkLog("quick share: sender cancelled"); finish("cancelled by the sender")
         default: break
@@ -388,7 +562,9 @@ final class QuickShareConnection {
         conn.cancel()
         // Anything not complete is removed: no half-written file is left looking finished.
         for (_, f) in files { try? f.handle?.close(); if f.handle != nil || state == .receiving { try? FileManager.default.removeItem(at: f.url) } }
-        let err = error ?? (files.isEmpty ? nil : "transfer interrupted")
+        for o in sendQueue { try? o.handle.close() }
+        let err = isClient ? (finishError ?? error ?? (state == .done ? nil : "the phone ended the transfer"))
+                           : (error ?? (files.isEmpty ? nil : "transfer interrupted"))
         owner.finished(self, files: finishedFiles, text: receivedText.map { (textPayload?.isURL ?? false, $0).1 }, error: err)
     }
 
@@ -397,6 +573,8 @@ final class QuickShareConnection {
         finish(state == .done || why == "peer closed" ? nil : why)
     }
 }
+
+extension PBWriter { mutating func appendRaw(_ d: Data) { self = PBWriter.concat(self, d) } }
 
 extension Data {
     var base64URL: String {

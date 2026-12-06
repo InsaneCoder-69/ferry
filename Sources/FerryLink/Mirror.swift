@@ -143,21 +143,27 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         win.addTitlebarAccessoryViewController(acc)
     }
 
-    @objc func back() { if useAdb { adb?.key(4) } else { hid.button(0x224) } }
-    @objc func home() { if useAdb { adb?.key(3) } else { hid.button(0x223) } }
+    @objc func back() { if useAdb { if let sc = fast { sc.back() } else { adb?.key(4) } } else { hid.button(0x224) } }
+    @objc func home() { if useAdb { adbPress(3) } else { hid.button(0x223) } }
+    private func adbPress(_ code: Int) {
+        if let sc = fast { sc.key(androidKeycode: code, down: true); sc.key(androidKeycode: code, down: false) } else { adb?.key(code) }
+    }
 
     // MARK: Wi-Fi control (adb), used when no USB cable gives HID control
 
     /// Set by LinkController after "Control Phone over Wi-Fi" connects; adbSize is the display size in its natural orientation.
     var adb: AdbControl? { didSet { updateSubtitle() } }
     var adbSize: (Int, Int)?
+    /// scrcpy's server over the same adb connection: real-time input instead of one \`input\` process per event.
+    var scrcpy: ScrcpyControl? { didSet { updateSubtitle() } }
+    private var fast: ScrcpyControl? { scrcpy?.isRunning == true ? scrcpy : nil }
     private var lastAdbMove = Date.distantPast
     private var useAdb: Bool { !hid.available && adb?.isConnected == true && adbSize != nil }
 
     /// One touch API for both transports. p is in the phone's natural orientation (0...1).
     private func touch(_ down: Bool, _ p: CGPoint, move: Bool = false) {
         guard useAdb, let (w, h) = adbSize, let adb else { return hid.touch(down, p.x, p.y, move: move) }
-        if move && down {                           // each adb input event costs a process on the phone: cap the rate
+        if move && down && fast == nil {                           // each adb input event costs a process on the phone: cap the rate
             guard Date().timeIntervalSince(lastAdbMove) > 0.04 else { return }
             lastAdbMove = Date()
         }
@@ -170,7 +176,9 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         default: (vx, vy) = (p.x, p.y)
         }
         let (cw, ch) = rotation % 2 == 1 ? (h, w) : (w, h)
-        adb.touch(down: down, x: Int(vx * Double(cw - 1)), y: Int(vy * Double(ch - 1)), move: move && down)
+        let x = Int(vx * Double(cw - 1)), y = Int(vy * Double(ch - 1))
+        if let sc = fast { return sc.touch(action: !down ? .up : (move ? .move : .down), x: x, y: y, screenW: cw, screenH: ch) }
+        adb.touch(down: down, x: x, y: y, move: move && down)
     }
 
     /// Test hook: a tap at picture coordinates through the adb path.
@@ -178,25 +186,32 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         guard let adb, let (w, h) = adbSize else { return linkLog("adb tap: not connected") }
         let (cw, ch) = rotation % 2 == 1 ? (h, w) : (w, h)
         let x = Int(vx * Double(cw - 1)), y = Int(vy * Double(ch - 1))
-        adb.touch(down: true, x: x, y: y, move: false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { adb.touch(down: false, x: x, y: y, move: false) }
-        linkLog("adb tap \(x),\(y) of \(cw)x\(ch)")
+        if let sc = fast {
+            sc.touch(action: .down, x: x, y: y, screenW: cw, screenH: ch)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sc.touch(action: .up, x: x, y: y, screenW: cw, screenH: ch) }
+        } else {
+            adb.touch(down: true, x: x, y: y, move: false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { adb.touch(down: false, x: x, y: y, move: false) }
+        }
+        linkLog("adb tap \(x),\(y) of \(cw)x\(ch) via \(fast != nil ? "scrcpy" : "input")")
     }
 
     /// Keyboard over adb: printable text goes as \`input text\`, a few editing keys as key events.
     private func adbKey(_ e: NSEvent) {
-        guard let adb else { return }
+        guard adb != nil else { return }
         let codes: [UInt16: Int] = [51: 67, 117: 112, 36: 66, 76: 66, 53: 4, 48: 61, 123: 21, 124: 22, 125: 20, 126: 19]
         if e.modifierFlags.contains(.command) {
-            if let c = ["v": 279, "c": 278, "x": 277][e.charactersIgnoringModifiers ?? ""] { adb.key(c) }
+            if let c = ["v": 279, "c": 278, "x": 277][e.charactersIgnoringModifiers ?? ""] { adbPress(c) }
             return
         }
-        if let k = codes[e.keyCode] { adb.key(k); return }
-        if let s = e.characters, !s.isEmpty, s.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) { adb.text(s) }
+        if let k = codes[e.keyCode] { adbPress(k); return }
+        if let s = e.characters, !s.isEmpty, s.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) {
+            if let sc = fast { sc.text(s) } else { adb?.text(s) }
+        }
     }
     /// realme's launcher ignores the HID app-switch key (KEY_APPSELECT reaches Android but does nothing), so send Alt+Tab.
     @objc func recents() {
-        if useAdb { adb?.key(187); return }
+        if useAdb { adbPress(187); return }
         hid.keyboard(0x04, [0x2B])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.hid.keyboard(0, []) }
     }
@@ -209,7 +224,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     private func updateSubtitle() {
         let control = hid.available ? "Mouse and keyboard control the phone"
-                    : adb?.isConnected == true ? "Controlling the phone over Wi-Fi (adb)"
+                    : adb?.isConnected == true ? (scrcpy?.isRunning == true ? "Controlling the phone over Wi-Fi" : "Controlling the phone over Wi-Fi (adb, slower)")
                     : "Plug in the USB cable (or use Control Phone over Wi-Fi) to control the phone from the Mac"
         window?.subtitle = phoneState + " · " + control
     }

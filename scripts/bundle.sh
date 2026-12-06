@@ -35,10 +35,32 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSLocalNetworkUsageDescription</key><string>Ferry connects to your paired Android phone on this network for clipboard, notifications and files.</string>
     <key>NSBonjourServices</key><array><string>_ferrylink._tcp</string><string>_FC9F5ED42C8A._tcp</string></array>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>Ferry uses Bluetooth to notice when your paired phone walks away, so it can lock this Mac.</string>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key><dict><key>default</key><string>Send to Phone with Ferry</string></dict>
+            <key>NSMessage</key><string>sendToPhoneService</string>
+            <key>NSSendFileTypes</key><array><string>public.item</string></array>
+            <key>NSRequiredContext</key><dict/>
+        </dict>
+        <dict>
+            <key>NSMenuItem</key><dict><key>default</key><string>Send with Quick Share</string></dict>
+            <key>NSMessage</key><string>quickShareService</string>
+            <key>NSSendFileTypes</key><array><string>public.item</string></array>
+            <key>NSSendTypes</key><array><string>public.utf8-plain-text</string></array>
+            <key>NSRequiredContext</key><dict/>
+        </dict>
+    </array>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 The $NAME authors.</string>
 </dict>
 </plist>
 EOF
+
+# scrcpy server (Apache-2.0) for low-latency control over Wi-Fi; see vendor/scrcpy/NOTICE.md
+cp vendor/scrcpy/scrcpy-server-v5.0.1 "$APP/Contents/Resources/scrcpy-server.jar"
+cp vendor/scrcpy/NOTICE.md "$APP/Contents/Resources/scrcpy-NOTICE.md"
+cp vendor/scrcpy/LICENSE "$APP/Contents/Resources/scrcpy-LICENSE"
 
 ICONSET="build/AppIcon.iconset"
 rm -rf "$ICONSET"
