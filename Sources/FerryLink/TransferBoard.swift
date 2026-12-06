@@ -70,6 +70,8 @@ public final class TransferBoard {
     // MARK: -
 
     private func push(force: Bool) {
+        // A throttled update can come due after the batch ended: it must not bring the finished island back.
+        guard !items.isEmpty else { return }
         let now = Date()
         if !force && now.timeIntervalSince(lastPush) < 0.08 {
             if !pending { pending = true; q.asyncAfter(deadline: .now() + 0.09) { self.pending = false; self.push(force: true) } }
