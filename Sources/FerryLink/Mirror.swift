@@ -159,7 +159,11 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     /// Prompt-free mirror: scrcpy streams the screen and takes input. Touches are in picture coordinates.
     var direct: ScrcpyControl? {
         didSet {
-            if direct != nil { hidTimer?.invalidate(); hidTimer = nil; hid.stop(); rotation = 0; phoneState = "Live" }
+            if let d = direct {
+                hidTimer?.invalidate(); hidTimer = nil; hid.stop(); rotation = 0; phoneState = "Live"
+                // Like iPhone Mirroring: the phone's own screen stays dark while you use it from the Mac.
+                if UserDefaults.standard.object(forKey: "mirrorScreenOff") as? Bool ?? true { d.setDisplayPower(false) }
+            }
             updateSubtitle()
         }
     }
@@ -264,7 +268,19 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     func phoneGone() { phoneState = "Phone disconnected"; updateSubtitle() }
 
+    /// Latency probe: tap at picture point, log ms until the first big (changed-screen) frame arrives and is queued.
+    private var latT0: Date?
+    func latencyTest(_ vx: Double, _ vy: Double) {
+        latT0 = Date()
+        touch(true, naturalPoint(vx, vy))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.touch(false, self?.naturalPoint(vx, vy) ?? .zero) }
+    }
+
     func video(flags: UInt8, data: Data) {
+        if let t0 = latT0, data.count > 4000 {
+            latT0 = nil
+            linkLog("mirror latency: \(Int(Date().timeIntervalSince(t0) * 1000)) ms to first changed frame (\(data.count) B)")
+        }
         if flags & 1 != 0 {
             if feed.header(data) {
                 let s = feed.size
@@ -349,34 +365,32 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// Scrolling becomes a finger drag that starts under the pointer. Trackpad momentum keeps the finger moving;
-    /// the finger lifts when the gesture (and its momentum) ends.
+    /// Two fingers on the trackpad move one finger on the phone, 1:1, exactly like a real finger: it goes down where
+    /// the gesture starts and lifts when your fingers leave the trackpad. macOS momentum is ignored, since Android
+    /// flings by itself from the finger's speed at lift. Mouse wheels (no phases) make short drags.
     func scroll(_ e: NSEvent) {
         guard !touching else { return }
+        if e.momentumPhase != [] { return }
         let b = view.bounds
         guard b.width > 0, b.height > 0 else { return }
+        let wheel = !e.hasPreciseScrollingDeltas
         var dx = e.scrollingDeltaX, dy = e.scrollingDeltaY
-        if !e.hasPreciseScrollingDeltas { dx *= b.height * 0.04; dy *= b.height * 0.04 }    // wheel notches
-        if scrollPoint == nil {
-            if e.phase == .ended || e.momentumPhase == .ended { return }
+        if wheel { dx *= b.height * 0.03; dy *= b.height * 0.03 }
+        if e.phase.contains(.ended) || e.phase.contains(.cancelled) { endScroll(); return }
+        if scrollPoint == nil || e.phase.contains(.began) {
+            if scrollPoint != nil { endScroll() }
             let p = view.convert(e.locationInWindow, from: nil)
             scrollStart = p; scrollPoint = p
             touch(true, phonePoint(p))
         }
         guard var p = scrollPoint else { return }
-        p.x += dx; p.y -= dy               // view y grows upwards; natural scrolling already matches finger direction
-        // Out of room: lift and put the finger back where the gesture started, like a second swipe.
-        if p.y < 4 || p.y > b.height - 4 || p.x < 4 || p.x > b.width - 4 {
-            touch(false, phonePoint(scrollPoint!))
-            p = scrollStart
-            touch(true, phonePoint(p))
-        }
+        p.x = max(1, min(b.width - 1, p.x + dx))
+        p.y = max(1, min(b.height - 1, p.y - dy))      // view y grows upwards; natural scrolling already matches the finger
         scrollPoint = p
         touch(true, phonePoint(p), move: true)
         scrollEnd?.invalidate()
-        let gestureOver = e.momentumPhase == .ended || (e.phase == .ended && e.momentumPhase == [])
-        let wait: TimeInterval = e.momentumPhase == .ended ? 0 : (gestureOver ? 0.08 : (e.phase == [] && e.momentumPhase == [] ? 0.15 : 0.5))
-        scrollEnd = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in self?.endScroll() }
+        // Safety lift if the trackpad never reports the end (and the end of each mouse-wheel burst).
+        scrollEnd = Timer.scheduledTimer(withTimeInterval: wheel ? 0.12 : 0.4, repeats: false) { [weak self] _ in self?.endScroll() }
     }
 
     private func endScroll() {
