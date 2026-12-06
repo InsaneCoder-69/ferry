@@ -156,7 +156,7 @@ final class UsbHid {
     }
 
     /// The first non-Apple USB device that speaks AOA 2 (needed for HID). Opened shared: Ferry's MTP session keeps working.
-    static func findPhone() -> IOUSBHostDevice? {
+    static func findPhone(serial: String? = nil) -> IOUSBHostDevice? {
         var it: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(it) }
@@ -164,6 +164,7 @@ final class UsbHid {
             defer { IOObjectRelease(s) }
             let vendor = (IORegistryEntryCreateCFProperty(s, "idVendor" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue ?? 0
             if vendor == 0x05ac { continue }
+            if let serial, (IORegistryEntryCreateCFProperty(s, "USB Serial Number" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String) != serial { continue }
             guard let d = try? IOUSBHostDevice(__ioService: s, options: [], queue: nil, interestHandler: nil) else { continue }
             if let v = try? req(d, 0xC0, 51, 0, 0, nil, inLen: 2), v.count == 2, Int(v[0]) | Int(v[1]) << 8 >= 2 { return d }
             d.destroy()

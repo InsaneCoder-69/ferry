@@ -211,7 +211,7 @@ final class HubWindowController: NSWindowController {
         let on = link.isConnected
         header.stringValue = on ? link.phoneName : (link.hasPairedPhone ? "Phone not connected" : "Welcome to Ferry")
         phoneIcon.contentTintColor = on ? .systemGreen : .tertiaryLabelColor
-        statusLine.stringValue = on ? "Connected over Wi-Fi" + (link.battery.isEmpty ? "" : " · battery \(link.battery)")
+        statusLine.stringValue = on ? (link.overUsb ? "Connected by cable" : "Connected over Wi-Fi") + (link.battery.isEmpty ? "" : " · battery \(link.battery)")
             : (link.hasPairedPhone ? "Open Ferry on the phone, on the same Wi-Fi as this Mac." : "Click Pair a Phone, then open Ferry on your Android phone and type the code.")
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if on { chips.addArrangedSubview(chip("● Connected", .systemGreen)) }

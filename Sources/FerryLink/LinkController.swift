@@ -91,6 +91,74 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         hid.stopNow()
         // Quitting: the phone stops mirror and camera at once and retries only slowly until we wake it again.
         if let s = session { s.send(["t": "bye"]); Thread.sleep(forTimeInterval: 0.2) }
+        // Give the phone back its normal USB mode (files over MTP) for other apps.
+        if usbLinkOn { UsbAoa.leaveAccessoryMode() }
+    }
+
+    // MARK: USB cable (preferred whenever the paired phone is plugged in)
+
+    /// Set by the app: true while the Phone Files window needs the phone's MTP mode (files over the link come later).
+    public var filesNeedMtp: () -> Bool = { false }
+    var usbLinkOn: Bool { UserDefaults.standard.object(forKey: "usbLink") as? Bool ?? true }
+    private var usbTimer: Timer?
+    private var usbBusy = false
+    private var usbPending: (serial: String, since: Date)?
+    private var usbFails = 0, usbNextTry = Date.distantPast
+    /// The phone said (over Wi-Fi) that it is plugged into a computer: lets the first switch happen before its serial is known.
+    private var phoneSaysUsb = false
+    private var usbSerial: String? {
+        get { UserDefaults.standard.string(forKey: "phoneUsbSerial") }
+        set { UserDefaults.standard.set(newValue, forKey: "phoneUsbSerial") }
+    }
+    var overUsb: Bool { session?.transportKind == "usb" && session?.isClosed == false }
+
+    func startUsbWatch() {
+        usbTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.usbTick() }
+        usbTick()
+    }
+
+    private func usbTick() {
+        guard usbLinkOn, hasPairedPhone, !sleeping, !usbBusy, Date() > usbNextTry else { return }
+        if let p = usbPending {
+            if Date().timeIntervalSince(p.since) < 12 { return }
+            usbPending = nil; usbFailed(); linkLog("usb: the phone did not answer on the cable"); return
+        }
+        let wantMtp = filesNeedMtp()
+        if overUsb {
+            guard wantMtp else { return }
+            linkLog("usb: Phone Files needs the phone's file mode: leaving the cable link")
+        }
+        usbBusy = true
+        let known = usbSerial, hint = phoneSaysUsb
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var opened: UsbAoa?, note = ""
+            if wantMtp {
+                if UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true { UsbAoa.leaveAccessoryMode() }
+            } else if let svc = UsbAoa.findAccessoryInterface() {
+                do { opened = try UsbAoa(svc) } catch { note = "open failed: \(error.localizedDescription)" }
+            } else {
+                let c = UsbAoa.candidates()
+                let pick = known.flatMap { c.contains($0) ? $0 : nil } ?? (hint && c.count == 1 ? c.first : nil)
+                if let p = pick { note = UsbAoa.switchPhone(serial: p) ? "switched the phone to the cable link" : "phone did not take the switch" }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.usbBusy = false
+                if !note.isEmpty { linkLog("usb: \(note)") }
+                guard let u = opened else { return }
+                if known != nil, !u.serial.isEmpty, u.serial != known {      // some other phone in Ferry's accessory mode
+                    linkLog("usb: accessory is not the paired phone"); u.close(); self.usbNextTry = Date().addingTimeInterval(30); return
+                }
+                self.usbPending = (u.serial, Date())
+                self.server.accept(UsbTransport(u))
+            }
+        }
+    }
+
+    /// The cable session ended without opening (phone app not answering): back off a little each time.
+    private func usbFailed() {
+        usbFails += 1
+        usbNextTry = Date().addingTimeInterval(min(Double(usbFails) * 10, 60))
     }
 
     /// A one-packet nudge to the phone's last address so it reconnects now (app start, Mac wake, and every 20 s while
@@ -114,6 +182,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self?.post(id: "paired", title: "Paired with \(name)", body: "Your phone will reconnect by itself from now on.")
         } }
         do { try server.start() } catch { linkLog("listen failed: \(error)") }
+        startUsbWatch()
         wakePhone()
         wakeTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.wakePhone() }
         quickShare.onAsk = { [weak self] id, from, summary, pin in self?.askQuickShare(id, from, summary, pin) }
@@ -170,7 +239,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     // MARK: session
 
     func attach(_ s: Session) {
-        session?.close("replaced")
+        if s.transportKind == "wifi", overUsb { s.close("the cable link is in use"); return }
+        if s.transportKind == "usb" {
+            if let p = usbPending, !p.serial.isEmpty, usbSerial != p.serial { usbSerial = p.serial; linkLog("usb: remembered the phone's cable") }
+            usbPending = nil; usbFails = 0
+        }
+        session?.close("replaced by \(s.transportKind)")
         dropPartialDownloads()
         session = s
         phoneName = s.peerName
@@ -202,6 +276,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     func handle(_ m: [String: Any]) {
         switch m["t"] as? String {
+        case "usb":
+            phoneSaysUsb = m["connected"] as? Bool ?? false
+            if phoneSaysUsb { usbTick() }
         case "info":
             linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
             phoneInput = m["input"] as? Bool ?? false
@@ -761,6 +838,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if v.count == 2 { camera?.clickForTest(x: v[0], y: v[1]) }
             }
             else if c == "showhub" { showHub() }
+            else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) && !($0.windowController is CameraWindowController) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
+            else if c == "usbstate" { linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails)") }
             else if c == "camstate" { linkLog("camera: " + (camera?.debugState ?? "closed")) }
             else if c == "camerastats" { linkLog("camera stats: open=\(camera != nil) shown=\(camera?.framesShown ?? 0) size=\(camera?.streamSize ?? .zero) front=\(camera?.front ?? false) subtitle=\(camera?.window?.subtitle ?? "")") }
             else if c.hasPrefix("camerasnap:") { camera?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "camera_key"]) }
@@ -811,6 +890,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if v.count == 2 { mirror?.latencyTest(v[0], v[1]) }
             }
             else if c.hasPrefix("mirrorsnap:") { mirror?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "mirror_key"]) }
+            else if c == "usbreset" { DispatchQueue.global().async { UsbAoa.leaveAccessoryMode() } }
+            else if c == "usbspike" { DispatchQueue.global().async { UsbAoa.spike() } }
             else if c == "rtt" { for i in 0..<10 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.2) { [weak self] in
                 self?.session?.send(["t": "echo", "ts": Int(Date().timeIntervalSince1970 * 1_000_000)]) } } }
             else if c == "unlockprobe" { session?.send(["t": "unlock_probe"]) }

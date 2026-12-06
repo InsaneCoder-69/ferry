@@ -128,6 +128,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.start()
         if automation == nil, Bundle.main.bundleIdentifier != nil, env["FERRY_NO_LINK"] == nil {
             link = LinkController(openFerryWindow: { [weak self] in self?.showFilesWindow() })
+            link?.filesNeedMtp = { [weak self] in self?.wc.window?.isVisible == true }
             link?.start()
             // Phone transfers (Ferry link and Quick Share) in the notch, like USB copies, whenever Ferry isn't in front.
             linkIsland.shouldShow = { !NSApp.isActive }
