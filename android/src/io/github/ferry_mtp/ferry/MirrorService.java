@@ -39,7 +39,7 @@ public class MirrorService extends Service {
     private volatile boolean draining;
     private volatile byte[] config;          // SPS+PPS of the current stream, resent when the Mac asks for a keyframe
     private int w, h, rot = -1;
-    private boolean stopping;
+    private boolean stopping, paused;
     private String stopReason = "stopped";
 
     private final DisplayManager.DisplayListener rotation = new DisplayManager.DisplayListener() {
@@ -51,9 +51,9 @@ public class MirrorService extends Service {
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public int onStartCommand(Intent i, int flags, int startId) {
+        if (i != null && "stop".equals(i.getAction())) { stopReason = "stopped on phone"; stopSelf(); return START_NOT_STICKY; }
         if (i == null || projection != null) return START_NOT_STICKY;
         PendingIntent stop = PendingIntent.getService(this, 4, new Intent(this, MirrorService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
-        if ("stop".equals(i.getAction())) { stopReason = "stopped on phone"; stopSelf(); return START_NOT_STICKY; }
         startForeground(3, new Notification.Builder(this, LinkService.CH_LINK)
                 .setSmallIcon(android.R.drawable.ic_menu_slideshow).setContentTitle("Showing your screen on your Mac")
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).setOngoing(true).build(),
@@ -78,7 +78,7 @@ public class MirrorService extends Service {
 
     /** (Re)starts the encoder at the display's current size and rotation. Called at start and on every display change. */
     private void reconfigureIfNeeded() {
-        if (projection == null || stopping) return;
+        if (projection == null || stopping || paused) return;
         Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         Point p = new Point();
         d.getRealSize(p);
@@ -109,7 +109,8 @@ public class MirrorService extends Service {
             drain = new Thread(() -> drainLoop(c), "mirror-drain");
             drain.start();
             Log.i(TAG, "mirror: encoding " + w + "x" + h + " rotation " + rot);
-            send(LinkService.json("mirror_state").put2("state", "on").put2("w", w).put2("h", h).put2("rot", rot));
+            send(LinkService.json("mirror_state").put2("state", "on").put2("w", w).put2("h", h).put2("rot", rot)
+                    .put2("ctl", FerryInput.on()));
         } catch (Exception e) {
             Log.w(TAG, "mirror: encoder failed", e);
             stopReason = "encoder failed: " + e.getMessage();
@@ -134,7 +135,7 @@ public class MirrorService extends Service {
             if (data.length == 0) continue;
             LinkService s = LinkService.instance;
             if (s == null || !s.sendVideo(flags, info.presentationTimeUs, data)) {
-                if (draining) main.post(() -> { stopReason = "Mac disconnected"; stopSelf(); });
+                if (draining) main.post(() -> pause("Mac disconnected"));
                 break;
             }
             frames++; bytes += data.length;
@@ -167,6 +168,42 @@ public class MirrorService extends Service {
             codec = null;
         }
         config = null;
+    }
+
+    /**
+     * The Mac closed its window (or went away): stop encoding but keep the capture session, so the next time the Mac
+     * wants the screen it is there at once, with no new prompt. Android's own "sharing" indicator stays meanwhile.
+     */
+    static void pause(String why) {
+        MirrorService m = instance;
+        if (m != null) m.pauseCapture(why);
+    }
+
+    private void pauseCapture(String why) {
+        if (paused || stopping) return;
+        paused = true;
+        stopEncoder();
+        if (vd != null) vd.setSurface(null);
+        Log.i(TAG, "mirror: paused (" + why + "), capture kept for next time");
+        send(LinkService.json("mirror_state").put2("state", "off").put2("reason", why));
+        notifyState("Ready to show your screen on your Mac");
+    }
+
+    /** True when it was paused and is now streaming again. */
+    boolean resume() {
+        if (!paused) return false;
+        paused = false;
+        w = h = 0;
+        notifyState("Showing your screen on your Mac");
+        reconfigureIfNeeded();
+        return true;
+    }
+
+    private void notifyState(String title) {
+        PendingIntent stop = PendingIntent.getService(this, 4, new Intent(this, MirrorService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+        getSystemService(android.app.NotificationManager.class).notify(3, new Notification.Builder(this, LinkService.CH_LINK)
+                .setSmallIcon(android.R.drawable.ic_menu_slideshow).setContentTitle(title)
+                .addAction(new Notification.Action.Builder(null, "Stop", stop).build()).setOngoing(true).build());
     }
 
     static void stop(String why) {

@@ -164,7 +164,7 @@ final class ScrcpyControl {
                        version,
                        "scid=" + String(format: "%08x", scid),
                        "log_level=info", "tunnel_forward=true",
-                       ] + (video ? ["video=true", "video_codec=h264", "max_size=1920", "video_bit_rate=8000000", "max_fps=60", "stay_awake=true"]
+                       ] + (video ? ["video=true", "video_codec=h264", "stay_awake=true"] + Self.mirrorTuning()
                                   : ["video=false"]) + ["audio=false", "control=true", "cleanup=true",
                        "clipboard_autosync=false"]   // the phone's clipboard is not streamed to the Mac
         let pipe = Pipe()
@@ -354,6 +354,12 @@ final class ScrcpyControl {
         for chunk in Self.textChunks(s) {
             enqueue(Self.textBytes(chunk))
         }
+    }
+
+    /// Encoder settings for mirroring. Overridable for tuning: defaults write io.github.ferry-mtp.Ferry mirrorArgs "k=v k=v".
+    static func mirrorTuning() -> [String] {
+        if let s = UserDefaults.standard.string(forKey: "mirrorArgs"), !s.isEmpty { return s.split(separator: " ").map(String.init) }
+        return ["max_size=1920", "video_bit_rate=8000000", "max_fps=60"]
     }
 
     /// Turns the phone's physical display off or on; mirroring and input keep working (scrcpy SET_DISPLAY_POWER).

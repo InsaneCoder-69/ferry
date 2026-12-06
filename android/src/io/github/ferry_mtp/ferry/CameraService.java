@@ -32,7 +32,10 @@ import java.util.Collections;
 public class CameraService extends Service {
     static final String TAG = LinkService.TAG;
     static volatile CameraService instance;
-    static final int W = 1280, H = 720, FPS = 30, BITRATE = 4_000_000;
+    static final int FPS = 30;
+    private int W = 1920, H = 1080, bitrate = 10_000_000;
+    private String camId;
+    private float zoom;
     private HandlerThread thread;
     private Handler bg;
     private CameraDevice camera;
@@ -51,6 +54,8 @@ public class CameraService extends Service {
         if (instance != null) return START_NOT_STICKY;
         instance = this;
         front = i != null && i.getBooleanExtra("front", false);
+        camId = i == null ? null : i.getStringExtra("cam");
+        zoom = i == null ? 0 : i.getFloatExtra("zoom", 0);
         PendingIntent stop = PendingIntent.getService(this, 6, new Intent(this, CameraService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
         startForeground(5, new Notification.Builder(this, LinkService.CH_LINK).setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentTitle("Your Mac is using this phone's camera").setOngoing(true)
@@ -60,20 +65,75 @@ public class CameraService extends Service {
         return START_NOT_STICKY;
     }
 
+    /**
+     * Every camera the Mac can pick: each camera Android lists, plus the ultra-wide and 2× of the main back camera
+     * when it reaches them by zoom (most phones hide their extra lenses behind one logical camera).
+     */
+    static org.json.JSONArray list(android.content.Context ctx) {
+        org.json.JSONArray out = new org.json.JSONArray();
+        try {
+            CameraManager cm = ctx.getSystemService(CameraManager.class);
+            float refBack = 0;
+            int backs = 0, fronts = 0;
+            for (String id : cm.getCameraIdList()) {
+                CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+                Integer facing = ch.get(CameraCharacteristics.LENS_FACING);
+                float[] fl = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+                float f = fl != null && fl.length > 0 ? fl[0] : 0;
+                Range<Float> zr = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                    out.put(entry(id, 0, ++fronts == 1 ? "Front camera" : "Front camera " + fronts, true));
+                } else if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
+                    backs++;
+                    if (backs == 1) {
+                        refBack = f;
+                        out.put(entry(id, 0, "Back camera", false));
+                        if (zr != null && zr.getLower() < 0.95f)
+                            out.put(entry(id, zr.getLower(), String.format(java.util.Locale.US, "Back ultra-wide (%.1f×)", zr.getLower()), false));
+                        if (zr != null && zr.getUpper() >= 2f) out.put(entry(id, 2f, "Back 2×", false));
+                    } else {
+                        String n = refBack > 0 && f > 0 && f < refBack * 0.8f ? "Back ultra-wide"
+                                 : refBack > 0 && f > refBack * 1.5f ? "Back telephoto" : "Back camera " + backs;
+                        out.put(entry(id, 0, n, false));
+                    }
+                } else {
+                    out.put(entry(id, 0, "External camera", false));
+                }
+            }
+        } catch (Exception e) { Log.w(TAG, "camera list failed", e); }
+        return out;
+    }
+
+    private static org.json.JSONObject entry(String id, float zoom, String name, boolean front) {
+        return new LinkService.JSONX().put2("id", id).put2("zoom", (double) zoom).put2("name", name).put2("front", front);
+    }
+
     private void open() {
         try {
             CameraManager cm = getSystemService(CameraManager.class);
             String id = null;
-            for (String c : cm.getCameraIdList()) {
+            if (camId != null) for (String c : cm.getCameraIdList()) if (c.equals(camId)) id = c;
+            if (id != null) {
+                Integer fc = cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
+                front = fc != null && fc == CameraCharacteristics.LENS_FACING_FRONT;
+            }
+            if (id == null) for (String c : cm.getCameraIdList()) {
                 Integer facing = cm.getCameraCharacteristics(c).get(CameraCharacteristics.LENS_FACING);
                 if (facing != null && facing == (front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK)) { id = c; break; }
             }
             if (id == null) throw new Exception("no " + (front ? "front" : "back") + " camera");
             Integer so = cm.getCameraCharacteristics(id).get(CameraCharacteristics.SENSOR_ORIENTATION);
             sensorRotation = so == null ? 0 : so;
+            // Full HD when this camera can stream it to the encoder, else 720p.
+            android.hardware.camera2.params.StreamConfigurationMap map = cm.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            boolean fhd = false;
+            if (map != null) for (android.util.Size z : map.getOutputSizes(MediaCodec.class)) if (z.getWidth() == 1920 && z.getHeight() == 1080) fhd = true;
+            if (!fhd) { W = 1280; H = 720; bitrate = 5_000_000; }
+            Range<Float> zr = cm.getCameraCharacteristics(id).get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+            if (zr != null && zoom > 0) zoom = Math.max(zr.getLower(), Math.min(zr.getUpper(), zoom)); else zoom = 0;
             MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, W, H);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            f.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
+            f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
             f.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
             f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5);
             f.setInteger(MediaFormat.KEY_PRIORITY, 0);
@@ -108,9 +168,12 @@ public class CameraService extends Service {
                         r.addTarget(target);
                         r.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(FPS, FPS));
                         r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                        if (zoom > 0) r.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom);
+                        r.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON);
                         s.setRepeatingRequest(r.build(), null, bg);
                         Log.i(TAG, "camera: streaming " + W + "x" + H + " sensor " + sensorRotation + (front ? " front" : " back"));
-                        send(LinkService.json("camera_state").put2("state", "on").put2("rot", sensorRotation).put2("front", front));
+                        send(LinkService.json("camera_state").put2("state", "on").put2("rot", sensorRotation).put2("front", front)
+                                .put2("cam", camera.getId()).put2("zoom", (double) zoom).put2("w", W).put2("h", H));
                     } catch (Exception e) { reason = "capture failed: " + e.getMessage(); stopSelf(); }
                 }
                 @Override public void onConfigureFailed(CameraCaptureSession s) { reason = "camera session failed"; stopSelf(); }

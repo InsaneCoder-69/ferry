@@ -182,10 +182,12 @@ public class LinkService extends Service implements Link.Listener {
         link = l;
         stopDiscovery();
         setStatus("Connected to " + l.macName);
-        send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE));
+        send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
+                .put2("input", FerryInput.on()));
         lastLevel = -1;                         // a new session always gets the current battery level
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
+        send(json("cameras").put2("list", CameraService.list(this)));
         main.post(this::startCalls);
         try { l.run(this); } catch (Exception e) { Log.i(TAG, "session ended: " + e); }
         l.close();
@@ -297,14 +299,19 @@ public class LinkService extends Service implements Link.Listener {
             case "file": openIncoming(m.optInt("id"), m.optString("name", "file"), m.optLong("size", -1)); break;
             case "file_end": closeIncoming(m.optInt("id")); break;
             case "mirror_start": main.post(this::askMirror); break;
-            case "mirror_stop": main.post(() -> MirrorService.stop("closed on the Mac")); break;
+            case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y")); break;
+            case "in_key": FerryInput.key(m.optString("k")); break;
+            case "in_text": FerryInput.text(m.optString("s")); break;
+            case "input_setup": main.post(this::openInputSetup); break;
+            case "mirror_stop": main.post(() -> MirrorService.pause("closed on the Mac")); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
             case "hotspot_prompt": main.post(() -> {
                 if (HotspotHelper.isHotspotOn(this)) { send(json("hotspot_state").put2("on", true)); return; }
                 HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
-            case "camera_start": main.post(() -> askCamera(m.optBoolean("front", false))); break;
+            case "camera_start": main.post(() -> askCamera(m.optBoolean("front", false), m.optString("cam", null), (float) m.optDouble("zoom", 0))); break;
+            case "camera_list": send(json("cameras").put2("list", CameraService.list(this))); break;
             case "camera_stop": main.post(() -> CameraService.stop("closed on the Mac")); break;
             case "camera_key": { CameraService cs = CameraService.instance; if (cs != null) cs.requestKeyframe(); break; }
             case "sms_send": main.post(() -> sendSms(m.optString("to"), m.optString("text"), m.optInt("id"))); break;
@@ -363,6 +370,10 @@ public class LinkService extends Service implements Link.Listener {
         ContentValues v = new ContentValues(); v.put(MediaStore.Downloads.IS_PENDING, 0);
         getContentResolver().update(u, v, null, null);
         Log.i(TAG, "file saved: " + parts[1] + " (" + (sz == null ? "?" : sz[1]) + " bytes)");
+        if (parts[1].toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {     // a Ferry update from the Mac
+            main.post(() -> Updater.install(this, u, parts[1]));
+            return;
+        }
         Intent open = new Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
         event(id, "Received from " + prefs(this).getString("macName", "Mac"), parts[1],
                 PendingIntent.getActivity(this, id, open, PendingIntent.FLAG_IMMUTABLE));
@@ -385,7 +396,10 @@ public class LinkService extends Service implements Link.Listener {
      */
     private void askMirror() {
         MirrorService ms = MirrorService.instance;
-        if (ms != null) { ms.requestKeyframe(); send(json("mirror_state").put2("state", "on")); return; }
+        if (ms != null) {
+            if (!ms.resume()) { ms.requestKeyframe(); send(json("mirror_state").put2("state", "on").put2("ctl", FerryInput.on())); }
+            return;
+        }
         send(json("mirror_state").put2("state", "asking"));
         Intent ask = new Intent(this, MirrorActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent pi = PendingIntent.getActivity(this, 5, ask, PendingIntent.FLAG_IMMUTABLE);
@@ -397,10 +411,10 @@ public class LinkService extends Service implements Link.Listener {
         openFromBackground(ask, MIRROR_ASK);
     }
 
-    private void askCamera(boolean front) {
+    private void askCamera(boolean front, String cam, float zoom) {
         if (CameraService.instance != null) { CameraService.instance.requestKeyframe(); return; }
         send(json("camera_state").put2("state", "asking"));
-        Intent go = new Intent(this, CameraActivity.class).putExtra("front", front).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent go = new Intent(this, CameraActivity.class).putExtra("front", front).putExtra("cam", cam).putExtra("zoom", zoom).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         getSystemService(NotificationManager.class).notify(CAMERA_ASK, new Notification.Builder(this, CH_EVENTS)
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentTitle(prefs(this).getString("macName", "Your Mac") + " wants to use this phone's camera")
@@ -431,6 +445,18 @@ public class LinkService extends Service implements Link.Listener {
         }, 150);
     }
     static final int MIRROR_ASK = 103;
+
+    /** The Mac asked for control but the control service is off: open its switch (and say so in a notification). */
+    private void openInputSetup() {
+        Intent go = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getSystemService(NotificationManager.class).notify(INPUT_ASK, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.ic_menu_slideshow)
+                .setContentTitle("Use this phone from your Mac")
+                .setContentText("One time: Accessibility → Ferry: use from Mac → On").setAutoCancel(true).setTimeoutAfter(120_000)
+                .setContentIntent(PendingIntent.getActivity(this, 9, go, PendingIntent.FLAG_IMMUTABLE)).build());
+        openFromBackground(go, INPUT_ASK);
+    }
+    static final int INPUT_ASK = 106;
 
     // ---------------------------------------------------------------- SMS from the Mac
 

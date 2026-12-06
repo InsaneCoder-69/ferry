@@ -11,6 +11,20 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
     private let onClosed: () -> Void
     private var needKey = true, lastKeyAsk = Date.distantPast
     private(set) var front = false
+    /// The phone's cameras as it lists them: id, zoom (0 = normal), name, front.
+    private var cameras: [[String: Any]] = []
+    private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// The camera last chosen (id + zoom), remembered across launches.
+    private var choice: (id: String, zoom: Double)? {
+        get {
+            guard let id = UserDefaults.standard.string(forKey: "cameraId") else { return nil }
+            return (id, UserDefaults.standard.double(forKey: "cameraZoom"))
+        }
+        set {
+            UserDefaults.standard.set(newValue?.id, forKey: "cameraId")
+            UserDefaults.standard.set(newValue?.zoom ?? 0, forKey: "cameraZoom")
+        }
+    }
     private(set) var framesShown = 0
     private var turn = 1                    // quarter turns clockwise applied to the picture
     private var flip = false
@@ -27,8 +41,10 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: win)
         win.delegate = self
         let stack = NSStackView()
-        for (sym, tip, sel) in [("arrow.triangle.2.circlepath.camera", "Switch camera", #selector(switchCamera)),
-                                ("rotate.right", "Rotate", #selector(turnPicture)), ("arrow.left.and.right.righttriangle.left.righttriangle.right", "Mirror", #selector(toggleFlip))] {
+        picker.controlSize = .small; picker.target = self; picker.action = #selector(pickFromMenu)
+        picker.toolTip = "Which camera of the phone to use"
+        stack.addArrangedSubview(picker)
+        for (sym, tip, sel) in [("rotate.right", "Rotate", #selector(turnPicture)), ("arrow.left.and.right.righttriangle.left.righttriangle.right", "Mirror", #selector(toggleFlip))] {
             let b = NSButton(image: NSImage(systemSymbolName: sym, accessibilityDescription: tip)!, target: self, action: sel)
             b.bezelStyle = .texturedRounded; b.toolTip = tip; stack.addArrangedSubview(b)
         }
@@ -38,18 +54,52 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func start(front: Bool) {
-        self.front = front
-        send(["t": "camera_start", "front": front])
+    func start() {
+        send(startMessage)
         showWindow(nil); NSApp.activate(ignoringOtherApps: true)
     }
 
-    @objc func switchCamera() {
+    /// What to send to (re)start the camera: the chosen one, or the back camera.
+    var startMessage: [String: Any] {
+        guard let c = choice else { return ["t": "camera_start", "front": false] }
+        return ["t": "camera_start", "cam": c.id, "zoom": c.zoom, "front": front]
+    }
+
+    func setCameras(_ list: [[String: Any]]) {
+        cameras = list
+        picker.removeAllItems()
+        for c in list { picker.addItem(withTitle: c["name"] as? String ?? "Camera") }
+        if list.isEmpty { picker.addItem(withTitle: "Back camera"); picker.addItem(withTitle: "Front camera") }
+        selectCurrent()
+    }
+
+    private func selectCurrent() {
+        guard let c = choice, let i = cameras.firstIndex(where: { ($0["id"] as? String) == c.id && abs(($0["zoom"] as? Double ?? 0) - c.zoom) < 0.01 })
+        else { picker.selectItem(at: cameras.isEmpty ? (front ? 1 : 0) : 0); return }
+        picker.selectItem(at: i)
+    }
+
+    /// Test hook: choose the i-th camera in the list.
+    func pick(index i: Int) { guard i < picker.numberOfItems else { return }; picker.selectItem(at: i); pickFromMenu() }
+
+    @objc private func pickFromMenu() {
+        let i = picker.indexOfSelectedItem
+        if cameras.isEmpty {
+            front = i == 1; choice = nil
+            send(["t": "camera_stop"]); restart(["t": "camera_start", "front": front]); return
+        }
+        guard i >= 0, i < cameras.count, let id = cameras[i]["id"] as? String else { return }
+        choice = (id, cameras[i]["zoom"] as? Double ?? 0)
+        front = cameras[i]["front"] as? Bool ?? false
         send(["t": "camera_stop"])
+        restart(startMessage)
+    }
+
+    private func restart(_ m: [String: Any]) {
         box.display.flushAndRemoveImage(); needKey = true
         window?.subtitle = "Switching…"
-        let next = !front
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.start(front: next) }
+        // The phone needs a moment to release the old camera.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.send(m) }
     }
     @objc func turnPicture() { turn = (turn + 1) % 4; layout() }
     @objc func toggleFlip() { flip.toggle(); layout() }
@@ -63,7 +113,9 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
             turn = ((m["rot"] as? Int ?? 90) / 90) % 4
             if front { turn = (4 - turn) % 4 }
             flip = front
-            window?.subtitle = (front ? "Front" : "Back") + " camera · live · capture this window in OBS to use it as a webcam"
+            let name = picker.titleOfSelectedItem ?? (front ? "Front camera" : "Back camera")
+            let size = (m["w"] as? Int).map { w in " · \(w)×\(m["h"] as? Int ?? 0)" } ?? ""
+            window?.subtitle = name + size + " · live · capture this window in OBS to use it as a webcam"
             layout()
         case "off":
             window?.subtitle = "Off" + ((m["reason"] as? String).map { " (\($0))" } ?? "")

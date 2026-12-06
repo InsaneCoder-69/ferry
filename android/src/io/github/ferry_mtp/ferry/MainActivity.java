@@ -132,6 +132,8 @@ public class MainActivity extends Activity {
         PowerManager pm = getSystemService(PowerManager.class);
         boolean listener = getSystemService(android.app.NotificationManager.class)
                 .isNotificationListenerAccessGranted(new ComponentName(this, NotifListener.class));
+        step(FerryInput.on(), "Use this phone from the Mac over Wi-Fi (Accessibility → Ferry: use from Mac)", v ->
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         step(listener, "Mirror notifications to the Mac", v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())));
         step(pm.isIgnoringBatteryOptimizations(getPackageName()), "Stay connected in the background", v ->

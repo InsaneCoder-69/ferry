@@ -21,6 +21,7 @@ public class MirrorActivity extends Activity {
         Intent ask = android.os.Build.VERSION.SDK_INT >= 34
                 ? m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
                 : m.createScreenCaptureIntent();
+        FerryInput.expectConsentUntil = android.os.SystemClock.uptimeMillis() + 15_000;   // the control service presses Start
         startActivityForResult(ask, 1);
         Log.i(LinkService.TAG, "mirror: asking for consent");
     }
@@ -28,6 +29,7 @@ public class MirrorActivity extends Activity {
     @Override protected void onDestroy() { if (asking == this) asking = null; super.onDestroy(); }
 
     @Override protected void onActivityResult(int req, int result, Intent data) {
+        FerryInput.expectConsentUntil = 0;
         Log.i(LinkService.TAG, "mirror: consent result " + result);
         if (result == RESULT_OK && data != null) {
             startForegroundService(new Intent(this, MirrorService.class).putExtra("code", result).putExtra("data", data));

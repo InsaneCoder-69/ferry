@@ -1,0 +1,84 @@
+package io.github.ferry_mtp.ferry;
+
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.net.Uri;
+import android.util.Log;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+
+/**
+ * Updates Ferry from an APK the Mac sends over the link: no cable, no browser. Once Ferry has installed itself one time,
+ * Android lets it update itself without asking (Android 12+ "update ownership"); the very first time Android asks once.
+ * Only APKs of this very app are accepted, and Android itself refuses any not signed with the same key.
+ */
+final class Updater {
+    static final String TAG = LinkService.TAG;
+    static final String DONE = "io.github.ferry_mtp.ferry.UPDATE_DONE";
+
+    static void install(Context c, Uri apk, String name) {
+        new Thread(() -> {
+            File tmp = new File(c.getCacheDir(), "update.apk");
+            try {
+                try (InputStream in = c.getContentResolver().openInputStream(apk); OutputStream o = new FileOutputStream(tmp)) {
+                    byte[] b = new byte[1 << 16]; int n;
+                    while ((n = in.read(b)) > 0) o.write(b, 0, n);
+                }
+                PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(tmp.getPath(), 0);
+                if (pi == null || !c.getPackageName().equals(pi.packageName)) {
+                    FerryInput.log("update: " + name + " is not a Ferry APK, left in Downloads");
+                    return;
+                }
+                if (!c.getPackageManager().canRequestPackageInstalls()) {
+                    FerryInput.log("update: allow Ferry to install apps first (asking on the phone)");
+                    Intent go = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    c.startActivity(go);
+                    return;
+                }
+                PackageInstaller inst = c.getPackageManager().getPackageInstaller();
+                PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                p.setAppPackageName(c.getPackageName());
+                p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+                if (android.os.Build.VERSION.SDK_INT >= 34) p.setRequestUpdateOwnership(true);
+                int id = inst.createSession(p);
+                try (PackageInstaller.Session s = inst.openSession(id)) {
+                    try (OutputStream o = s.openWrite("ferry.apk", 0, tmp.length());
+                         InputStream in = new java.io.FileInputStream(tmp)) {
+                        byte[] b = new byte[1 << 16]; int n;
+                        while ((n = in.read(b)) > 0) o.write(b, 0, n);
+                        s.fsync(o);
+                    }
+                    c.getApplicationContext().registerReceiver(new BroadcastReceiver() {
+                        @Override public void onReceive(Context x, Intent i) {
+                            int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, -999);
+                            if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                                FerryInput.log("update: Android asks to confirm this first update on the phone");
+                                Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+                                if (confirm != null) x.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                                return;
+                            }
+                            FerryInput.log("update: " + (st == PackageInstaller.STATUS_SUCCESS ? "installed"
+                                    : "failed " + st + " " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)));
+                            try { x.unregisterReceiver(this); } catch (Exception ignored) { }
+                        }
+                    }, new IntentFilter(DONE), Context.RECEIVER_NOT_EXPORTED);
+                    PendingIntent done = PendingIntent.getBroadcast(c, id, new Intent(DONE).setPackage(c.getPackageName()),
+                            PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                    FerryInput.log("update: installing " + name);
+                    s.commit(done.getIntentSender());
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "update failed", e);
+                FerryInput.log("update: failed " + e);
+            }
+        }, "updater").start();
+    }
+}
