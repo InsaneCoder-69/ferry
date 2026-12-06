@@ -206,7 +206,7 @@ public class LinkService extends Service implements Link.Listener {
         try {
             setStatus("Connecting to " + p.getString("macName", "Mac") + "…");
             l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(p.getString("lt", ""), Base64.DEFAULT));
-            backoff = 1000;
+            backoff = 1000; macQuit = false;
             session(l);
         } catch (Exception e) {
             Log.w(TAG, "connect to " + host + " failed: " + e);
