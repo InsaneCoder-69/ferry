@@ -39,6 +39,7 @@ public class FerryInput extends AccessibilityService {
     @Override protected void onServiceConnected() {
         instance = this;
         Log.i(TAG, "input: control service on");
+        LinkService.ensure(this);
         LinkService s = LinkService.instance;
         if (s != null) s.send(LinkService.json("input_state").put2("on", true));
         MainActivity.refreshIfVisible();

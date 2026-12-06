@@ -1,0 +1,118 @@
+import Foundation
+
+/// Every transfer between this Mac and a phone (Ferry link files both ways, Quick Share both ways), combined into
+/// one progress: Ferry's window shows it, and so does the notch island when Ferry is not in front.
+/// All methods may be called from any thread; the callbacks run on the main thread, at most ~12 times a second.
+public final class TransferBoard {
+    public static let shared = TransferBoard()
+
+    /// fraction 0...1, title (file name, "+N more"), detail ("12.3 of 40 MB · 8.1 MB/s"), toPhone.
+    public var onChange: ((Double, String, String, Bool) -> Void)?
+    /// The batch ended (ok = nothing failed), with a one-line summary.
+    public var onFinish: ((Bool, String) -> Void)?
+    /// Extra listeners inside FerryLink (the hub window).
+    var hubChange: ((Double, String, String, Bool) -> Void)?
+    var hubFinish: ((Bool, String) -> Void)?
+
+    private struct Item { var name: String; var size: Int64; var done: Int64; let toPhone: Bool }
+    private let q = DispatchQueue(label: "ferry.transfers")
+    private var items: [String: Item] = [:]
+    private var order: [String] = []
+    private var batchStart = Date(), batchBytes: Int64 = 0, finishedBytes: Int64 = 0
+    private var okFiles = 0, failed = 0, batchToPhone = true
+    private var lastPush = Date.distantPast, pending = false
+
+    public var isBusy: Bool { q.sync { !items.isEmpty } }
+
+    func start(_ id: String, name: String, size: Int64, toPhone: Bool) {
+        q.async {
+            if self.items.isEmpty { self.batchStart = Date(); self.okFiles = 0; self.failed = 0; self.finishedBytes = 0; self.batchToPhone = toPhone }
+            self.items[id] = Item(name: name, size: max(size, 0), done: 0, toPhone: toPhone)
+            self.order.append(id)
+            self.push(force: true)
+        }
+    }
+
+    func progress(_ id: String, done: Int64) {
+        q.async {
+            guard self.items[id] != nil else { return }
+            self.items[id]!.done = done
+            self.push(force: false)
+        }
+    }
+
+    func add(_ id: String, bytes: Int64) {
+        q.async {
+            guard self.items[id] != nil else { return }
+            self.items[id]!.done += bytes
+            self.push(force: false)
+        }
+    }
+
+    func end(_ id: String, ok: Bool) {
+        q.async {
+            guard let it = self.items.removeValue(forKey: id) else { return }
+            self.order.removeAll { $0 == id }
+            if ok { self.okFiles += 1; self.finishedBytes += it.size } else { self.failed += 1 }
+            if self.items.isEmpty { self.finishBatch() } else { self.push(force: true) }
+        }
+    }
+
+    /// Ends every transfer whose id starts with prefix (a connection that dropped).
+    func endAll(prefix: String, ok: Bool) {
+        q.async {
+            let ids = self.items.keys.filter { $0.hasPrefix(prefix) }
+            for id in ids { self.items[id] = nil; self.order.removeAll { $0 == id }; if ok { self.okFiles += 1 } else { self.failed += 1 } }
+            if !ids.isEmpty { if self.items.isEmpty { self.finishBatch() } else { self.push(force: true) } }
+        }
+    }
+
+    // MARK: -
+
+    private func push(force: Bool) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastPush) < 0.08 {
+            if !pending { pending = true; q.asyncAfter(deadline: .now() + 0.09) { self.pending = false; self.push(force: true) } }
+            return
+        }
+        lastPush = now
+        let total = items.values.reduce(Int64(0)) { $0 + $1.size } + finishedBytes
+        let done = items.values.reduce(Int64(0)) { $0 + min($1.done, $1.size) } + finishedBytes
+        let frac = total > 0 ? Double(done) / Double(total) : 0
+        let cur = order.first.flatMap { items[$0] }
+        let more = items.count > 1 ? "  +\(items.count - 1) more" : ""
+        let title = (cur?.name ?? "Preparing…") + more
+        let secs = max(now.timeIntervalSince(batchStart), 0.001)
+        let speed = Double(done) / secs
+        var detail = Self.mb(done) + " of " + Self.mb(total)
+        if secs > 0.7 && speed > 0 {
+            detail += String(format: " · %@/s", Self.mb(Int64(speed)))
+            let left = Double(total - done) / speed
+            if left > 2 { detail += left < 60 ? " · \(Int(left)) s left" : " · \(Int(left / 60)) min left" }
+        }
+        detail += (cur?.toPhone ?? batchToPhone) ? " · to phone" : " · from phone"
+        let toPhone = cur?.toPhone ?? batchToPhone
+        DispatchQueue.main.async {
+            self.onChange?(frac, title, detail, toPhone)
+            self.hubChange?(frac, title, detail, toPhone)
+        }
+    }
+
+    private func finishBatch() {
+        let n = okFiles, f = failed, toPhone = batchToPhone
+        let what = n == 1 ? "1 file" : "\(n) files"
+        let title = f > 0 ? (n > 0 ? "\(what) done, \(f) failed" : (f == 1 ? "Transfer failed" : "\(f) transfers failed"))
+                          : (toPhone ? "Sent \(what) to the phone" : "Received \(what) from the phone")
+        DispatchQueue.main.async {
+            self.onFinish?(f == 0, title)
+            self.hubFinish?(f == 0, title)
+        }
+    }
+
+    static func mb(_ b: Int64) -> String {
+        let v = Double(b)
+        if v >= 1e9 { return String(format: "%.2f GB", v / 1e9) }
+        if v >= 1e6 { return String(format: "%.1f MB", v / 1e6) }
+        return String(format: "%.0f KB", max(v / 1e3, 0))
+    }
+}

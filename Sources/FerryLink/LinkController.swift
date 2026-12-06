@@ -174,6 +174,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if let a = self.activity { ProcessInfo.processInfo.endActivity(a); self.activity = nil }
             self.mirror?.phoneGone(); self.camera?.phoneGone()
             self.dropPartialDownloads()
+            TransferBoard.shared.endAll(prefix: "in:", ok: false)
             self.rebuildMenu()
             self.armLock()
         } }
@@ -246,11 +247,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             guard let id = (m["id"] as? NSNumber)?.uint32Value, let name = m["name"] as? String else { return }
             let url = uniqueDownload((name as NSString).lastPathComponent)
             FileManager.default.createFile(atPath: url.path, contents: nil)
-            if let h = try? FileHandle(forWritingTo: url) { incoming[id] = (h, url, (m["size"] as? NSNumber)?.int64Value ?? -1) }
+            if let h = try? FileHandle(forWritingTo: url) {
+                incoming[id] = (h, url, (m["size"] as? NSNumber)?.int64Value ?? -1)
+                TransferBoard.shared.start("in:\(id)", name: url.lastPathComponent, size: (m["size"] as? NSNumber)?.int64Value ?? 0, toPhone: false)
+            }
         case "file_end":
             guard let id = (m["id"] as? NSNumber)?.uint32Value, let f = incoming.removeValue(forKey: id) else { return }
             let got = (try? f.0.offset()).map { Int64($0) } ?? -1
             try? f.0.close()
+            TransferBoard.shared.end("in:\(id)", ok: !(f.2 >= 0 && got != f.2))
             if f.2 >= 0 && got != f.2 {      // short or long: never leave a corrupt file looking complete
                 try? FileManager.default.removeItem(at: f.1)
                 linkLog("file DISCARDED: \(f.1.lastPathComponent) got \(got) of \(f.2) bytes")
@@ -279,7 +284,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
     }
 
-    func chunk(_ id: UInt32, _ d: Data) { incoming[id]?.0.write(d) }
+    func chunk(_ id: UInt32, _ d: Data) {
+        guard let f = incoming[id] else { return }
+        f.0.write(d)
+        TransferBoard.shared.add("in:\(id)", bytes: Int64(d.count))
+    }
 
     /// A transfer cut off by a disconnect leaves no half-written file behind.
     func dropPartialDownloads() {
@@ -336,17 +345,21 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let id = UInt32.random(in: 1...UInt32.max)
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? -1
         s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size])
+        let tid = "out:\(id)"
+        TransferBoard.shared.start(tid, name: url.lastPathComponent, size: size, toPhone: true)
         DispatchQueue.global(qos: .userInitiated).async {
             let sem = DispatchSemaphore(value: 4)        // at most 4 chunks (1 MiB) in flight
             let t0 = Date()
             while !s.isClosed, let d = try? h.read(upToCount: 256 * 1024), !d.isEmpty {
                 sem.wait()
-                s.sendChunk(id, d) { sem.signal() }
+                let n = Int64(d.count)
+                s.sendChunk(id, d) { TransferBoard.shared.add(tid, bytes: n); sem.signal() }
             }
             for _ in 0..<4 { sem.wait() }        // all chunks handed to the network
             for _ in 0..<4 { sem.signal() }      // libdispatch traps if a semaphore dies below its start value
-            if s.isClosed { return linkLog("file send aborted (disconnected): \(url.lastPathComponent)") }
+            if s.isClosed { TransferBoard.shared.end(tid, ok: false); return linkLog("file send aborted (disconnected): \(url.lastPathComponent)") }
             s.send(["t": "file_end", "id": id])
+            TransferBoard.shared.end(tid, ok: true)
             let secs = Date().timeIntervalSince(t0)
             linkLog(String(format: "file sent: %@ %.1f MB in %.2f s (%.1f MB/s)", url.lastPathComponent,
                            Double(size) / 1e6, secs, Double(size) / 1e6 / max(secs, 0.001)))

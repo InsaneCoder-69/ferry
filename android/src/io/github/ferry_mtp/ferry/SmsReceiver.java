@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  */
 public class SmsReceiver extends BroadcastReceiver {
     // A 4-8 digit group (optionally split as 123-456 or 123 456) in a message that talks about a code.
-    private static final Pattern HINT = Pattern.compile("(?iU)\\b(otp|code|passcode|password|verification|verify|pin|one[- ]time|कोड|ओटीपी)\\b");
+    private static final Pattern HINT = Pattern.compile("(?i)\\b(otp|code|passcode|password|verification|verify|pin|one[- ]time|कोड|ओटीपी)\\b");
     private static final Pattern CODE = Pattern.compile("(?<![\\d₹$.,])(\\d{3}[- ]\\d{3}|\\d{4,8})(?![\\d.,]\\d)");
 
     @Override public void onReceive(Context c, Intent i) {

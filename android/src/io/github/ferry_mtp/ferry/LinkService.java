@@ -45,7 +45,7 @@ import org.json.JSONObject;
 /** Keeps the link to the paired Mac alive (connectedDevice foreground service) and runs the phone-side features. */
 public class LinkService extends Service implements Link.Listener {
     static final String TAG = "FerryLink";
-    static final String CH_LINK = "link", CH_EVENTS = "events";
+    static final String CH_LINK = "link", CH_EVENTS = "events", CH_XFER = "transfers";
     static final String ACTION_PAIR = "pair", ACTION_SEND_TEXT = "send_text", ACTION_SEND_FILE = "send_file", ACTION_STOP_RING = "stop_ring";
     static volatile LinkService instance;
     static volatile String status = "Not connected";
@@ -87,6 +87,7 @@ public class LinkService extends Service implements Link.Listener {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CH_LINK, "Connection to your Mac", NotificationManager.IMPORTANCE_MIN));
         nm.createNotificationChannel(new NotificationChannel(CH_EVENTS, "Ring and files", NotificationManager.IMPORTANCE_HIGH));
+        nm.createNotificationChannel(new NotificationChannel(CH_XFER, "File transfers in progress", NotificationManager.IMPORTANCE_LOW));
         startForeground(1, ongoing("Connecting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         HandlerThread t = new HandlerThread("link"); t.start();
         worker = new Handler(t.getLooper());
@@ -100,7 +101,7 @@ public class LinkService extends Service implements Link.Listener {
         getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(android.net.Network n) {
                 Log.i(TAG, "network available");
-                if (link == null || link.closed) { backoff = 1000; worker.removeCallbacksAndMessages(null); worker.post(LinkService.this::connectLoop); }
+                if (link == null || link.closed) { backoff = 1000; lastDiscovery = 0; worker.removeCallbacksAndMessages(null); worker.post(LinkService.this::connectLoop); }
             }
             @Override public void onLost(android.net.Network n) {
                 Log.i(TAG, "network lost");
@@ -161,6 +162,13 @@ public class LinkService extends Service implements Link.Listener {
         worker.post(this::connectLoop);
     }
 
+    /** Brings the link back whenever Android revives Ferry's process (after a force-stop, a crash or memory pressure). */
+    static void ensure(Context c) {
+        if (instance != null || !isPaired(c)) return;
+        try { c.startForegroundService(new Intent(c, LinkService.class)); Log.i(TAG, "link revived"); }
+        catch (Exception e) { Log.w(TAG, "can't revive the link: " + e); }
+    }
+
     /** Resume-mode connect with capped backoff. Falls back to Bonjour discovery when the saved address stops working. */
     private void connectLoop() {
         if (!isPaired(this) || (link != null && !link.closed)) return;
@@ -178,7 +186,7 @@ public class LinkService extends Service implements Link.Listener {
             setStatus("Waiting for " + p.getString("macName", "Mac") + " (" + e.getMessage() + ")");
             startDiscovery();
         }
-        backoff = Math.min(backoff * 2, 30_000);
+        backoff = Math.min(backoff * 2, 10_000);
         worker.postDelayed(this::connectLoop, backoff);
     }
 
@@ -227,8 +235,14 @@ public class LinkService extends Service implements Link.Listener {
 
     // ---------------------------------------------------------------- discovery (Bonjour)
 
+    private long lastDiscovery;
+
     private void startDiscovery() {
         if (discovery != null) return;
+        // The direct reconnect runs every 10 s at most; Bonjour (which holds a multicast lock) at most every 2 min.
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (lastDiscovery != 0 && now - lastDiscovery < 120_000) return;
+        lastDiscovery = now;
         NsdManager nsd = getSystemService(NsdManager.class);
         String macName = prefs(this).getString("macName", "");
         discovery = new NsdManager.DiscoveryListener() {
@@ -332,7 +346,12 @@ public class LinkService extends Service implements Link.Listener {
     @Override public void onChunk(int id, byte[] d, int off, int len) {
         OutputStream o = incoming.get(id);
         if (o == null) return;
-        try { o.write(d, off, len); long[] sz = incomingSize.get(id); if (sz != null) sz[1] += len; }
+        try {
+            o.write(d, off, len);
+            long[] sz = incomingSize.get(id);
+            if (sz != null) { sz[1] += len; String info = incomingNames.get(id);
+                if (info != null) progress(id, info.split("\n", 2)[1], sz[1], sz[0], false); }
+        }
         catch (Exception e) { Log.w(TAG, "write failed", e); }
     }
 
@@ -346,6 +365,7 @@ public class LinkService extends Service implements Link.Listener {
             transferStarted();
             incomingNames.put(id, u.toString() + "\n" + name);
             incomingSize.put(id, new long[]{size, 0});
+            progress(id, name, 0, size, false);
         } catch (Exception e) { Log.w(TAG, "can't save " + name, e); }
     }
 
@@ -359,6 +379,7 @@ public class LinkService extends Service implements Link.Listener {
                 getContentResolver().delete(Uri.parse(info.split("\n", 2)[0]), null, null);
                 Log.i(TAG, "partial file removed: " + info.split("\n", 2)[1]);
             }
+            cancelProgress(id);
             transferEnded();
         }
     }
@@ -368,6 +389,7 @@ public class LinkService extends Service implements Link.Listener {
         String info = incomingNames.remove(id);
         if (o == null || info == null) return;
         transferEnded();
+        cancelProgress(id);
         try { o.close(); } catch (Exception ignored) { }
         String[] parts = info.split("\n", 2);
         Uri u = Uri.parse(parts[0]);
@@ -563,13 +585,14 @@ public class LinkService extends Service implements Link.Listener {
         try (InputStream in = getContentResolver().openInputStream(u)) {
             l.send(json("file").put2("id", id).put2("name", name).put2("size", size));
             byte[] buf = new byte[256 * 1024];
-            int n;
-            while ((n = readFull(in, buf)) > 0) l.sendChunk(id, buf, n);
+            int n; long sent = 0;
+            progress(id, name, 0, size, true);
+            while ((n = readFull(in, buf)) > 0) { l.sendChunk(id, buf, n); sent += n; progress(id, name, sent, size, true); }
             l.send(json("file_end").put2("id", id));
             double s = (System.nanoTime() - t0) / 1e9;
             Log.i(TAG, String.format("file sent: %s %.1f MB in %.2f s (%.1f MB/s)", name, size / 1e6, s, size / 1e6 / s));
         } catch (Exception e) { Log.w(TAG, "send file failed", e); }
-        finally { transferEnded(); }
+        finally { cancelProgress(id); transferEnded(); }
     }
 
     private static int readFull(InputStream in, byte[] b) throws Exception {
@@ -656,6 +679,27 @@ public class LinkService extends Service implements Link.Listener {
                 .addAction(new Notification.Action.Builder(null, "Send clipboard to Mac",
                         PendingIntent.getActivity(this, 1, sendClip, PendingIntent.FLAG_IMMUTABLE)).build())
                 .build();
+    }
+
+    private final java.util.Map<Integer, Long> progressShown = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A quiet progress bar in the shade while a file moves either way; at most ~3 updates a second. */
+    private void progress(int id, String name, long done, long size, boolean toMac) {
+        long now = android.os.SystemClock.uptimeMillis();
+        Long last = progressShown.get(id);
+        if (last != null && now - last < 330 && done < size) return;
+        progressShown.put(id, now);
+        int pct = size > 0 ? (int) Math.min(100, done * 100 / size) : 0;
+        String mac = prefs(this).getString("macName", "Mac");
+        getSystemService(NotificationManager.class).notify(100 + id, new Notification.Builder(this, CH_XFER)
+                .setSmallIcon(toMac ? android.R.drawable.stat_sys_upload : android.R.drawable.stat_sys_download)
+                .setContentTitle((toMac ? "Sending to " : "Receiving from ") + mac)
+                .setContentText(name + (size > 0 ? String.format(java.util.Locale.ROOT, " · %.1f of %.1f MB", done / 1e6, size / 1e6) : ""))
+                .setProgress(100, pct, size <= 0).setOngoing(true).setOnlyAlertOnce(true).build());
+    }
+
+    private void cancelProgress(int id) {
+        if (progressShown.remove(id) != null) getSystemService(NotificationManager.class).cancel(100 + id);
     }
 
     private void event(int id, String title, String text, PendingIntent tap) {

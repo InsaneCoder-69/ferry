@@ -101,6 +101,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var automation: Automation?
     /// The phone link (menu-bar item). Off in test modes and when not running from the app bundle.
     private var link: LinkController?
+    private let linkIsland = NotchIsland()
     private var terminating = false
     private var skipQuitQuestion = false
 
@@ -128,6 +129,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if automation == nil, Bundle.main.bundleIdentifier != nil, env["FERRY_NO_LINK"] == nil {
             link = LinkController(openFerryWindow: { [weak self] in self?.showFilesWindow() })
             link?.start()
+            // Phone transfers (Ferry link and Quick Share) in the notch, like USB copies, whenever Ferry isn't in front.
+            linkIsland.shouldShow = { !NSApp.isActive }
+            TransferBoard.shared.onChange = { [weak self] f, t, d, toPhone in self?.linkIsland.update(fraction: f, title: t, detail: d, toPhone: toPhone) }
+            TransferBoard.shared.onFinish = { [weak self] ok, t in self?.linkIsland.finish(ok: ok, title: t) }
             // With the link running, closing the window keeps Ferry in the menu bar (no Dock icon).
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: wc.window, queue: .main) { _ in
                 NSApp.setActivationPolicy(.accessory)
