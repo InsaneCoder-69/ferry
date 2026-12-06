@@ -154,7 +154,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         s.onVideo = { [weak self] flags, data in DispatchQueue.main.async {
             if flags & 4 != 0 { self?.camera?.video(flags: flags & 3, data: data) } else { self?.mirror?.video(flags: flags, data: data) }
         } }
-        if mirror != nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
+        if mirror != nil, mirror?.direct == nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
         if lockWhenAway { startPresence(s) }
         if let c = camera { s.send(["t": "camera_start", "front": c.front]) }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
@@ -336,7 +336,27 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         mirror = m
         if adbCtl.isConnected { m.adb = adbCtl; m.adbSize = adbSize; m.scrcpy = scrcpy }
         m.show()
-        session?.send(["t": "mirror_start"])
+        // Prefer scrcpy over adb (USB debugging, or Wi-Fi control): no "start casting?" prompt, full control.
+        // Fall back to the phone app's MediaProjection stream only when adb can't reach the phone.
+        let wifiSerial = adbCtl.connectedSerial
+        DispatchQueue.global().async { [weak self] in
+            let serial = AdbControl.usbSerial() ?? wifiSerial
+            DispatchQueue.main.async {
+                guard let self, self.mirror === m else { return }
+                guard let adb = AdbControl.adbPath(), let serial,
+                      let jar = Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else {
+                    linkLog("mirror: no adb device, using the phone's screen-share prompt")
+                    self.session?.send(["t": "mirror_start"]); return
+                }
+                let sc = ScrcpyControl(adbPath: adb, serial: serial, serverJar: jar, version: "5.0.1", video: true, log: { linkLog("mirror scrcpy: " + $0) })
+                sc.onVideo = { [weak m] f, d in m?.video(flags: f, data: d) }
+                sc.start { [weak self] ok, msg in
+                    guard let self, self.mirror === m else { sc.stop(); return }
+                    if ok { m.direct = sc; linkLog("mirror: direct via \(serial)") }
+                    else { linkLog("mirror: scrcpy failed (\(msg)), using the screen-share prompt"); self.session?.send(["t": "mirror_start"]) }
+                }
+            }
+        }
     }
 
     @objc func sendText() {

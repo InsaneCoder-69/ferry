@@ -36,6 +36,11 @@ final class ScrcpyControl {
     private let serverJar: URL
     private let version: String
     private let log: (String) -> Void
+    /// Mirror mode: the server also streams the screen as H.264. No MediaProjection, so no "start casting?" prompt.
+    let video: Bool
+    /// Called on the main thread with (flags, Annex B data): flags bit 0 = stream header (SPS/PPS), bit 1 = key frame.
+    var onVideo: ((UInt8, Data) -> Void)?
+    private var videoFD: Int32 = -1
 
     private let q = DispatchQueue(label: "ferry.scrcpy")
     // Touched only on q.
@@ -48,7 +53,8 @@ final class ScrcpyControl {
     private let stateLock = NSLock()
     private var running = false
 
-    init(adbPath: String, serial: String, serverJar: URL, version: String, log: @escaping (String) -> Void) {
+    init(adbPath: String, serial: String, serverJar: URL, version: String, video: Bool = false, log: @escaping (String) -> Void) {
+        self.video = video
         self.adbPath = adbPath
         self.serial = serial
         self.serverJar = serverJar
@@ -106,6 +112,25 @@ final class ScrcpyControl {
         guard let proc = launchServer(scid: scid) else { return fail("could not start adb shell") }
         process = proc
 
+        // With video the server accepts the video socket first (it carries the dummy byte and the name), then control.
+        // With video: the server sends the dummy byte on the video socket as soon as it is accepted, but the device
+        // name and codec header only after the control socket is connected too.
+        if video {
+            guard let vfd = connectDummy(port: port, proc: proc, deadline: Date().addingTimeInterval(5)) else {
+                return fail(proc.isRunning ? "server did not answer on port \(port)" : "server exited during startup (status \(proc.terminationStatus))")
+            }
+            guard let cfd = plainConnect(port: port) else { close(vfd); return fail("control socket refused") }
+            // 64-byte device name, then the 4-byte codec id ("h264"); sizes come later as session packets.
+            guard let meta = Self.readExact(vfd, Self.deviceNameBytes + 4) else { close(vfd); close(cfd); return fail("no video header") }
+            let name = String(decoding: meta.prefix(Self.deviceNameBytes).prefix(while: { $0 != 0 }), as: UTF8.self)
+            videoFD = vfd
+            startVideoReader(fd: vfd)
+            socketFD = cfd
+            startReader(fd: cfd)
+            setRunning(true)
+            log("scrcpy: mirroring \(name) (port \(port))")
+            return (true, "Connected to \(name)")
+        }
         guard let conn = connectControl(port: port, proc: proc, deadline: Date().addingTimeInterval(3)) else {
             if proc.isRunning {
                 return fail("server did not answer on port \(port)")
@@ -139,7 +164,8 @@ final class ScrcpyControl {
                        version,
                        "scid=" + String(format: "%08x", scid),
                        "log_level=info", "tunnel_forward=true",
-                       "video=false", "audio=false", "control=true", "cleanup=true",
+                       ] + (video ? ["video=true", "video_codec=h264", "max_size=1920", "video_bit_rate=8000000", "max_fps=60", "stay_awake=true"]
+                                  : ["video=false"]) + ["audio=false", "control=true", "cleanup=true",
                        "clipboard_autosync=false"]   // the phone's clipboard is not streamed to the Mac
         let pipe = Pipe()
         p.standardInput = FileHandle.nullDevice
@@ -199,6 +225,59 @@ final class ScrcpyControl {
         return nil
     }
 
+    /// Connects until the server answers with its 1 dummy byte (adb accepts TCP before the server listens).
+    private func connectDummy(port: Int, proc: Process, deadline: Date) -> Int32? {
+        while Date() < deadline && proc.isRunning {
+            if let fd = plainConnect(port: port) {
+                var t = timeval(tv_sec: 2, tv_usec: 0)
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, socklen_t(MemoryLayout<timeval>.size))
+                if Self.readExact(fd, 1) != nil {
+                    var blocking = timeval(tv_sec: 0, tv_usec: 0)
+                    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &blocking, socklen_t(MemoryLayout<timeval>.size))
+                    return fd
+                }
+                close(fd)
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return nil
+    }
+
+    /// A TCP connection to the forwarded port with no handshake read (the control socket after the video socket).
+    private func plainConnect(port: Int) -> Int32? {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(port).bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 } }
+        if ok { return fd }
+        close(fd); return nil
+    }
+
+    /// scrcpy 5 video stream, 12-byte headers. Bit 63 set: a session packet (u32 marker, u32 width, u32 height, no payload),
+    /// sent at start and on every rotation. Otherwise a media packet: u64 pts with flags (bit 62 config, bit 61 key frame),
+    /// u32 size, then Annex B data.
+    private func startVideoReader(fd: Int32) {
+        let gen = generation
+        let thread = Thread { [weak self] in
+            while let h = ScrcpyControl.readExact(fd, 12) {
+                if h[0] & 0x80 != 0 { continue }
+                let size = ScrcpyControl.beValue(Array(h[8..<12]))
+                guard size > 0, size < 32 << 20, let data = ScrcpyControl.readExact(fd, size) else { break }
+                let flags: UInt8 = (h[0] & 0x40 != 0 ? 1 : 0) | (h[0] & 0x20 != 0 ? 2 : 0)
+                let d = Data(data)
+                DispatchQueue.main.async { self?.onVideo?(flags, d) }
+            }
+            self?.q.async { self?.readerEnded(gen: gen) }
+        }
+        thread.start()
+    }
+
     private func startReader(fd: Int32) {
         let gen = generation
         let log = self.log
@@ -244,6 +323,7 @@ final class ScrcpyControl {
             close(socketFD)
             socketFD = -1
         }
+        if videoFD >= 0 { shutdown(videoFD, SHUT_RDWR); close(videoFD); videoFD = -1 }
         if let p = process {
             p.terminationHandler = nil
             if p.isRunning { p.terminate() }

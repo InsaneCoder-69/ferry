@@ -31,7 +31,7 @@ final class Link {
 
     /** Connects and runs the handshake. Pair mode when {@code code} is set, resume mode when {@code lt} is set. */
     void open(String host, String phoneId, String phoneName, String code, byte[] lt) throws Exception {
-        sock.connect(new InetSocketAddress(host, PORT), 4000);
+        sock.connect(new InetSocketAddress(host, PORT), 2500);
         sock.setTcpNoDelay(true);
         sock.setSoTimeout(0);
         in = new DataInputStream(sock.getInputStream());
