@@ -51,6 +51,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var phoneInput = false
     var phoneCameras: [[String: Any]] = []
     var phoneAppOld = false
+    var phoneLock: [String: Any]?
     var camera: CameraWindowController?
     lazy var adbCtl = AdbControl(log: { linkLog("adb: " + $0) })
     var hotspotJoin: HotspotJoin?
@@ -186,6 +187,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneCameras = m["list"] as? [[String: Any]] ?? []
             linkLog("phone cameras: " + phoneCameras.compactMap { $0["name"] as? String }.joined(separator: ", "))
             camera?.setCameras(phoneCameras)
+        case "lock_state":
+            phoneLock = m
+            mirror?.lockState(m)
+        case "unlock_result":
+            linkLog("phone unlock: \(m["ok"] as? Bool == true ? "ok" : "failed (\(m["why"] ?? ""))")")
+            mirror?.unlockResult(m)
         case "input_state":
             phoneInput = m["on"] as? Bool ?? false
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
@@ -355,6 +362,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         mirror = m
         m.airControl = phoneInput
         m.phoneAppOld = phoneAppOld
+        if let l = phoneLock { m.lockState(l) }
         if adbCtl.isConnected { m.adb = adbCtl; m.adbSize = adbSize; m.scrcpy = scrcpy }
         m.show()
         // Prefer scrcpy over adb (USB debugging, or Wi-Fi control): no "start casting?" prompt, full control.

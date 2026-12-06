@@ -273,7 +273,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     func show() {
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
-        window?.makeFirstResponder(view)
+        window?.makeFirstResponder(lockPanel != nil && phoneSecure ? pinField : view)
     }
 
     private func updateSubtitle() {
@@ -283,6 +283,75 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
                     : phoneAppOld ? "Update Ferry on your phone to control it: open Ferry-0.3.0.apk in Files → Downloads"
                     : "To control it: on the phone turn on Accessibility → Ferry: use from Mac (one time)"
         window?.subtitle = phoneState + " · " + control
+    }
+
+    // MARK: locked phone
+
+    /// Android shows the lock screen's keypad as black to any capture, so a locked phone gets a PIN box here instead:
+    /// what you type goes (encrypted, over the link) to the phone, which presses those keys on its own keypad.
+    private var lockPanel: NSVisualEffectView?
+    private let pinField = NSSecureTextField()
+    private let lockLabel = NSTextField(wrappingLabelWithString: "")
+    private let lockButton = NSButton(title: "Unlock", target: nil, action: nil)
+    private var phoneLocked = false, phoneSecure = true
+
+    func lockState(_ m: [String: Any]) {
+        phoneLocked = m["locked"] as? Bool ?? false
+        phoneSecure = m["secure"] as? Bool ?? true
+        showLockPanel(phoneLocked)
+    }
+
+    func unlockResult(_ m: [String: Any]) {
+        pinField.isEnabled = true; lockButton.isEnabled = true
+        if m["ok"] as? Bool == true { showLockPanel(false); return }
+        lockLabel.stringValue = (m["why"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Still locked. Try again."
+        window?.makeFirstResponder(pinField)
+    }
+
+    private func showLockPanel(_ show: Bool) {
+        guard show else {
+            lockPanel?.removeFromSuperview(); lockPanel = nil
+            window?.makeFirstResponder(view)
+            return
+        }
+        if lockPanel == nil {
+            let p = NSVisualEffectView()
+            p.material = .hudWindow; p.blendingMode = .withinWindow; p.state = .active
+            p.wantsLayer = true; p.layer?.cornerRadius = 14
+            p.translatesAutoresizingMaskIntoConstraints = false
+            let icon = NSImageView(image: NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "Locked")!)
+            icon.symbolConfiguration = .init(pointSize: 26, weight: .regular)
+            lockLabel.alignment = .center; lockLabel.textColor = .white
+            pinField.placeholderString = "PIN or password"
+            pinField.alignment = .center
+            pinField.target = self; pinField.action = #selector(submitUnlock)
+            pinField.widthAnchor.constraint(equalToConstant: 200).isActive = true
+            lockButton.target = self; lockButton.action = #selector(submitUnlock)
+            lockButton.keyEquivalent = "\r"; lockButton.bezelStyle = .rounded
+            let st = NSStackView(views: [icon, lockLabel, pinField, lockButton])
+            st.orientation = .vertical; st.spacing = 10; st.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
+            st.translatesAutoresizingMaskIntoConstraints = false
+            p.addSubview(st)
+            NSLayoutConstraint.activate([st.leadingAnchor.constraint(equalTo: p.leadingAnchor), st.trailingAnchor.constraint(equalTo: p.trailingAnchor),
+                                         st.topAnchor.constraint(equalTo: p.topAnchor), st.bottomAnchor.constraint(equalTo: p.bottomAnchor),
+                                         lockLabel.widthAnchor.constraint(equalToConstant: 220)])
+            view.addSubview(p)
+            NSLayoutConstraint.activate([p.centerXAnchor.constraint(equalTo: view.centerXAnchor), p.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
+            lockPanel = p
+        }
+        lockLabel.stringValue = phoneSecure ? "Your phone is locked. Type its PIN or password here." : "Your phone is locked."
+        pinField.isHidden = !phoneSecure
+        pinField.isEnabled = true; lockButton.isEnabled = true
+        window?.makeFirstResponder(phoneSecure ? pinField : view)
+    }
+
+    @objc private func submitUnlock() {
+        let code = pinField.stringValue
+        guard !phoneSecure || !code.isEmpty else { return }
+        pinField.stringValue = ""
+        pinField.isEnabled = false; lockButton.isEnabled = false
+        lockLabel.stringValue = "Unlocking…"
+        send(["t": "unlock", "code": code])
     }
 
     // MARK: stream

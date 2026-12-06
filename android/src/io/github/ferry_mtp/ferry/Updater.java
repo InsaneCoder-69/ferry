@@ -41,7 +41,8 @@ final class Updater {
                     Intent go = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     c.startActivity(go);
-                    return;
+                    for (int i = 0; i < 90 && !c.getPackageManager().canRequestPackageInstalls(); i++) Thread.sleep(2000);
+                    if (!c.getPackageManager().canRequestPackageInstalls()) { FerryInput.log("update: not allowed to install, gave up"); return; }
                 }
                 PackageInstaller inst = c.getPackageManager().getPackageInstaller();
                 PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
