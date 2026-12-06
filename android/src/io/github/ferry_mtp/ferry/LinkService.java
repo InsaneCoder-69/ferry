@@ -309,6 +309,7 @@ public class LinkService extends Service implements Link.Listener {
             case "in_key": FerryInput.key(m.optString("k")); break;
             case "in_text": FerryInput.text(m.optString("s")); break;
             case "unlock": FerryInput.unlock(m.optString("code")); break;
+            case "unlock_probe": FerryInput.probeUnlock(); break;
             case "input_setup": main.post(this::openInputSetup); break;
             case "mirror_stop": macWantsMirror = false; main.post(() -> { MirrorService.pause("closed on the Mac"); relockIfMacUnlocked("Mac closed the phone screen"); }); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }

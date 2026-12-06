@@ -235,7 +235,12 @@ public class MirrorService extends Service {
     // ---- the phone's own screen goes dark while the Mac uses it. Backlight only: the picture sent to the Mac is untouched.
 
     private void dim() {
-        if (!android.provider.Settings.System.canWrite(this)) { FerryInput.allowWriteSettings(this); return; }
+        if (android.provider.Settings.System.canWrite(this)) { dimScreen(this); return; }
+        if (!android.provider.Settings.System.canWrite(this)) {
+            FerryInput.allowWriteSettings(this);
+            main.postDelayed(() -> { if (!paused && !stopping && android.provider.Settings.System.canWrite(this)) dim(); }, 3000);
+            return;
+        }
         android.content.SharedPreferences p = LinkService.prefs(this);
         android.content.ContentResolver r = getContentResolver();
         try {
@@ -243,6 +248,21 @@ public class MirrorService extends Service {
                 p.edit().putInt("savedBrightness", android.provider.Settings.System.getInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128))
                         .putInt("savedBrightnessMode", android.provider.Settings.System.getInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, 1)).apply();
             }
+            android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
+            android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 0);
+            FerryInput.log("mirror: phone screen dimmed while the Mac uses it");
+        } catch (Exception e) { FerryInput.log("mirror: could not dim: " + e); }
+    }
+
+    /** Lowest backlight, remembering the user's own setting once (restoreBrightness puts it back). */
+    static void dimScreen(android.content.Context c) {
+        if (!android.provider.Settings.System.canWrite(c) || !LinkService.prefs(c).getBoolean("darkWhileMirrored", true)) return;
+        android.content.SharedPreferences p = LinkService.prefs(c);
+        android.content.ContentResolver r = c.getContentResolver();
+        try {
+            if (!p.contains("savedBrightness"))
+                p.edit().putInt("savedBrightness", android.provider.Settings.System.getInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128))
+                        .putInt("savedBrightnessMode", android.provider.Settings.System.getInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, 1)).apply();
             android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
             android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 0);
             FerryInput.log("mirror: phone screen dimmed while the Mac uses it");
