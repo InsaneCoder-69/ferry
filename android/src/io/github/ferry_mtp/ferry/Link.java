@@ -77,7 +77,9 @@ final class Link {
         writeFrame(hello.toString().getBytes(StandardCharsets.UTF_8));
 
         if (sock != null) sock.setSoTimeout(8000);
-        JSONObject r = new JSONObject(new String(readFrame(), StandardCharsets.UTF_8));
+        byte[] first = readFrame();
+        while (first == REOPENED) first = readFrame();
+        JSONObject r = new JSONObject(new String(first, StandardCharsets.UTF_8));
         if (r.has("err")) throw new Exception(r.getString("err"));
         byte[] ekMac = Base64.decode(r.getString("ek"), Base64.DEFAULT);
         if (ekMac.length != 32) throw new Exception("bad Mac key");
@@ -101,7 +103,9 @@ final class Link {
     /** Reads until the connection ends. */
     void run(Listener l) throws Exception {
         while (!closed) {
-            byte[] p = rx.open(readFrame());
+            byte[] f = readFrame();
+            if (f == REOPENED) throw new IOException("the Mac reopened the cable");
+            byte[] p = rx.open(f);
             if (p.length == 0) continue;
             if (p[0] == 1) {
                 JSONObject m = new JSONObject(new String(p, 1, p.length - 1, StandardCharsets.UTF_8));
@@ -135,8 +139,12 @@ final class Link {
         writeFrame(tx.seal(p));
     }
 
+    /** A zero-length frame on the cable: the Mac reopened it (a reader from before must stop; a new one skips it). */
+    static final byte[] REOPENED = new byte[0];
+
     private byte[] readFrame() throws IOException {
         int n = in.readInt();
+        if (n == 0 && usb != null) return REOPENED;
         if (n <= 0 || n > (2 << 20)) throw new IOException("bad length " + n);
         byte[] b = new byte[n];
         in.readFully(b);

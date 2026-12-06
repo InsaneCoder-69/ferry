@@ -95,6 +95,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if usbLinkOn { UsbAoa.leaveAccessoryMode() }
     }
 
+    // MARK: Phone Files over the link
+
+    public let fs = FsClient()
+    /// nil: the phone app is too old to say; false: "All files access" is not allowed yet.
+    public private(set) var phoneFiles: Bool?
+    /// Called on the main thread when the link phone appears, goes or changes its file permission.
+    public var onFilesChanged: (() -> Void)?
+    public var filesOverLinkReady: Bool { session?.isClosed == false && phoneFiles != nil }
+    /// Opens "All files access" for Ferry on the phone.
+    public func askFilesPermission() { session?.send(["t": "fs_allow"]) }
+    public var linkPhoneName: String { phoneName.isEmpty ? "Phone" : phoneName }
+
     // MARK: USB cable (preferred whenever the paired phone is plugged in)
 
     /// Set by the app: true while the Phone Files window needs the phone's MTP mode (files over the link come later).
@@ -158,7 +170,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// The cable session ended without opening (phone app not answering): back off a little each time.
     private func usbFailed() {
         usbFails += 1
-        usbNextTry = Date().addingTimeInterval(min(Double(usbFails) * 10, 60))
+        usbNextTry = Date().addingTimeInterval(min(Double(usbFails) * 5, 60))
+        // The phone isn't taking the cable (e.g. its app was reinstalled and lost the USB permission, or crashed):
+        // re-plug it in software. Android then hands the fresh accessory to Ferry, permission included.
+        if usbFails == 2 || usbFails == 5 {
+            linkLog("usb: re-plugging the phone in software")
+            hid.stopNow()
+            usbBusy = true
+            DispatchQueue.global().async { [weak self] in
+                UsbAoa.leaveAccessoryMode()
+                DispatchQueue.main.async { self?.usbBusy = false; self?.usbNextTry = Date().addingTimeInterval(2) }
+            }
+        }
     }
 
     /// A one-packet nudge to the phone's last address so it reconnects now (app start, Mac wake, and every 20 s while
@@ -239,7 +262,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     // MARK: session
 
     func attach(_ s: Session) {
-        if s.transportKind == "wifi", overUsb { s.close("the cable link is in use"); return }
+        // The phone only dials Wi-Fi when its cable link is gone, so a Wi-Fi session always wins over a stale cable one.
         if s.transportKind == "usb" {
             if let p = usbPending, !p.serial.isEmpty, usbSerial != p.serial { usbSerial = p.serial; linkLog("usb: remembered the phone's cable") }
             usbPending = nil; usbFails = 0
@@ -253,8 +276,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Phone link")
         }
-        s.onMessage = { [weak self] m in DispatchQueue.main.async { self?.handle(m) } }
-        s.onChunk = { [weak self] id, data in DispatchQueue.main.async { self?.chunk(id, data) } }
+        fs.session = s
+        let fsc = fs
+        s.onMessage = { [weak self] m in
+            if m["t"] as? String == "fs_r" { fsc.answer(m); return }      // straight to the waiting file browser
+            DispatchQueue.main.async { self?.handle(m) }
+        }
+        s.onChunk = { [weak self] id, data in
+            if id >= 0x7000_0000 { fsc.chunk(id, data); return }
+            DispatchQueue.main.async { self?.chunk(id, data) }
+        }
         s.onVideo = { [weak self] flags, data in DispatchQueue.main.async {
             if flags & 4 != 0 { self?.camera?.video(flags: flags & 3, data: data) } else { self?.mirror?.video(flags: flags, data: data) }
         } }
@@ -264,6 +295,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
             guard let self, self.session === s else { return }
             self.session = nil; self.battery = ""
+            self.fs.dropAll(); self.onFilesChanged?()
             if let a = self.activity { ProcessInfo.processInfo.endActivity(a); self.activity = nil }
             self.mirror?.phoneGone(); self.camera?.phoneGone()
             self.dropPartialDownloads()
@@ -282,6 +314,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "info":
             linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
             phoneInput = m["input"] as? Bool ?? false
+            phoneFiles = m["files"] as? Bool
+            onFilesChanged?()
             phoneAppOld = m["input"] == nil
             if phoneAppOld { linkLog("phone: Ferry on the phone is older than 0.3.0 (no Wi-Fi control)") }
             mirror?.airControl = phoneInput
@@ -494,7 +528,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 guard let self, self.mirror === m else { return }
                 guard let adb = AdbControl.adbPath(), let serial,
                       let jar = Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else {
-                    linkLog("mirror: over Wi-Fi (phone control \(self.phoneInput ? "on" : "off"))")
+                    linkLog("mirror: over \(self.overUsb ? "the cable" : "Wi-Fi") (phone control \(self.phoneInput ? "on" : "off"))")
                     self.session?.send(["t": "mirror_start"])
                     // A 0.4.5+ phone brings up its control switch itself before asking to share; older ones need the nudge.
                     if !self.phoneInput && !self.hid.available && self.phoneAppOld { self.session?.send(["t": "input_setup"]) }
@@ -890,7 +924,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if v.count == 2 { mirror?.latencyTest(v[0], v[1]) }
             }
             else if c.hasPrefix("mirrorsnap:") { mirror?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "mirror_key"]) }
-            else if c == "usbreset" { DispatchQueue.global().async { UsbAoa.leaveAccessoryMode() } }
+            else if c == "usbreset" { hid.stopNow(); DispatchQueue.global().async { UsbAoa.leaveAccessoryMode() } }
+            else if c == "usbclose" { linkLog("usb: test: closing the cable session"); if overUsb { session?.close("test") } }
             else if c == "usbspike" { DispatchQueue.global().async { UsbAoa.spike() } }
             else if c == "rtt" { for i in 0..<10 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.2) { [weak self] in
                 self?.session?.send(["t": "echo", "ts": Int(Date().timeIntervalSince1970 * 1_000_000)]) } } }

@@ -39,7 +39,13 @@ final class UsbAoa {
     }
 
     /// Puts the phone back in its normal USB mode (files over MTP) by re-enumerating it: used when Ferry quits.
+    /// The cable interface Ferry holds open (closed before a reset, which needs the device free).
+    private static let activeLock = NSLock()
+    private static weak var active: UsbAoa?
+
     @discardableResult static func leaveAccessoryMode() -> Bool {
+        activeLock.lock(); let a = active; activeLock.unlock()
+        if let a { a.close(); Thread.sleep(forTimeInterval: 0.15) }
         var it: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return false }
         defer { IOObjectRelease(it) }
@@ -117,9 +123,16 @@ final class UsbAoa {
         pipeIn = try iface.copyPipe(withAddress: inAddr)
         pipeOut = try iface.copyPipe(withAddress: outAddr)
         readBuf = (try? iface.ioData(withCapacity: 1 << 16)) ?? NSMutableData(length: 1 << 16)!
+        Self.activeLock.lock(); Self.active = self; Self.activeLock.unlock()
     }
 
-    func close() { iface.destroy() }
+    private var closed = false
+    func close() {
+        Self.activeLock.lock(); defer { Self.activeLock.unlock() }
+        guard !closed else { return }
+        closed = true
+        iface.destroy()
+    }
 
     func write(_ d: Data, timeout: TimeInterval = 5) throws {
         let buf = NSMutableData(data: d); var n = 0
@@ -179,6 +192,8 @@ final class UsbTransport: LinkTransport {
 
     func start(queue: DispatchQueue, onFail: @escaping (String) -> Void) {
         self.queue = queue; self.onFail = onFail
+        // Tell a phone-side reader left over from an earlier opening to stop; a fresh one skips this.
+        writer.async { [self] in try? usb.write(Data(count: 4), timeout: 2) }
         let t = Thread { [self] in
             while !cancelled {
                 do {

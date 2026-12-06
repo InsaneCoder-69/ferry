@@ -82,27 +82,40 @@ public class LinkService extends Service implements Link.Listener {
         if (list != null) for (android.hardware.usb.UsbAccessory a : list) if (isFerryAccessory(a) && um.hasPermission(a)) startUsb(a);
     }
 
+    /** While Ferry's accessory is still attached and no cable link runs, open it again (a few tries, then the next plug-in). */
+    private int usbRetries;
+    private void retryUsb() {
+        Link u = usbLink;
+        if (u != null && !u.closed) { usbRetries = 0; return; }
+        if (++usbRetries > 20) { usbRetries = 0; return; }
+        android.hardware.usb.UsbAccessory[] list = getSystemService(android.hardware.usb.UsbManager.class).getAccessoryList();
+        FerryInput.log("usb: retry " + usbRetries + ", accessory " + (list != null && list.length > 0 ? "attached" : "gone"));
+        checkUsbAccessory();
+    }
+
     synchronized void startUsb(android.hardware.usb.UsbAccessory a) {
         if (!isPaired(this) || !isFerryAccessory(a)) return;
         Link cur = usbLink;
         if (cur != null && !cur.closed) return;
         android.os.ParcelFileDescriptor p;
-        try { p = getSystemService(android.hardware.usb.UsbManager.class).openAccessory(a); } catch (Exception e) { Log.w(TAG, "usb open: " + e); return; }
-        if (p == null) { Log.w(TAG, "usb: openAccessory gave nothing"); return; }
+        try { p = getSystemService(android.hardware.usb.UsbManager.class).openAccessory(a); } catch (Exception e) { FerryInput.log("usb: open failed: " + e); return; }
+        if (p == null) { FerryInput.log("usb: openAccessory gave nothing"); return; }
         Link l = new Link();
         usbLink = l;
         new Thread(() -> {
             SharedPreferences pr = prefs(this);
             try {
                 l.openUsb(p, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, Base64.decode(pr.getString("lt", ""), Base64.DEFAULT));
-            } catch (Exception e) { Log.w(TAG, "usb handshake failed: " + e); l.close(); usbLink = null; return; }
-            Log.i(TAG, "usb link up");
+            } catch (Exception e) { FerryInput.log("usb: handshake failed: " + e); l.close(); usbLink = null; main.postDelayed(this::retryUsb, 2000); return; }
+            FerryInput.log("usb: link up");
+            usbRetries = 0;
             Link old = link;
             link = l;                                  // before closing Wi-Fi, so its ending is seen as a hand-over
             if (old != null && old != l) old.close();
             session(l);
             usbLink = null;
-            Log.i(TAG, "usb link down: back to Wi-Fi");
+            FerryInput.log("usb: link down, Wi-Fi takes over");
+            main.postDelayed(this::retryUsb, 700);       // cable still in (the Mac reopened it): take it again
             if (link == null) { backoff = 1000; macQuit = false; worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop); }
         }, "ferry-usb").start();
     }
@@ -292,7 +305,7 @@ public class LinkService extends Service implements Link.Listener {
         stopDiscovery();
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
-                .put2("input", FerryInput.on()));
+                .put2("input", FerryInput.on()).put2("files", FsServer.allowed()));
         lastLevel = -1;                         // a new session always gets the current battery level
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
@@ -300,11 +313,12 @@ public class LinkService extends Service implements Link.Listener {
         sendLock();
         if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
         main.post(this::startCalls);
-        try { l.run(this); } catch (Exception e) { Log.i(TAG, "session ended (" + (l.overUsb ? "usb" : "wifi") + "): " + e); }
+        try { l.run(this); } catch (Exception e) { FerryInput.log("session ended (" + (l.overUsb ? "usb" : "wifi") + "): " + e); }
         l.close();
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
         link = null; macWantsMirror = false;
         dropPartialFiles();
+        fs.reset();
         setStatus("Disconnected from " + l.macName);
         // A cable pulled or Wi-Fi blip: give the other transport a few seconds to take over before stopping the
         // screen, camera and calls. The Mac quitting or sleeping stops them at once.
@@ -396,8 +410,22 @@ public class LinkService extends Service implements Link.Listener {
 
     // ---------------------------------------------------------------- incoming messages
 
+    final FsServer fs = new FsServer(this);
+
+    /** Blocking chunk send for the file server (back-pressure from the link). False when the link is gone. */
+    boolean sendChunkNow(int id, byte[] b, int n) {
+        Link l = link;
+        if (l == null || l.closed) return false;
+        try { l.sendChunk(id, b, n); return true; } catch (Exception e) { l.close(); return false; }
+    }
+
     @Override public void onMessage(JSONObject m) {
         String t = m.optString("t");
+        if (t.startsWith("fs_")) {
+            if (t.equals("fs_allow")) main.post(() -> openFromBackground(FsServer.permissionPage(this), 106));
+            else fs.message(m);
+            return;
+        }
         switch (t) {
             case "welcome": break;
             case "clip":
@@ -459,6 +487,7 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     @Override public void onChunk(int id, byte[] d, int off, int len) {
+        if (id >= 0x70000000) { fs.chunk(id, d, off, len); return; }
         OutputStream o = incoming.get(id);
         if (o == null) return;
         try {
