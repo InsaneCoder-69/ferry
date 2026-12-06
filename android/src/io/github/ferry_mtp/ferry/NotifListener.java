@@ -39,7 +39,8 @@ public class NotifListener extends NotificationListenerService {
         } catch (Exception ignored) { }
         s.send(LinkService.json("notif").put2("key", sbn.getKey()).put2("app", sbn.getPackageName())
                 .put2("appName", appName).put2("title", title == null ? "" : title.toString())
-                .put2("text", text == null ? "" : text.toString()).put2("reply", replyAction(n) != null));
+                .put2("text", text == null ? "" : text.toString()).put2("reply", replyAction(n) != null)
+                .put2("when", sbn.getPostTime()).put2("resend", resending));
     }
 
     @Override public void onNotificationRemoved(StatusBarNotification sbn) {
@@ -57,10 +58,15 @@ public class NotifListener extends NotificationListenerService {
     }
 
     /** Sends everything currently on the phone, so a fresh connection starts in sync. */
+    /** True while the phone resends what is already in its shade (on each reconnect): the Mac shows those quietly. */
+    private static boolean resending;
+
     static void resendActive() {
         NotifListener l = instance;
         if (l == null) return;
+        resending = true;
         try { for (StatusBarNotification sbn : l.getActiveNotifications()) l.onNotificationPosted(sbn); } catch (Exception ignored) { }
+        finally { resending = false; }
     }
 
     static void reply(String key, String text) {

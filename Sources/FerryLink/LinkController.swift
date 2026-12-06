@@ -45,7 +45,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var incoming: [UInt32: (FileHandle, URL, Int64)] = [:]
     var lockTimer: Timer?
     var lockDryRun = false
-    var shown: [String: String] = [:]     // notification key -> content already shown on the Mac
+    /// Notification key -> content already shown on the Mac. Kept across launches, or every restart re-banners everything.
+    var shown: [String: String] = UserDefaults.standard.dictionary(forKey: "shownNotifs") as? [String: String] ?? [:] {
+        didSet {
+            if shown.count > 400 { shown = Dictionary(uniqueKeysWithValues: shown.prefix(300).map { ($0.key, $0.value) }) }
+            UserDefaults.standard.set(shown, forKey: "shownNotifs")
+        }
+    }
     var mirror: MirrorWindowController?
     /// The phone's "Ferry: use from Mac" accessibility service is on: touches and keys go over the link.
     var phoneInput = false
@@ -225,6 +231,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let sig = [c.title, c.subtitle, c.body].joined(separator: "\u{1F}")
             if shown[key] == sig { return }
             shown[key] = sig
+            // On reconnect the phone resends its whole shade: only what arrived in the last few minutes is news.
+            if m["resend"] as? Bool == true, let when = (m["when"] as? NSNumber)?.doubleValue,
+               Date().timeIntervalSince1970 * 1000 - when > 5 * 60 * 1000 { return }
             linkLog("notification from \(c.subtitle): \(c.title) (reply: \(c.categoryIdentifier == "PHONE_REPLY"))")
             center.add(UNNotificationRequest(identifier: "n:" + key, content: c, trigger: nil))
         case "notif_rm":
