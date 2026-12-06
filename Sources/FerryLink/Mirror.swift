@@ -174,6 +174,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     private var lastAdbMove = Date.distantPast
     /// Wi-Fi control through the phone's accessibility service; used when there is no cable and no adb.
     var airControl = false { didSet { updateSubtitle() } }
+    /// The phone runs a Ferry without Wi-Fi control: say so instead of silently ignoring clicks.
+    var phoneAppOld = false { didSet { updateSubtitle() } }
     private var useAir: Bool { direct == nil && !hid.available && airControl && fast == nil }
 
     /// Natural-orientation point → 0...1 of the picture as shown now (the phone's current rotation).
@@ -278,6 +280,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         let control = direct != nil || hid.available ? "Mouse and keyboard control the phone"
                     : airControl ? "Mouse and keyboard control the phone over Wi-Fi"
                     : adb?.isConnected == true ? (scrcpy?.isRunning == true ? "Controlling the phone over Wi-Fi" : "Controlling the phone over Wi-Fi (adb, slower)")
+                    : phoneAppOld ? "Update Ferry on your phone to control it: open Ferry-0.3.0.apk in Files → Downloads"
                     : "To control it: on the phone turn on Accessibility → Ferry: use from Mac (one time)"
         window?.subtitle = phoneState + " · " + control
     }

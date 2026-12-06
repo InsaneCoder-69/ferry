@@ -50,6 +50,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// The phone's "Ferry: use from Mac" accessibility service is on: touches and keys go over the link.
     var phoneInput = false
     var phoneCameras: [[String: Any]] = []
+    var phoneAppOld = false
     var camera: CameraWindowController?
     lazy var adbCtl = AdbControl(log: { linkLog("adb: " + $0) })
     var hotspotJoin: HotspotJoin?
@@ -177,7 +178,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "info":
             linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
             phoneInput = m["input"] as? Bool ?? false
+            phoneAppOld = m["input"] == nil
+            if phoneAppOld { linkLog("phone: Ferry on the phone is older than 0.3.0 (no Wi-Fi control)") }
             mirror?.airControl = phoneInput
+            mirror?.phoneAppOld = phoneAppOld
         case "cameras":
             phoneCameras = m["list"] as? [[String: Any]] ?? []
             linkLog("phone cameras: " + phoneCameras.compactMap { $0["name"] as? String }.joined(separator: ", "))
@@ -350,6 +354,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                        onClosed: { [weak self] in self?.mirror = nil })
         mirror = m
         m.airControl = phoneInput
+        m.phoneAppOld = phoneAppOld
         if adbCtl.isConnected { m.adb = adbCtl; m.adbSize = adbSize; m.scrcpy = scrcpy }
         m.show()
         // Prefer scrcpy over adb (USB debugging, or Wi-Fi control): no "start casting?" prompt, full control.
