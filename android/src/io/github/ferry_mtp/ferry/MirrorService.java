@@ -207,6 +207,7 @@ public class MirrorService extends Service {
     boolean resume() {
         if (!paused) return false;
         paused = false;
+        userHere = false;
         w = h = 0;
         notifyState("Showing your screen on your Mac");
         reconfigureIfNeeded();
@@ -229,7 +230,7 @@ public class MirrorService extends Service {
             wifi.setReferenceCounted(false);
         }
         wifi.acquire();
-        if (LinkService.prefs(this).getBoolean("darkWhileMirrored", true)) dim();
+        if (LinkService.prefs(this).getBoolean("darkWhileMirrored", true) && !userHere) dim();
         main.postDelayed(() -> {
             if (paused || stopping || pm.isInteractive()) return;
             FerryInput.log("mirror: screen still off, waking it");
@@ -274,6 +275,15 @@ public class MirrorService extends Service {
             android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 0);
             FerryInput.log("mirror: phone screen dimmed while the Mac uses it");
         } catch (Exception e) { FerryInput.log("mirror: could not dim: " + e); }
+    }
+
+    /** Someone is using the phone with their own hands: give the screen its brightness back until the Mac reopens. */
+    private boolean userHere;
+    static void userIsHere() {
+        MirrorService m = instance;
+        if (m == null || m.userHere) return;
+        m.userHere = true;
+        m.main.post(() -> { FerryInput.log("mirror: someone is using the phone itself, brightness back to normal"); restoreBrightness(m); });
     }
 
     static void restoreBrightness(android.content.Context c) {

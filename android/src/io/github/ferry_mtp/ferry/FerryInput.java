@@ -57,8 +57,14 @@ public class FerryInput extends AccessibilityService {
 
     // ------------------------------------------------------------------ the screen-share prompt
 
+    /** When the Mac last sent a touch, key or text: anything the phone does long after that is a real finger. */
+    static volatile long lastMacInput;
+
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         long now = SystemClock.uptimeMillis();
+        int t = e.getEventType();
+        if ((t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED || t == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+                && now - lastMacInput > 2000) MirrorService.userIsHere();
         if (getPackageName().equals(String.valueOf(e.getPackageName()))) return;
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
         if (now < expectHotspotUntil) { h.removeCallbacks(hotspot); h.postDelayed(hotspot, 250); }
@@ -223,6 +229,7 @@ public class FerryInput extends AccessibilityService {
     }
 
     private void onTouch(int a, double vx, double vy) {
+        lastMacInput = SystemClock.uptimeMillis();
         Point p = new Point();
         getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
         float x = (float) Math.max(0, Math.min(p.x - 1, vx * (p.x - 1)));
@@ -291,6 +298,7 @@ public class FerryInput extends AccessibilityService {
     }
 
     private void onKey(String k) {
+        lastMacInput = SystemClock.uptimeMillis();
         switch (k) {
             case "back": performGlobalAction(GLOBAL_ACTION_BACK); return;
             case "home": performGlobalAction(GLOBAL_ACTION_HOME); return;
@@ -331,6 +339,7 @@ public class FerryInput extends AccessibilityService {
     static void text(String s) {
         FerryInput f = instance;
         if (f != null) f.h.post(() -> {
+            lastMacInput = SystemClock.uptimeMillis();
             AccessibilityNodeInfo n = f.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
             if (n != null) f.insert(n, s);
         });
