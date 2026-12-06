@@ -27,6 +27,7 @@ public class MainActivity extends Activity {
     private TextView status;
     private LinearLayout macs;
     private EditText code, host;
+    private LinearLayout pairBox, setup;
     private final Map<String, String> found = new LinkedHashMap<>();
     private NsdManager.DiscoveryListener discovery;
 
@@ -43,34 +44,32 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(pad, pad * 2, pad, pad);
         TextView title = new TextView(this); title.setText("Ferry"); title.setTextSize(28); col.addView(title);
-        status = new TextView(this); status.setTextSize(16); status.setPadding(0, pad / 2, 0, pad); col.addView(status);
+        status = new TextView(this); status.setTextSize(16); status.setPadding(0, pad / 4, 0, pad / 2); col.addView(status);
 
-        col.addView(label("Pair with a Mac: on the Mac, click Ferry in the menu bar → Pair New Phone…, then pick it here and enter the code."));
-        macs = new LinearLayout(this); macs.setOrientation(LinearLayout.VERTICAL); col.addView(macs);
-        host = new EditText(this); host.setHint("Or type the Mac's IP address"); host.setInputType(InputType.TYPE_CLASS_PHONE); col.addView(host);
-        code = new EditText(this); code.setHint("6-digit code"); code.setInputType(InputType.TYPE_CLASS_NUMBER); col.addView(code);
-        col.addView(button("Pair", v -> pair(host.getText().toString().trim())));
+        // Everything the phone can start, one tap each.
+        col.addView(label("Send to your Mac"));
+        col.addView(row(tile("📋  Clipboard", v -> startActivity(new Intent(this, ClipActivity.class))),
+                        tile("📄  A file", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILE))));
+        col.addView(row(tile("🖥  This screen", v -> startActivity(new Intent(this, MirrorActivity.class))),
+                        tile("📡  Quick Share", v -> startActivity(new Intent().setComponent(new ComponentName("com.google.android.gms",
+                                "com.google.android.gms.nearby.sharing.main.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))));
+        col.addView(row(tile("📶  Hotspot", v -> startActivity(HotspotHelper.settingsIntent(this))),
+                        tile("🔗  Pair a Mac", v -> pairBox.setVisibility(pairBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE))));
+        col.addView(label("From the Mac's menu bar you can also: see this screen and control it, use this camera, ring the phone, send texts, answer calls, share the hotspot, and lock the Mac when you walk away."));
 
+        pairBox = new LinearLayout(this); pairBox.setOrientation(LinearLayout.VERTICAL);
+        pairBox.addView(label("Pair with a Mac: on the Mac, click Ferry in the menu bar → Pair New Phone…, then pick it here and enter the code."));
+        macs = new LinearLayout(this); macs.setOrientation(LinearLayout.VERTICAL); pairBox.addView(macs);
+        host = new EditText(this); host.setHint("Or type the Mac's IP address"); host.setInputType(InputType.TYPE_CLASS_PHONE); pairBox.addView(host);
+        code = new EditText(this); code.setHint("6-digit code"); code.setInputType(InputType.TYPE_CLASS_NUMBER); pairBox.addView(code);
+        pairBox.addView(button("Pair", v -> pair(host.getText().toString().trim())));
+        pairBox.setVisibility(LinkService.isPaired(this) ? View.GONE : View.VISIBLE);
+        col.addView(pairBox);
+
+        // Setup checklist: each line shows ✓ once granted; tap to grant.
         col.addView(label("Setup"));
-        col.addView(button("Allow notification mirroring", v ->
-                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
-                        .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString()))));
-        col.addView(button("Keep connected in the background", v -> {
-            if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()))
-                startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
-        }));
-        col.addView(button("Send clipboard to Mac", v -> startActivity(new Intent(this, ClipActivity.class))));
-        col.addView(button("Show this screen on the Mac", v -> startActivity(new Intent(this, MirrorActivity.class))));
-        // Android blocks apps from opening screens from the background. "Display over other apps" is the user-granted
-        // exemption: with it, the Mac's "Show Phone Screen" opens the sharing prompt directly instead of a notification.
-        col.addView(button("Let the Mac open screen sharing directly (Display over other apps)", v ->
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))));
-        col.addView(button("Allow text messages (copy codes on the Mac, send texts from the Mac)", v ->
-                requestPermissions(new String[]{Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, 2)));
-        col.addView(button("Allow calls (see who's calling on the Mac, answer, decline, call from the Mac)", v ->
-                requestPermissions(CallMonitor.permissions(), 3)));
-        col.addView(button("Let the Mac sense when you walk away (Nearby devices, Bluetooth)", v ->
-                requestPermissions(PresenceBeacon.permissions(), 4)));
+        setup = new LinearLayout(this); setup.setOrientation(LinearLayout.VERTICAL); col.addView(setup);
 
         ScrollView sv = new ScrollView(this); sv.addView(col);
         // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars.
@@ -103,7 +102,62 @@ public class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); visible = this; refresh(); discover(); }
     @Override protected void onPause() { super.onPause(); visible = null; stopDiscover(); }
 
-    void refresh() { if (status != null) status.setText(LinkService.status); }
+    void refresh() {
+        if (status != null) status.setText(LinkService.status);
+        if (setup == null) return;
+        if (LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) pairBox.setVisibility(View.GONE);
+        setup.removeAllViews();
+        PowerManager pm = getSystemService(PowerManager.class);
+        boolean listener = getSystemService(android.app.NotificationManager.class)
+                .isNotificationListenerAccessGranted(new ComponentName(this, NotifListener.class));
+        step(listener, "Mirror notifications to the Mac", v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())));
+        step(pm.isIgnoringBatteryOptimizations(getPackageName()), "Stay connected in the background", v ->
+                startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
+        step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing and the camera directly", v ->
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
+        step(has(Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS), "Text messages: codes to the Mac, send texts from it", v ->
+                requestPermissions(new String[]{Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, 2));
+        step(has(CallMonitor.permissions()), "Calls: see who's calling, answer or call from the Mac", v -> requestPermissions(CallMonitor.permissions(), 3));
+        step(has(PresenceBeacon.permissions()), "Lock the Mac when you walk away (Bluetooth)", v -> requestPermissions(PresenceBeacon.permissions(), 4));
+        step(has(Manifest.permission.CAMERA), "Use this camera as the Mac's webcam", v -> requestPermissions(new String[]{Manifest.permission.CAMERA}, 5));
+    }
+
+    private boolean has(String... perms) { for (String p : perms) if (checkSelfPermission(p) != 0) return false; return true; }
+
+    private void step(boolean done, String text, View.OnClickListener grant) {
+        Button b = button((done ? "✓  " : "○  ") + text, done ? null : grant);
+        b.setEnabled(!done); setup.addView(b);
+    }
+
+    private static final int PICK_FILE = 9;
+
+    /** A picked file goes through the same path as Android's share sheet → Send to Mac. */
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != PICK_FILE || res != RESULT_OK || data == null) return;
+        java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+        if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
+        else if (data.getData() != null) uris.add(data.getData());
+        if (uris.isEmpty()) return;
+        Intent s = new Intent(this, ClipActivity.class).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (uris.size() == 1) s.setAction(Intent.ACTION_SEND).setType("*/*").putExtra(Intent.EXTRA_STREAM, uris.get(0));
+        else s.setAction(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+        startActivity(s);
+    }
+
+    private LinearLayout row(View a, View b) {
+        LinearLayout r = new LinearLayout(this); r.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        r.addView(a, lp); r.addView(b, new LinearLayout.LayoutParams(lp));
+        return r;
+    }
+
+    private Button tile(String s, View.OnClickListener l) {
+        Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextSize(16);
+        int h = (int) (64 * getResources().getDisplayMetrics().density); b.setMinHeight(h);
+        b.setOnClickListener(l); return b;
+    }
 
     private void pair(String h) {
         String c = code.getText().toString().trim();
@@ -147,6 +201,7 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(req, p, r);
         LinkService s = LinkService.instance;
         if (req == 3 && s != null) s.startCalls();
+        refresh();
     }
 
     private Button button(String s, View.OnClickListener l) {

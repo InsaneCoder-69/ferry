@@ -50,6 +50,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var camera: CameraWindowController?
     lazy var adbCtl = AdbControl(log: { linkLog("adb: " + $0) })
     var hotspotJoin: HotspotJoin?
+    lazy var hub = HubWindowController(link: self)
+    private var isViewLoadedHub = false
+    var isConnected: Bool { session != nil }
+    var hasPairedPhone: Bool { !store.pairs.isEmpty }
+    @objc public func showHub() { hub.show() }
     lazy var qsPicker = QuickSharePicker(receiver: quickShare, ownServiceName: quickShare.serviceName,
                                          post: { [weak self] t, b in self?.post(id: "qssend", title: t, body: b) })
     private var activity: NSObjectProtocol?
@@ -86,6 +91,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         quickShare.onAsk = { [weak self] id, from, summary, pin in self?.askQuickShare(id, from, summary, pin) }
         quickShare.onDone = { [weak self] id, files, text, error in self?.quickShareDone(id, files, text, error) }
         if quickShareOn { quickShare.start() }
+        isViewLoadedHub = true
+        DispatchQueue.main.async { [weak self] in self?.showHub() }      // the one-screen hub greets every launch
 
         center.delegate = self
         let reply = UNTextInputNotificationAction(identifier: "REPLY", title: "Reply", options: [], textInputButtonTitle: "Send", textInputPlaceholder: "Message")
@@ -639,6 +646,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "lockdry" { lockDryRun = true; linkLog("lock dry run on") }
             else if c == "mirror" { openMirror() }
             else if c == "camera" { openCamera() }
+            else if c.hasPrefix("hubsnap:"), let v = hub.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: String(c.dropFirst(8))))
+            }
             else if c == "blestats" { linkLog("ble stats: state=\(ble.state) near=\(ble.isNear().map { "\($0)" } ?? "nil") lastSeen=\(ble.lastSeen.map { "\(Int(-$0.timeIntervalSinceNow))s ago" } ?? "never")") }
             else if c.hasPrefix("qssend:") { qsPicker.run(files: [URL(fileURLWithPath: String(c.dropFirst(7)))], text: nil, autoPick: true) }
             else if c.hasPrefix("qstext:") { qsPicker.run(files: [], text: String(c.dropFirst(7)), autoPick: true) }
@@ -726,6 +736,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     func rebuildMenu() {
+        if isViewLoadedHub { hub.refresh() }
         let on = session != nil
         let img = NSImage(systemSymbolName: on ? "iphone.radiowaves.left.and.right" : "iphone.slash", accessibilityDescription: "Ferry")?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
@@ -734,6 +745,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let m = NSMenu()
         let status = on ? "\(phoneName)" + (battery.isEmpty ? "" : " — \(battery)") : (store.pairs.isEmpty ? "No phone paired" : "Phone not connected")
         m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
+        let open = NSMenuItem(title: "Open Ferry", action: #selector(showHub), keyEquivalent: "0"); open.target = self; m.addItem(open)
         m.addItem(.separator())
         for (t, s, k) in [("Show Phone Screen", #selector(openMirror), "p"), ("Ring Phone", #selector(ring), "r"), ("Send File to Phone…", #selector(sendFiles), "o"),
                           ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Send Text Message…", #selector(sendText), ""),

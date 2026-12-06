@@ -21,6 +21,31 @@ Google's [Android File Transfer](https://www.android.com/filetransfer/) is Intel
 
 It works with any Android phone that offers **File transfer** (MTP) over USB: Samsung, Pixel, OnePlus, Xiaomi, realme, Oppo, Vivo, Motorola, Nothing and the rest.
 
+## Ferry link: your Android phone, built into your Mac
+
+Pair once, and the phone and the Mac work together over Wi-Fi (and USB when it's plugged in). Open Ferry on either device: every feature is one tap or click on its main screen. On the Mac, Ferry is also in the menu bar (⌃⌥F).
+
+| Feature | How |
+|---|---|
+| Notifications | Phone notifications show on the Mac; reply and dismiss from the banner |
+| Clipboard | Copy on the Mac, paste on the phone; send the phone's clipboard to the Mac with one tap |
+| Files | Both ways: drop files on the menu-bar icon, Finder → Services → Send to Phone, or the phone's share sheet |
+| Quick Share | Any Android phone can send files, text and links to the Mac from its Quick Share sheet; the Mac can send to phones in Quick Share receive mode |
+| Phone screen | See the phone on the Mac and control it with mouse and keyboard (USB), or over Wi-Fi with Wireless debugging (bundled scrcpy server) |
+| Camera | The phone's camera in a Mac window; capture it with OBS Virtual Camera to use it as a webcam |
+| Calls and texts | Incoming-call banner with Answer / Decline; call or text from the Mac; SMS one-time codes appear with a Copy button |
+| Hotspot | One click: the phone is asked to turn its hotspot on and the Mac joins it |
+| Ring and battery | Find your phone; its battery level is in the menu |
+| Walk-away lock | The Mac locks when the phone leaves (Bluetooth distance, or the link dropping) |
+
+**Install (no App Store, no Google Play):** download from [the release page](https://github.com/InsaneCoder-69/ferry/releases/tag/link-preview-1).
+- **Android:** open `Ferry.apk` on the phone and allow installing from your browser. Android 13 or newer.
+- **Mac:** unzip `Ferry-mac.zip`, move Ferry to Applications, then open it. The first time, macOS says it can't check the app: go to System Settings → Privacy & Security → Open Anyway. (Ferry isn't notarized; it's signed with a stable self-signed certificate so your permission choices survive updates.)
+
+**Pair:** on the Mac, Open Ferry → Pair a Phone. On the phone, open Ferry, tap your Mac and type the 6-digit code. Then tap each line under Setup on the phone until all show ✓.
+
+**What it can't do (platform limits):** call audio stays on the phone; the camera isn't a system webcam device without a paid Apple account (use OBS); Quick Share to a phone needs that phone's Quick Share screen open.
+
 ## Install
 
 **Easiest: one line in Terminal** (downloads the latest release, puts it in Applications and opens it):
