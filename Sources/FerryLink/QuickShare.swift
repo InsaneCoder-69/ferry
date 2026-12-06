@@ -456,7 +456,10 @@ final class QuickShareConnection {
         if h.int(2) == 2 {                                 // FILE
             guard var f = files[pid], state == .receiving else { throw Err("unexpected file payload") }
             guard offset == f.got, f.got + Int64(body.count) <= f.size else { throw Err("bad file chunk offset") }
-            if !body.isEmpty { f.handle?.write(body); f.got += Int64(body.count) }
+            let tid = "qsr:\(ObjectIdentifier(self).hashValue):\(pid)"
+            if f.got == 0 { TransferBoard.shared.start(tid, name: f.url.lastPathComponent, size: f.size, toPhone: false) }
+            if !body.isEmpty { f.handle?.write(body); f.got += Int64(body.count); TransferBoard.shared.add(tid, bytes: Int64(body.count)) }
+            if flags & 1 == 1 { TransferBoard.shared.end(tid, ok: true) }
             if flags & 1 == 1 {
                 try? f.handle?.close(); f.handle = nil
                 files[pid] = nil
@@ -563,6 +566,7 @@ final class QuickShareConnection {
         // Anything not complete is removed: no half-written file is left looking finished.
         for (_, f) in files { try? f.handle?.close(); if f.handle != nil || state == .receiving { try? FileManager.default.removeItem(at: f.url) } }
         for o in sendQueue { try? o.handle.close() }
+        TransferBoard.shared.endAll(prefix: "qsr:\(ObjectIdentifier(self).hashValue):", ok: false)
         let err = isClient ? (finishError ?? error ?? (state == .done ? nil : "the phone ended the transfer"))
                            : (error ?? (files.isEmpty ? nil : "transfer interrupted"))
         owner.finished(self, files: finishedFiles, text: receivedText.map { (textPayload?.isURL ?? false, $0).1 }, error: err)

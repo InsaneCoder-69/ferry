@@ -114,7 +114,31 @@ final class HubWindowController: NSWindowController {
 
         let hint = NSTextField(labelWithString: "Ferry is also in the menu bar: ⌃⌥F opens it from anywhere.")
         hint.font = .systemFont(ofSize: 11); hint.textColor = .tertiaryLabelColor
-        let stack = NSStackView(views: [top, see, send, phoneRow, auto, recent, hint])
+        transferBar.isIndeterminate = false; transferBar.minValue = 0; transferBar.maxValue = 1; transferBar.controlSize = .small
+        transferBar.widthAnchor.constraint(equalToConstant: 520).isActive = true
+        transferTitle.font = .systemFont(ofSize: 13, weight: .medium); transferTitle.lineBreakMode = .byTruncatingMiddle
+        transferDetail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); transferDetail.textColor = .secondaryLabelColor
+        transferRow.orientation = .vertical; transferRow.alignment = .leading; transferRow.spacing = 4
+        [transferTitle, transferBar, transferDetail].forEach { transferRow.addArrangedSubview($0) }
+        transferRow.isHidden = true
+        TransferBoard.shared.hubChange = { [weak self] f, t, d, toPhone in
+            guard let self else { return }
+            self.transferRow.isHidden = false
+            self.transferTitle.stringValue = (toPhone ? "↑ " : "↓ ") + t
+            self.transferBar.doubleValue = f
+            self.transferDetail.stringValue = String(format: "%.0f%%  ", f * 100) + d
+        }
+        TransferBoard.shared.hubFinish = { [weak self] ok, t in
+            guard let self else { return }
+            self.transferBar.doubleValue = 1
+            self.transferTitle.stringValue = (ok ? "✓ " : "⚠︎ ") + t
+            self.transferDetail.stringValue = ""
+            self.note(t)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                if TransferBoard.shared.isBusy == false { self?.transferRow.isHidden = true }
+            }
+        }
+        let stack = NSStackView(views: [top, transferRow, see, send, phoneRow, auto, recent, hint])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 38, left: 22, bottom: 18, right: 22)
         win.contentView = stack
@@ -153,6 +177,11 @@ final class HubWindowController: NSWindowController {
                                      l.topAnchor.constraint(equalTo: box.topAnchor, constant: 2), l.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -2)])
         return box
     }
+
+    private let transferRow = NSStackView()
+    private let transferBar = NSProgressIndicator()
+    private let transferTitle = NSTextField(labelWithString: "")
+    private let transferDetail = NSTextField(labelWithString: "")
 
     func note(_ text: String) {
         activity.insert((Date(), text), at: 0)

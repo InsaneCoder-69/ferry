@@ -81,10 +81,14 @@ final class QuickSharePicker {
         browser.stop()
         guard r == .alertFirstButtonReturn, let dev = picked else { return }
         linkLog("quick share: sending \(what) to \(dev.name)")
+        let tid = "qss:" + UUID().uuidString
+        let total = files.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
+        if total > 0 { TransferBoard.shared.start(tid, name: files.count == 1 ? files[0].lastPathComponent : "\(files.count) files", size: total, toPhone: true) }
         receiver.send(to: dev.endpoint, files: files, text: text,
             onPin: { [post] pin in post("Sending to \(dev.name)", "PIN \(pin): check it matches the phone, then accept there.") },
-            onProgress: { _ in },
+            onProgress: { p in TransferBoard.shared.progress(tid, done: Int64(p * Double(total))) },
             onDone: { [post] err in
+                TransferBoard.shared.end(tid, ok: err == nil)
                 linkLog("quick share: send to \(dev.name) \(err ?? "done")")
                 post(err == nil ? "Sent to \(dev.name)" : "Not sent to \(dev.name)", err ?? "\(what) arrived on the phone.")
             })

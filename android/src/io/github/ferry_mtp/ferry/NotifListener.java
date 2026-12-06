@@ -13,7 +13,7 @@ import android.util.Log;
 public class NotifListener extends NotificationListenerService {
     static volatile NotifListener instance;
 
-    @Override public void onListenerConnected() { instance = this; }
+    @Override public void onListenerConnected() { instance = this; LinkService.ensure(this); }
     @Override public void onListenerDisconnected() { instance = null; }
 
     static boolean mirrorable(StatusBarNotification sbn) {
