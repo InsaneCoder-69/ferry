@@ -41,6 +41,8 @@ public class MirrorService extends Service {
     private int w, h, rot = -1;
     private boolean stopping, paused;
     private android.os.PowerManager.WakeLock wake;
+    /** Wi-Fi power saving off while the Mac shows the phone: it adds tens of ms (and jitter) to every frame and touch. */
+    private android.net.wifi.WifiManager.WifiLock wifi;
     private String stopReason = "stopped";
 
     private final DisplayManager.DisplayListener rotation = new DisplayManager.DisplayListener() {
@@ -222,6 +224,11 @@ public class MirrorService extends Service {
         if (wake != null && wake.isHeld()) wake.release();
         wake = pm.newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "ferry:mirror");
         wake.acquire(6 * 60 * 60 * 1000L);
+        if (wifi == null) {
+            wifi = getSystemService(android.net.wifi.WifiManager.class).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "ferry:mirror");
+            wifi.setReferenceCounted(false);
+        }
+        wifi.acquire();
         if (LinkService.prefs(this).getBoolean("darkWhileMirrored", true)) dim();
         main.postDelayed(() -> {
             if (paused || stopping || pm.isInteractive()) return;
@@ -279,7 +286,12 @@ public class MirrorService extends Service {
         FerryInput.log("mirror: phone brightness restored");
     }
 
-    private void releaseScreen() { if (wake != null && wake.isHeld()) wake.release(); wake = null; restoreBrightness(this); }
+    private void releaseScreen() {
+        if (wake != null && wake.isHeld()) wake.release();
+        wake = null;
+        if (wifi != null && wifi.isHeld()) wifi.release();
+        restoreBrightness(this);
+    }
 
     void screenWentOff() {
         if (paused || stopping || projection == null) return;

@@ -198,6 +198,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
             mirror?.airControl = phoneInput
         case "log": linkLog("phone: \(m["m"] ?? "")")
+        case "echo_reply":
+            if let ts = m["ts"] as? Int { linkLog(String(format: "link round trip: %.1f ms", (Date().timeIntervalSince1970 * 1_000_000 - Double(ts)) / 1000)) }
         case "battery":
             let lvl = m["level"] as? Int ?? 0
             battery = "\(lvl)%" + ((m["charging"] as? Bool ?? false) ? " charging" : "")
@@ -759,6 +761,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if v.count == 2 { mirror?.latencyTest(v[0], v[1]) }
             }
             else if c.hasPrefix("mirrorsnap:") { mirror?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "mirror_key"]) }
+            else if c == "rtt" { for i in 0..<10 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.2) { [weak self] in
+                self?.session?.send(["t": "echo", "ts": Int(Date().timeIntervalSince1970 * 1_000_000)]) } } }
             else if c == "unlockprobe" { session?.send(["t": "unlock_probe"]) }
             else if c == "lockphone" { session?.send(["t": "in_key", "k": "lock"]) }
             else if c == "mirrorstats" {

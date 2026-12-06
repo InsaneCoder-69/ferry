@@ -30,7 +30,10 @@ public final class LinkServer {
     }
 
     public func start() throws {
-        let l = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: Self.port)!)
+        // No Nagle: clicks and swipes are tiny messages and must leave at once, not wait to be batched.
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let l = try NWListener(using: NWParameters(tls: nil, tcp: tcp), on: NWEndpoint.Port(rawValue: Self.port)!)
         l.service = NWListener.Service(name: macName, type: "_ferrylink._tcp")
         l.stateUpdateHandler = { linkLog("listener: \($0)") }
         l.newConnectionHandler = { [weak self] c in

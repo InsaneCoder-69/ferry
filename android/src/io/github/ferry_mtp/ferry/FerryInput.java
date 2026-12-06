@@ -417,6 +417,7 @@ public class FerryInput extends AccessibilityService {
         FerryInput f = instance;
         if (f == null) return;
         f.h.post(() -> {
+            if (!f.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) { log("unlock probe: phone is not locked, nothing to do"); return; }
             boolean woke = f.wakeDim();
             f.h.postDelayed(() -> {
                 if (f.keypad() == null) f.swipeUp();
