@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import UserNotifications
 import LinkCore
+import Network
 
 // MARK: - Pairing store (file, 0600). TODO: move to the Keychain once the app has a stable signature.
 
@@ -86,7 +87,21 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     /// Called by the app delegate on quit: leaves no HID devices registered on the phone.
-    public func stop() { hid.stopNow() }
+    public func stop() {
+        hid.stopNow()
+        // Quitting: the phone stops mirror and camera at once and retries only slowly until we wake it again.
+        if let s = session { s.send(["t": "bye"]); Thread.sleep(forTimeInterval: 0.2) }
+    }
+
+    /// A one-packet nudge to the phone's last address so it reconnects now (app start, Mac wake, and every 20 s while
+    /// the phone is away), instead of when its own retry timer comes round.
+    private var wakeTimer: Timer?
+    func wakePhone() {
+        guard session == nil, let host = UserDefaults.standard.string(forKey: "phoneHost") else { return }
+        let c = NWConnection(host: NWEndpoint.Host(host), port: 47131, using: .udp)
+        c.start(queue: .global())
+        c.send(content: "ferry-wake".data(using: .utf8), completion: .contentProcessed { _ in c.cancel() })
+    }
 
     public func start() {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in self?.stop() }
@@ -99,6 +114,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self?.post(id: "paired", title: "Paired with \(name)", body: "Your phone will reconnect by itself from now on.")
         } }
         do { try server.start() } catch { linkLog("listen failed: \(error)") }
+        wakePhone()
+        wakeTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.wakePhone() }
         quickShare.onAsk = { [weak self] id, from, summary, pin in self?.askQuickShare(id, from, summary, pin) }
         quickShare.onDone = { [weak self] id, files, text, error in self?.quickShareDone(id, files, text, error) }
         if quickShareOn { quickShare.start() }
@@ -137,6 +154,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.sleeping = false
             linkLog("mac woke")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.wakePhone() }
         }
         // Test hook only: any local process could otherwise ring the phone or send it files.
         // Enable with: defaults write io.github.ferry-mtp.Ferry linkTestHook -bool YES
@@ -156,6 +174,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         dropPartialDownloads()
         session = s
         phoneName = s.peerName
+        if let h = s.peerHost { UserDefaults.standard.set(h, forKey: "phoneHost") }
         lockTimer?.invalidate()
         if activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Phone link")

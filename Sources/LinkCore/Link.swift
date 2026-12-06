@@ -71,6 +71,11 @@ public final class Session {
     private var retainSelf: Session?
     public private(set) var peerId = ""
     public private(set) var peerName = ""
+    /// The phone's address on the network, for waking it later.
+    public var peerHost: String? {
+        if case .hostPort(let h, _) = conn.endpoint { return "\(h)".components(separatedBy: "%").first }
+        return nil
+    }
     public var onMessage: (([String: Any]) -> Void)?
     public var onChunk: ((UInt32, Data) -> Void)?
     /// Screen-mirror frames (type 0x03): flags (1 = stream header, 2 = keyframe) and H.264 Annex B data.

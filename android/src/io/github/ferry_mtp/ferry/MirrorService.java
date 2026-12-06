@@ -201,12 +201,17 @@ public class MirrorService extends Service {
         FerryInput.log("mirror: paused (" + why + "), capture kept for next time");
         send(LinkService.json("mirror_state").put2("state", "off").put2("reason", why));
         notifyState("Ready to show your screen on your Mac");
+        // Kept warm so reopening is instant; after 5 idle minutes let go of the capture completely.
+        main.removeCallbacks(idleStop);
+        main.postDelayed(idleStop, 5 * 60_000);
     }
+    private final Runnable idleStop = () -> { if (paused && !stopping) stop("closed on the Mac for 5 minutes"); };
 
     /** True when it was paused and is now streaming again. */
     boolean resume() {
         if (!paused) return false;
         paused = false;
+        main.removeCallbacks(idleStop);
         userHere = false;
         w = h = 0;
         notifyState("Showing your screen on your Mac");

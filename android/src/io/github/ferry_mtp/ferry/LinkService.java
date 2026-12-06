@@ -59,6 +59,8 @@ public class LinkService extends Service implements Link.Listener {
     private Handler worker;
     private volatile Link link;
     private int backoff = 1000;
+    /** The Mac app quit: retry slowly (it sends a wake when it starts again). */
+    private volatile boolean macQuit;
     private MediaPlayer ringer;
     private final Map<Integer, OutputStream> incoming = new HashMap<>();
     private final Map<Integer, String> incomingNames = new HashMap<>();
@@ -102,7 +104,7 @@ public class LinkService extends Service implements Link.Listener {
         getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(android.net.Network n) {
                 Log.i(TAG, "network available");
-                if (link == null || link.closed) { backoff = 1000; lastDiscovery = 0; worker.removeCallbacksAndMessages(null); worker.post(LinkService.this::connectLoop); }
+                if (link == null || link.closed) { backoff = 1000; macQuit = false; lastDiscovery = 0; worker.removeCallbacksAndMessages(null); worker.post(LinkService.this::connectLoop); }
             }
             @Override public void onLost(android.net.Network n) {
                 Log.i(TAG, "network lost");
@@ -110,6 +112,31 @@ public class LinkService extends Service implements Link.Listener {
             }
         });
         main.postDelayed(this::keepalive, 25_000);
+        startWakeListener();
+    }
+
+    /** The Mac (re)starting or waking sends a UDP "ferry-wake" here: connect at once instead of waiting out the backoff. */
+    static final int WAKE_PORT = 47131;
+    private long lastWake;
+    private void startWakeListener() {
+        Thread t = new Thread(() -> {
+            try (java.net.DatagramSocket ds = new java.net.DatagramSocket(WAKE_PORT)) {
+                byte[] buf = new byte[64];
+                while (!ds.isClosed()) {
+                    java.net.DatagramPacket pk = new java.net.DatagramPacket(buf, buf.length);
+                    ds.receive(pk);
+                    String msg = new String(pk.getData(), 0, pk.getLength(), java.nio.charset.StandardCharsets.UTF_8);
+                    if (!msg.startsWith("ferry-wake") || !isPaired(this)) continue;
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (now - lastWake < 1000 || (link != null && !link.closed)) continue;
+                    lastWake = now;
+                    Log.i(TAG, "wake from the Mac");
+                    backoff = 1000; macQuit = false;
+                    worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop);
+                }
+            } catch (Exception e) { Log.i(TAG, "wake listener ended: " + e); }
+        }, "ferry-wake");
+        t.setDaemon(true); t.start();
     }
 
     @Override public int onStartCommand(Intent i, int flags, int startId) {
@@ -187,7 +214,7 @@ public class LinkService extends Service implements Link.Listener {
             setStatus("Waiting for " + p.getString("macName", "Mac") + " (" + e.getMessage() + ")");
             startDiscovery();
         }
-        backoff = Math.min(backoff * 2, 10_000);
+        backoff = Math.min(backoff * 2, macQuit ? 60_000 : 10_000);
         worker.postDelayed(this::connectLoop, backoff);
     }
 
@@ -309,6 +336,12 @@ public class LinkService extends Service implements Link.Listener {
                 break;
             }
             case "presence_stop": main.post(() -> PresenceBeacon.stop(this)); break;
+            case "bye": {                         // the Mac app is quitting: stop everything, then retry only slowly
+                Log.i(TAG, "Mac app quit");
+                macQuit = true; backoff = 30_000;
+                Link l = link; if (l != null) l.close();
+                break;
+            }
             case "mac_sleep": {                   // the Mac is about to sleep: drop the link now and retry soon after
                 Log.i(TAG, "Mac is going to sleep");
                 backoff = 2000;

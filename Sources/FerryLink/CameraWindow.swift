@@ -66,6 +66,8 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
         bar.onEV = { [weak self] v in self?.ev = v; self?.ctl(["ev": v]) }
         bar.onAELock = { [weak self] on in self?.aeLock = on; self?.ctl(["aelock": on]) }
         bar.onTorch = { [weak self] on in self?.torch = on; self?.ctl(["torch": on]) }
+        bar.onLens = { [weak self] i in self?.pick(index: i) }
+        bar.onFlip = { [weak self] in self?.flipSide() }
         bar.onQuality = { [weak self] res, fps in
             guard let self else { return }
             self.quality = (res, fps)
@@ -97,16 +99,55 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
         if let hit = same.first(where: { abs(($0.element["zoom"] as? Double ?? 0) - zoom) < 0.05 }) ?? same.first(where: { ($0.element["zoom"] as? Double ?? 0) == 0 }) {
             picker.selectItem(at: hit.offset)
         }
+        refreshLenses()
+    }
+
+    /// The lens chips for the side in use, labelled the way a phone camera app labels them.
+    private func refreshLenses() {
+        let sel = picker.indexOfSelectedItem
+        var side = cameras.enumerated().filter { ($0.element["front"] as? Bool ?? false) == front }
+        // A lens the main camera already reaches by zoom (0.6×, 2×) is shown once; odd extra sensors stay in the title-bar menu.
+        let zooms = side.compactMap { $0.element["zoom"] as? Double }.filter { $0 > 0 }
+        side = side.filter { e in
+            let n = (e.element["name"] as? String ?? "").lowercased(), z = e.element["zoom"] as? Double ?? 0
+            if z > 0 || e.offset == side.first?.offset { return true }
+            if n.contains("ultra") { return !zooms.contains { $0 < 1 } }
+            if n.contains("tele") { return !zooms.contains { $0 >= 2 } }
+            return false
+        }
+        let items: [(String, Int)] = side.map { e in
+            let z = e.element["zoom"] as? Double ?? 0, n = (e.element["name"] as? String ?? "").lowercased()
+            let t: String
+            if z > 0 { t = z < 1 ? String(format: "%.1f", z) : String(format: z == z.rounded() ? "%.0f×" : "%.1f×", z) }
+            else if n.contains("ultra") { t = "0.5" } else if n.contains("tele") { t = "Tele" }
+            else { t = "1×" }
+            return (t, e.offset)
+        }.sorted { a, b in
+            func v(_ t: String) -> Double { t == "Tele" ? 5 : Double(t.replacingOccurrences(of: "×", with: "")) ?? 1 }
+            return v(a.0) < v(b.0)
+        }
+        let canFlip = cameras.contains { ($0["front"] as? Bool ?? false) != front } || cameras.isEmpty
+        bar.setLenses(items, selected: sel, canFlip: canFlip)
+    }
+
+    /// Front ↔ back: the first camera of the other side (or the remembered one).
+    @objc func flipSide() {
+        if cameras.isEmpty { pick(index: front ? 0 : 1); return }
+        let want = !front
+        guard let i = cameras.firstIndex(where: { ($0["front"] as? Bool ?? false) == want && ($0["zoom"] as? Double ?? 0) == 0 }) else { return }
+        pick(index: i)
     }
 
     /// Test hooks.
     func control(_ m: [String: Any]) {
         if let z = m["zoom"] as? Double { setZoom(z, fromBar: false); return }
+        if m["flip"] != nil { flipSide(); return }
+        if let i = m["lens"] as? Int { pick(index: i); return }
         ctl(m)
     }
     func clickForTest(x: Double, y: Double) { box.clickAt(CGPoint(x: x * box.bounds.width, y: y * box.bounds.height)) }
     var debugState: String {
-        "live=\(live) cam=\(camId) zoom=\(String(format: "%.2f", zoom)) [\(zmin)–\(zmax)] ev=\(ev) [\(evmin)…\(evmax)] torch=\(torch) aelock=\(aeLock) \(height)p\(fps) frames=\(framesShown) bar=\(bar.debug)"
+        "live=\(live) cam=\(camId) zoom=\(String(format: "%.2f", zoom)) [\(zmin)–\(zmax)] ev=\(ev) [\(evmin)…\(evmax)] torch=\(torch) aelock=\(aeLock) \(height)p\(fps) frames=\(framesShown) bar=\(bar.debug) lenses=\(bar.lensDebug)"
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -127,12 +168,14 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
         for c in list { picker.addItem(withTitle: c["name"] as? String ?? "Camera") }
         if list.isEmpty { picker.addItem(withTitle: "Back camera"); picker.addItem(withTitle: "Front camera") }
         selectCurrent()
+        refreshLenses()
     }
 
     private func selectCurrent() {
         guard let c = choice, let i = cameras.firstIndex(where: { ($0["id"] as? String) == c.id && abs(($0["zoom"] as? Double ?? 0) - c.zoom) < 0.01 })
         else { picker.selectItem(at: cameras.isEmpty ? (front ? 1 : 0) : 0); return }
         picker.selectItem(at: i)
+        front = cameras[i]["front"] as? Bool ?? front
     }
 
     /// Test hook: choose the i-th camera in the list.
@@ -147,7 +190,7 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
         guard i >= 0, i < cameras.count, let id = cameras[i]["id"] as? String else { return }
         let z = cameras[i]["zoom"] as? Double ?? 0
         choice = (id, z)
-        front = cameras[i]["front"] as? Bool ?? false
+        front = cameras[i]["front"] as? Bool ?? false; refreshLenses()
         if live || paused {
             if live, id == camId { setZoom(z > 0 ? z : 1, fromBar: false); return }       // same lens: just zoom
             window?.subtitle = "Switching…"; needKey = true
@@ -174,6 +217,7 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
             let lensChanged = (m["cam"] as? String ?? camId) != camId || !live
             live = true; paused = false
             camId = m["cam"] as? String ?? camId
+            if let f = m["front"] as? Bool { front = f }
             zoom = m["zoom"] as? Double ?? 1; zmin = m["zmin"] as? Double ?? 1; zmax = m["zmax"] as? Double ?? 1
             ev = m["ev"] as? Int ?? 0; evmin = m["evmin"] as? Int ?? 0; evmax = m["evmax"] as? Int ?? 0; evstep = m["evstep"] as? Double ?? 0
             torch = m["torch"] as? Bool ?? false; aeLock = m["aelock"] as? Bool ?? false
@@ -355,7 +399,7 @@ final class CameraView: NSView {
         CATransaction.commit()
         if let b = bar {
             let w = min(bounds.width - 16, b.fittingSize.width)
-            b.frame = NSRect(x: (bounds.width - w) / 2, y: 10, width: w, height: 34)
+            b.frame = NSRect(x: (bounds.width - w) / 2, y: 10, width: w, height: b.preferredHeight)
         }
     }
 }
@@ -367,6 +411,14 @@ final class CameraControlBar: NSVisualEffectView {
     var onAELock: ((Bool) -> Void)?
     var onTorch: ((Bool) -> Void)?
     var onQuality: ((Int, Int) -> Void)?
+    var onLens: ((Int) -> Void)?
+    var onFlip: (() -> Void)?
+    private let flipButton = NSButton(image: NSImage(systemSymbolName: "arrow.triangle.2.circlepath.camera", accessibilityDescription: "Switch front / back camera")!, target: nil, action: nil)
+    private let lensChips = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: nil, action: nil)
+    private var lensIndex: [Int] = []
+    private var lensRow = NSStackView()
+    /// Two rows when there are lenses to choose (lens chips above, the rest below).
+    var preferredHeight: CGFloat { lensRow.isHidden ? 34 : 62 }
     private let zoomLabel = NSButton(title: "1×", target: nil, action: nil)
     private let zoomSlider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
     private let evIcon = NSImageView(image: NSImage(systemSymbolName: "sun.max", accessibilityDescription: "Exposure")!)
@@ -394,9 +446,16 @@ final class CameraControlBar: NSVisualEffectView {
         lockButton.action = #selector(lockTapped); lockButton.toolTip = "Lock exposure"
         torchButton.action = #selector(torchTapped); torchButton.toolTip = "Phone flashlight"
         qualityPop.controlSize = .small; qualityPop.target = self; qualityPop.action = #selector(qualityPicked); qualityPop.toolTip = "Picture quality"
-        let st = NSStackView(views: [zoomLabel, zoomSlider, evIcon, evSlider, lockButton, torchButton, qualityPop])
-        st.spacing = 8; st.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
-        st.setCustomSpacing(14, after: zoomSlider); st.setCustomSpacing(14, after: torchButton)
+        flipButton.bezelStyle = .inline; flipButton.isBordered = false; flipButton.contentTintColor = .white
+        flipButton.target = self; flipButton.action = #selector(flipTapped); flipButton.toolTip = "Switch between the phone's front and back camera"
+        lensChips.controlSize = .small; lensChips.segmentStyle = .capsule; lensChips.target = self; lensChips.action = #selector(lensPicked)
+        lensChips.toolTip = "Which lens of the phone to use"
+        lensRow = NSStackView(views: [flipButton, lensChips]); lensRow.spacing = 10
+        let row = NSStackView(views: [zoomLabel, zoomSlider, evIcon, evSlider, lockButton, torchButton, qualityPop])
+        row.spacing = 8
+        let st = NSStackView(views: [lensRow, row]); st.orientation = .vertical; st.spacing = 4
+        st.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        row.setCustomSpacing(14, after: zoomSlider); row.setCustomSpacing(14, after: torchButton)
         zoomSlider.widthAnchor.constraint(equalToConstant: 96).isActive = true
         evSlider.widthAnchor.constraint(equalToConstant: 64).isActive = true
         zoomLabel.widthAnchor.constraint(equalToConstant: 38).isActive = true
@@ -447,6 +506,20 @@ final class CameraControlBar: NSVisualEffectView {
         let snapped = abs(z - 1) < 0.04 ? 1 : z                 // a gentle detent at 1×
         setZoom(snapped); onZoom?(snapped)
     }
+    /// Lens chips for the side in use (e.g. 0.6 · 1× · 2× · Tele); `items` are (title, index in the window's camera list).
+    func setLenses(_ items: [(String, Int)], selected: Int?, canFlip: Bool) {
+        flipButton.isHidden = !canFlip
+        lensIndex = items.map { $0.1 }
+        lensChips.segmentCount = items.count
+        for (i, it) in items.enumerated() { lensChips.setLabel(it.0, forSegment: i); lensChips.setWidth(0, forSegment: i) }
+        lensChips.isHidden = items.count < 2
+        lensRow.isHidden = lensChips.isHidden && !canFlip
+        if let sel = selected, let i = lensIndex.firstIndex(of: sel) { lensChips.selectedSegment = i } else { lensChips.selectedSegment = -1 }
+        needsLayout = true; superview?.needsLayout = true
+    }
+    var lensDebug: String { (0..<lensChips.segmentCount).map { (lensChips.selectedSegment == $0 ? "*" : "") + (lensChips.label(forSegment: $0) ?? "") }.joined(separator: ",") + (flipButton.isHidden ? "" : " flip") }
+    @objc private func lensPicked() { let i = lensChips.selectedSegment; if i >= 0, i < lensIndex.count { onLens?(lensIndex[i]) } }
+    @objc private func flipTapped() { onFlip?() }
     @objc private func zoomReset() { setZoom(1); onZoom?(1) }
     @objc private func evMoved() {
         let v = Int(evSlider.doubleValue.rounded())
