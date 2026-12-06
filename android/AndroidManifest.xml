@@ -15,9 +15,14 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
+    <queries><package android:name="com.android.settings" /></queries>
 
     <application android:label="Ferry" android:icon="@drawable/ic_ferry" android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
@@ -43,6 +48,9 @@
         </activity>
         <activity android:name=".MirrorActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".CameraActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name=".CameraService" android:exported="false" android:foregroundServiceType="camera" />
         <service android:name=".MirrorService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />
         <receiver android:name=".SmsReceiver" android:exported="true"

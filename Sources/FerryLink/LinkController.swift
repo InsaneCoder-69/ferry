@@ -47,7 +47,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
     var lockDryRun = false
     var shown: [String: String] = [:]     // notification key -> content already shown on the Mac
     var mirror: MirrorWindowController?
+    var camera: CameraWindowController?
+    lazy var adbCtl = AdbControl(log: { linkLog("adb: " + $0) })
+    var hotspotJoin: HotspotJoin?
     let hid = UsbHid()     // one controller for the whole app: two would fight over the same AOA HID ids
+    let quickShare = QuickShareReceiver()
+    var quickShareOn: Bool {
+        get { !UserDefaults.standard.bool(forKey: "quickShareOff") }
+        set { UserDefaults.standard.set(!newValue, forKey: "quickShareOff") }
+    }
+    var lastQuickShare: String?
     let center = UNUserNotificationCenter.current()
     var lockWhenAway: Bool {
         get { UserDefaults.standard.bool(forKey: "lockWhenAway") }
@@ -68,12 +77,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
             self?.post(id: "paired", title: "Paired with \(name)", body: "Your phone will reconnect by itself from now on.")
         } }
         do { try server.start() } catch { linkLog("listen failed: \(error)") }
+        quickShare.onAsk = { [weak self] id, from, summary, pin in self?.askQuickShare(id, from, summary, pin) }
+        quickShare.onDone = { [weak self] id, files, text, error in self?.quickShareDone(id, files, text, error) }
+        if quickShareOn { quickShare.start() }
 
         center.delegate = self
         let reply = UNTextInputNotificationAction(identifier: "REPLY", title: "Reply", options: [], textInputButtonTitle: "Send", textInputPlaceholder: "Message")
         center.setNotificationCategories([
             UNNotificationCategory(identifier: "PHONE_REPLY", actions: [reply], intentIdentifiers: [], options: [.customDismissAction]),
             UNNotificationCategory(identifier: "PHONE", actions: [], intentIdentifiers: [], options: [.customDismissAction]),
+            UNNotificationCategory(identifier: "QS", actions: [UNNotificationAction(identifier: "ACCEPT", title: "Accept", options: []),
+                                                             UNNotificationAction(identifier: "DECLINE", title: "Decline", options: [.destructive])],
+                                   intentIdentifiers: [], options: [.customDismissAction]),
             UNNotificationCategory(identifier: "OTP", actions: [UNNotificationAction(identifier: "COPY", title: "Copy Code", options: [])], intentIdentifiers: [], options: []),
         ])
         center.requestAuthorization(options: [.alert, .sound]) { ok, e in linkLog("notification auth: \(ok) \(e.map { "\($0)" } ?? "")") }
@@ -100,12 +115,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
         lockTimer?.invalidate()
         s.onMessage = { [weak self] m in DispatchQueue.main.async { self?.handle(m) } }
         s.onChunk = { [weak self] id, data in DispatchQueue.main.async { self?.chunk(id, data) } }
-        s.onVideo = { [weak self] flags, data in DispatchQueue.main.async { self?.mirror?.video(flags: flags, data: data) } }
+        s.onVideo = { [weak self] flags, data in DispatchQueue.main.async {
+            if flags & 4 != 0 { self?.camera?.video(flags: flags & 3, data: data) } else { self?.mirror?.video(flags: flags, data: data) }
+        } }
         if mirror != nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
+        if let c = camera { s.send(["t": "camera_start", "front": c.front]) }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
             guard let self, self.session === s else { return }
             self.session = nil; self.battery = ""
-            self.mirror?.phoneGone()
+            self.mirror?.phoneGone(); self.camera?.phoneGone()
             self.dropPartialDownloads()
             self.rebuildMenu()
             self.armLock()
@@ -166,6 +184,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
             linkLog("file received: \(f.1.lastPathComponent) (\(got) bytes)")
             post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
         case "mirror_state": mirror?.phoneState(m)
+        case "camera_state": camera?.phoneState(m)
         case "otp":
             guard let code = m["code"] as? String else { return }
             let c = UNMutableNotificationContent()
@@ -275,6 +294,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
                                        send: { [weak self] msg in self?.session?.send(msg) },
                                        onClosed: { [weak self] in self?.mirror = nil })
         mirror = m
+        if adbCtl.isConnected { m.adb = adbCtl; m.adbSize = adbSize }
         m.show()
         session?.send(["t": "mirror_start"])
     }
@@ -295,6 +315,135 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
     }
 
     @objc func toggleLock() { lockWhenAway.toggle(); rebuildMenu() }
+
+    // MARK: phone camera
+
+    @objc func openCamera() {
+        if let c = camera { c.showWindow(nil); NSApp.activate(ignoringOtherApps: true); return }
+        let c = CameraWindowController(send: { [weak self] msg in self?.session?.send(msg) }, onClosed: { [weak self] in self?.camera = nil })
+        camera = c
+        c.start(front: false)
+    }
+
+    // MARK: phone hotspot
+
+    /// Android won't let an app switch the hotspot on, so the phone is asked to (a notification, or its settings screen
+    /// opened directly), and the Mac joins the network as soon as it appears. Hold ⌥ to re-enter the network details.
+    @objc func joinHotspot() {
+        var creds = HotspotJoin.saved()
+        if creds == nil || NSEvent.modifierFlags.contains(.option) {
+            NSApp.activate(ignoringOtherApps: true)
+            guard let (ssid, pw) = HotspotJoin.askCredentials(defaultSSID: creds?.ssid ?? phoneName), !ssid.isEmpty else { return }
+            HotspotJoin.save(ssid: ssid, password: pw)
+            creds = (ssid, pw)
+        }
+        guard let (ssid, pw) = creds else { return }
+        if let i = HotspotJoin.wifiInterface(), HotspotJoin.currentSSID(interface: i) == ssid {
+            return post(id: "hotspot", title: "Already on \(ssid)", body: "This Mac is using your phone's hotspot.")
+        }
+        session?.send(["t": "hotspot_prompt"])
+        post(id: "hotspot", title: "Turn on your phone's hotspot", body: "Ferry joins \(ssid) as soon as it appears (up to 2 minutes).")
+        let j = HotspotJoin()
+        hotspotJoin = j
+        j.join(ssid: ssid, password: pw, timeout: 120, log: { linkLog("hotspot: " + $0) }) { [weak self] ok, msg in
+            self?.hotspotJoin = nil
+            self?.post(id: "hotspot", title: ok ? "Connected to \(ssid)" : "Couldn't join \(ssid)", body: msg)
+        }
+    }
+
+    // MARK: Wi-Fi control (adb)
+
+    var adbSize: (Int, Int)?
+
+    /// Mouse and keyboard control without the USB cable, through Android's Wireless debugging. Needs adb on the Mac.
+    @objc func wifiControl() {
+        NSApp.activate(ignoringOtherApps: true)
+        guard AdbControl.adbPath() != nil else {
+            let a = NSAlert(); a.messageText = "Control over Wi-Fi needs adb"
+            a.informativeText = "Install Android's platform tools (for example: brew install android-platform-tools), then try again."
+            a.runModal(); return
+        }
+        let a = NSAlert()
+        a.messageText = "Control \(phoneName.isEmpty ? "your phone" : phoneName) over Wi-Fi"
+        a.informativeText = "On the phone: Settings → Developer options → Wireless debugging → on.\nAddress: the IP address & port shown there.\nFirst time only: tap \"Pair device with pairing code\" and enter its code and address below."
+        func field(_ y: CGFloat, _ ph: String, _ v: String = "") -> NSTextField {
+            let f = NSTextField(frame: NSRect(x: 0, y: y, width: 300, height: 24)); f.placeholderString = ph; f.stringValue = v; return f
+        }
+        let addr = field(64, "Address, e.g. 192.168.1.20:41235", UserDefaults.standard.string(forKey: "adbHost") ?? "")
+        let code = field(32, "Pairing code (first time only)"), pairAddr = field(0, "Pairing address (first time only)")
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 88)); [addr, code, pairAddr].forEach(box.addSubview)
+        a.accessoryView = box
+        a.addButton(withTitle: "Connect"); a.addButton(withTitle: "Cancel")
+        if adbCtl.isConnected { a.addButton(withTitle: "Disconnect") }
+        a.window.initialFirstResponder = addr
+        let r = a.runModal()
+        if r == .alertThirdButtonReturn { adbCtl.disconnect(); mirror?.adb = nil; rebuildMenu(); return }
+        guard r == .alertFirstButtonReturn else { return }
+        let host = addr.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty else { return }
+        let connect = { [weak self] in self?.adbConnect(host) }
+        if !code.stringValue.isEmpty && !pairAddr.stringValue.isEmpty {
+            adbCtl.pair(hostPort: pairAddr.stringValue.trimmingCharacters(in: .whitespaces), code: code.stringValue.trimmingCharacters(in: .whitespaces)) { [weak self] ok, msg in
+                if ok { connect() } else { self?.post(id: "adb", title: "Pairing failed", body: msg) }
+            }
+        } else { connect() }
+    }
+
+    func adbConnect(_ host: String) {
+        adbCtl.connect(host: host) { [weak self] ok, msg in
+            guard let self else { return }
+            guard ok else { return self.post(id: "adb", title: "Couldn't connect over Wi-Fi", body: msg) }
+            UserDefaults.standard.set(host, forKey: "adbHost")
+            self.adbCtl.screenSize { size in
+                self.adbSize = size
+                self.mirror?.adbSize = size; self.mirror?.adb = self.adbCtl
+                linkLog("adb: connected \(host), screen \(size.map { "\($0.0)x\($0.1)" } ?? "?")")
+                self.rebuildMenu()
+                self.post(id: "adb", title: "Controlling the phone over Wi-Fi", body: "Open Show Phone Screen; the mouse and keyboard work without the cable.")
+            }
+        }
+    }
+
+    @objc func toggleQuickShare() {
+        quickShareOn.toggle()
+        if quickShareOn { quickShare.start() } else { quickShare.stop() }
+        rebuildMenu()
+    }
+
+    // MARK: Quick Share
+
+    func askQuickShare(_ id: String, _ from: String, _ summary: String, _ pin: String) {
+        lastQuickShare = id
+        let c = UNMutableNotificationContent()
+        c.title = "\(from) wants to send you \(summary.contains(",") ? "files" : summary)"
+        c.body = (summary.contains(",") ? summary + "\n" : "") + "PIN \(pin): check it matches the phone. Click to accept."
+        c.categoryIdentifier = "QS"
+        c.userInfo = ["qs": id]
+        c.sound = .default
+        center.add(UNNotificationRequest(identifier: "qs:" + id, content: c, trigger: nil))
+    }
+
+    func quickShareDone(_ id: String, _ files: [URL], _ text: String?, _ error: String?) {
+        center.removeDeliveredNotifications(withIdentifiers: ["qs:" + id])
+        if let error, files.isEmpty, text == nil {
+            linkLog("quick share: failed (\(error))")
+            if error != "cancelled by the sender" { post(id: "qsdone", title: "Quick Share didn't finish", body: error) }
+            return
+        }
+        if let text {
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+            let c = UNMutableNotificationContent()
+            let isURL = URL(string: text)?.scheme?.hasPrefix("http") == true
+            c.title = isURL ? "Link received: copied" : "Text received: copied"
+            c.body = String(text.prefix(120)) + (isURL ? "\nClick to open it." : "")
+            if isURL { c.userInfo = ["openURL": text] }
+            center.add(UNNotificationRequest(identifier: "qstext", content: c, trigger: nil))
+        }
+        if !files.isEmpty {
+            post(id: "file:" + files[0].path, title: files.count == 1 ? "Received with Quick Share" : "Received \(files.count) files with Quick Share",
+                 body: files.map(\.lastPathComponent).joined(separator: ", "))
+        }
+    }
 
     func armLock() {
         guard lockWhenAway else { return }
@@ -347,6 +496,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
             else if c == "menu" { showMenu() }
             else if c == "lockdry" { lockDryRun = true; linkLog("lock dry run on") }
             else if c == "mirror" { openMirror() }
+            else if c == "camera" { openCamera() }
+            else if c == "cameraclose" { camera?.close() }
+            else if c == "cameraswitch" { camera?.switchCamera() }
+            else if c == "camerastats" { linkLog("camera stats: open=\(camera != nil) shown=\(camera?.framesShown ?? 0) size=\(camera?.streamSize ?? .zero) front=\(camera?.front ?? false) subtitle=\(camera?.window?.subtitle ?? "")") }
+            else if c.hasPrefix("camerasnap:") { camera?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "camera_key"]) }
+            else if c.hasPrefix("adbconnect:") { adbConnect(String(c.dropFirst(11))) }
+            else if c == "adbdisconnect" { adbCtl.disconnect(); mirror?.adb = nil }
+            else if c.hasPrefix("adbtap:"), let m = mirror {        // adbtap:x,y picture coords → mirror's adb path (forced)
+                let v = c.dropFirst(7).split(separator: ",").compactMap { Double($0) }
+                if v.count == 2 { m.testAdbTap(v[0], v[1]) }
+            }
+            else if c == "hotspotprompt" { session?.send(["t": "hotspot_prompt"]) }
+            else if c == "hotspotssid" { let i = HotspotJoin.wifiInterface(); linkLog("hotspot test: if=\(i ?? "nil") ssid=\(i.flatMap { HotspotJoin.currentSSID(interface: $0) } ?? "nil")") }
+            else if c == "qsaccept" || c == "qsdecline", let id = lastQuickShare { quickShare.respond(id, accept: c == "qsaccept") }
             else if c.hasPrefix("vtap:"), let m = mirror {        // vtap:x,y in picture coordinates, through the rotation mapping
                 let v = c.dropFirst(5).split(separator: ",").compactMap { Double($0) }
                 if v.count == 2 { let p = m.naturalPoint(v[0], v[1]); hid.touch(true, p.x, p.y)
@@ -425,14 +588,23 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
         m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
         m.addItem(.separator())
         for (t, s, k) in [("Show Phone Screen", #selector(openMirror), "p"), ("Ring Phone", #selector(ring), "r"), ("Send File to Phone…", #selector(sendFiles), "o"),
-                          ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Send Text Message…", #selector(sendText), "")] {
+                          ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Send Text Message…", #selector(sendText), ""),
+                          ("Use Phone Camera", #selector(openCamera), "")] {
             let i = NSMenuItem(title: t, action: on ? s : nil, keyEquivalent: k); i.target = self; m.addItem(i)
         }
+        let hs = NSMenuItem(title: "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
+        hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
+        m.addItem(hs)
+        let wc = NSMenuItem(title: adbCtl.isConnected ? "Control Phone over Wi-Fi ✓" : "Control Phone over Wi-Fi…", action: #selector(wifiControl), keyEquivalent: "")
+        wc.target = self; m.addItem(wc)
         m.addItem(.separator())
         let f = NSMenuItem(title: "Browse Phone Files (USB)…", action: #selector(openFiles), keyEquivalent: ""); f.target = self; m.addItem(f)
         let p = NSMenuItem(title: "Pair New Phone…", action: #selector(pair), keyEquivalent: ""); p.target = self; m.addItem(p)
         let l = NSMenuItem(title: "Lock Mac When Phone Leaves", action: #selector(toggleLock), keyEquivalent: ""); l.target = self
         l.state = lockWhenAway ? .on : .off; m.addItem(l)
+        let q = NSMenuItem(title: "Receive with Quick Share", action: #selector(toggleQuickShare), keyEquivalent: ""); q.target = self
+        q.state = quickShareOn ? .on : .off; q.toolTip = "Android phones on this Wi-Fi can send files to this Mac from their Quick Share sheet. You accept each one."
+        m.addItem(q)
         m.addItem(.separator())
         let hint = NSMenuItem(title: "Open This Menu From Anywhere", action: nil, keyEquivalent: "f")
         hint.keyEquivalentModifierMask = [.control, .option]; m.addItem(hint)
@@ -459,6 +631,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate {
             } else if r.actionIdentifier == UNNotificationDismissActionIdentifier {
                 session?.send(["t": "dismiss", "key": key])
             }
+        } else if let qs = r.notification.request.content.userInfo["qs"] as? String {
+            // Clicking the banner itself counts as accepting, like AirDrop's banner.
+            let accept = r.actionIdentifier == "ACCEPT" || r.actionIdentifier == UNNotificationDefaultActionIdentifier
+            quickShare.respond(qs, accept: accept)
+        } else if let url = r.notification.request.content.userInfo["openURL"] as? String, let u = URL(string: url) {
+            NSWorkspace.shared.open(u)
         } else if let code = r.notification.request.content.userInfo["otp"] as? String,
                   r.actionIdentifier == "COPY" || r.actionIdentifier == UNNotificationDefaultActionIdentifier {
             NSPasteboard.general.clearContents()

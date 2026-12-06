@@ -190,7 +190,7 @@ public class LinkService extends Service implements Link.Listener {
         l.close();
         if (link == l) link = null;
         dropPartialFiles();
-        main.post(() -> MirrorService.stop("Mac disconnected"));
+        main.post(() -> { MirrorService.stop("Mac disconnected"); CameraService.stop("Mac disconnected"); });
         setStatus("Disconnected from " + l.macName);
     }
 
@@ -263,6 +263,14 @@ public class LinkService extends Service implements Link.Listener {
             case "mirror_start": main.post(this::askMirror); break;
             case "mirror_stop": main.post(() -> MirrorService.stop("closed on the Mac")); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
+            case "hotspot_prompt": main.post(() -> {
+                if (HotspotHelper.isHotspotOn(this)) { send(json("hotspot_state").put2("on", true)); return; }
+                HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
+                openFromBackground(HotspotHelper.settingsIntent(this), 104);
+            }); break;
+            case "camera_start": main.post(() -> askCamera(m.optBoolean("front", false))); break;
+            case "camera_stop": main.post(() -> CameraService.stop("closed on the Mac")); break;
+            case "camera_key": { CameraService cs = CameraService.instance; if (cs != null) cs.requestKeyframe(); break; }
             case "sms_send": main.post(() -> sendSms(m.optString("to"), m.optString("text"), m.optInt("id"))); break;
             default: break;
         }
@@ -350,7 +358,25 @@ public class LinkService extends Service implements Link.Listener {
                 .setContentTitle(prefs(this).getString("macName", "Your Mac") + " wants to show your screen")
                 .setContentText("Tap to choose whether to share it").setContentIntent(pi).setAutoCancel(true)
                 .setTimeoutAfter(60_000).build());
-        if (!android.provider.Settings.canDrawOverlays(this)) { Log.i(TAG, "mirror: consent via the notification (no overlay permission)"); return; }
+        openFromBackground(ask, MIRROR_ASK);
+    }
+
+    private void askCamera(boolean front) {
+        if (CameraService.instance != null) { CameraService.instance.requestKeyframe(); return; }
+        send(json("camera_state").put2("state", "asking"));
+        Intent go = new Intent(this, CameraActivity.class).putExtra("front", front).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getSystemService(NotificationManager.class).notify(CAMERA_ASK, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.ic_menu_camera)
+                .setContentTitle(prefs(this).getString("macName", "Your Mac") + " wants to use this phone's camera")
+                .setContentText("Tap to start").setAutoCancel(true).setTimeoutAfter(60_000)
+                .setContentIntent(PendingIntent.getActivity(this, 7, go, PendingIntent.FLAG_IMMUTABLE)).build());
+        openFromBackground(go, CAMERA_ASK);
+    }
+    static final int CAMERA_ASK = 105;
+
+    /** Opens an activity from the background when "Display over other apps" allows it; else the posted notification stays. */
+    private void openFromBackground(Intent ask, int notifId) {
+        if (!android.provider.Settings.canDrawOverlays(this)) { Log.i(TAG, "consent via the notification (no overlay permission)"); return; }
         // Since Android 15 the overlay exemption from background-start limits needs a visible overlay window,
         // so show a 1-pixel transparent one for as long as it takes to open the consent screen.
         android.view.WindowManager wm = getSystemService(android.view.WindowManager.class);
@@ -363,7 +389,7 @@ public class LinkService extends Service implements Link.Listener {
         try { wm.addView(dot, lp); } catch (Exception e) { Log.w(TAG, "mirror: overlay failed: " + e); return; }
         main.postDelayed(() -> {
             try { startActivity(ask); Log.i(TAG, "mirror: consent screen opened directly");
-                  getSystemService(NotificationManager.class).cancel(MIRROR_ASK); }
+                  getSystemService(NotificationManager.class).cancel(notifId); }
             catch (Exception e) { Log.i(TAG, "mirror: direct open failed (" + e + ")"); }
             main.postDelayed(() -> { try { wm.removeView(dot); } catch (Exception ignored) { } }, 1500);
         }, 150);

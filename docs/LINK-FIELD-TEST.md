@@ -124,3 +124,23 @@ Same phone and Mac, home Wi-Fi, USB-C cable.
 | Tap on a permission switch | PASS over USB HID | realme ignores `adb shell input tap` there; real HID touches work |
 | USB wedge | Found and fixed | killing Ferry without unregistering, then re-registering the same HID ids, stopped all control requests and took adb offline for ~15 min until a port reset. Fixed: random ids per run, unregister on quit |
 | SMS one-time code to the Mac, Send Text Message | Built, not yet tested | needs the SMS permission and a real code SMS |
+
+
+## 2026-12-06, Phases 3 and 4
+
+Same phone and Mac. Phase 4 was done without the paid Apple Developer account; see the table for what that changes.
+
+| Feature | Result | Notes |
+|---|---|---|
+| Quick Share receive: Mac appears in the phone's Quick Share sheet | PASS | mDNS `_FC9F5ED42C8A._tcp`, listed as a laptop named after the Mac. The phone needs Bluetooth on to show the sheet's device list |
+| UKEY2 handshake + PIN | PASS | same 4-digit PIN on phone and Mac (3 runs) |
+| Text / link received | PASS | goes to the Mac clipboard; links get "click to open" |
+| File received | PASS | 3 MB random file, SHA-256 identical, saved to ~/Downloads |
+| Decline | PASS | phone shows "Declined", nothing written |
+| Phone camera in a Mac window | PASS | back 1280×720, ~30 fps; switch to front camera works; closing the window stops the camera on the phone |
+| Camera as a system webcam (CMIO extension) | Not possible for free | system extensions need a paid team's entitlement. Free route: OBS Window Capture of the Phone Camera window, then OBS Virtual Camera |
+| Control over Wi-Fi (adb) | PASS: connect, screen size, persistent shell | tested with `adb tcpip` on the LAN (same transport as Wireless debugging). Taps were not sent because the phone was in use |
+| Join phone hotspot | Built; Mac half partly tested | macOS hides the current SSID from `networksetup` (returns nothing), so success falls back to "networksetup silent + interface has an address". Not run end to end: it would drop the Mac's Wi-Fi |
+| Stable code signature (free) | PASS | `scripts/make-signing-identity.sh` makes a self-signed "Ferry Self-Signed" identity in its own keychain; `bundle.sh` uses it. Designated requirement is now the certificate, so macOS privacy grants survive rebuilds. Gatekeeper still asks once ("Open Anyway") |
+| BLE wake of the phone | Not feasible | macOS apps can't advertise service data (Quick Share's FE2C wake beacon); presence stays on the Wi-Fi link |
+| Phone calls through the Mac (HFP) | Not feasible | macOS has no public API for a third-party app to act as a hands-free unit |

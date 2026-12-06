@@ -1,0 +1,207 @@
+import AppKit
+import Foundation
+import Security
+
+/// Joins this Mac to the Android phone's Wi-Fi hotspot.
+///
+/// The SSID lives in UserDefaults; the password lives in the login Keychain.
+/// All system calls go through /usr/sbin/networksetup with an argument array,
+/// never a shell string. This file logs nothing itself: callers pass a log closure.
+final class HotspotJoin {
+
+    private static let defaultsKey = "hotspotSSID"
+    private static let keychainService = "io.github.ferry-mtp.hotspot"
+    private static let networksetupPath = "/usr/sbin/networksetup"
+
+    // MARK: - Saved credentials
+
+    /// The saved SSID and its password, or nil if either is missing.
+    static func saved() -> (ssid: String, password: String)? {
+        guard let ssid = UserDefaults.standard.string(forKey: defaultsKey), !ssid.isEmpty,
+              let password = keychainPassword(for: ssid) else { return nil }
+        return (ssid, password)
+    }
+
+    /// Saves the password to the login Keychain and the SSID to UserDefaults.
+    /// Returns false (and saves nothing) if the Keychain write fails.
+    @discardableResult
+    static func save(ssid: String, password: String) -> Bool {
+        let identity: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: ssid,
+        ]
+        // Remove any older item for this service and account. Not-found is fine.
+        SecItemDelete(identity as CFDictionary)
+
+        var item = identity
+        item[kSecValueData as String] = Data(password.utf8)
+        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { return false }
+
+        UserDefaults.standard.set(ssid, forKey: defaultsKey)
+        return true
+    }
+
+    private static func keychainPassword(for ssid: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: ssid,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    // MARK: - networksetup helpers
+
+    /// Runs networksetup and returns its exit status and its output (stdout and stderr together).
+    private static func runNetworksetup(_ arguments: [String]) -> (status: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: networksetupPath)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+            try process.run()
+        } catch {
+            return (-1, error.localizedDescription)
+        }
+        // Read to EOF before waiting so the child cannot block on a full pipe.
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    /// The BSD device name of the Wi-Fi port (e.g. "en0"), or nil if there is none.
+    /// True when the interface has an IPv4 address (ipconfig getifaddr prints nothing otherwise).
+    static func hasAddress(_ iface: String) -> Bool {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/ipconfig"); p.arguments = ["getifaddr", iface]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = Pipe()
+        guard (try? p.run()) != nil else { return false }
+        p.waitUntilExit()
+        return !(String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func wifiInterface() -> String? {
+        // Output is blocks of "Hardware Port: X" followed by "Device: Y" lines.
+        let output = runNetworksetup(["-listallhardwareports"]).output
+        var inWiFiBlock = false
+        for line in output.components(separatedBy: .newlines) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("Hardware Port:") {
+                inWiFiBlock = (text == "Hardware Port: Wi-Fi")
+            } else if inWiFiBlock, text.hasPrefix("Device:") {
+                let device = text.dropFirst("Device:".count).trimmingCharacters(in: .whitespaces)
+                return device.isEmpty ? nil : device
+            }
+        }
+        return nil
+    }
+
+    /// The network the interface is associated with, or nil.
+    /// When not connected, networksetup prints "You are not associated with an AirPort network."
+    static func currentSSID(interface: String) -> String? {
+        let output = runNetworksetup(["-getairportnetwork", interface]).output
+        let prefix = "Current Wi-Fi Network:"
+        for line in output.components(separatedBy: .newlines) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix(prefix) {
+                let name = text.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+                return name.isEmpty ? nil : name
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Joining
+
+    /// Tries to join \`ssid\` until it succeeds or \`timeout\` seconds pass.
+    /// Runs on a background queue. \`log\` is called on that queue; \`completion\` on the main queue.
+    func join(ssid: String, password: String, timeout: TimeInterval,
+              log: @escaping (String) -> Void,
+              completion: @escaping (Bool, String) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            func finish(_ ok: Bool, _ message: String) {
+                DispatchQueue.main.async { completion(ok, message) }
+            }
+
+            // The password must never reach the log: mask it in anything we print.
+            func redact(_ text: String) -> String {
+                password.isEmpty ? text : text.replacingOccurrences(of: password, with: "********")
+            }
+
+            guard let iface = HotspotJoin.wifiInterface() else {
+                finish(false, "This Mac has no Wi-Fi interface to join the hotspot with.")
+                return
+            }
+            let deadline = Date().addingTimeInterval(timeout)
+
+            while true {
+                log("Joining \"\(ssid)\" on \(iface)...")
+                log("networksetup -setairportnetwork \(iface) \"\(ssid)\" ********")
+                let result = HotspotJoin.runNetworksetup(["-setairportnetwork", iface, ssid, password])
+                let text = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { log(redact(text)) }
+                if result.status != 0 { log("networksetup exited with status \(result.status)") }
+
+                // networksetup can exit 0 even when it fails, so the SSID check is the real test.
+                let current = HotspotJoin.currentSSID(interface: iface)
+                if current == ssid {
+                    finish(true, "Joined \(ssid)")
+                    return
+                }
+                // Recent macOS hides the network name from networksetup (location privacy), so current is nil even when
+                // joined. Then trust a silent, successful networksetup plus an address on the interface.
+                if current == nil, result.status == 0, text.isEmpty {
+                    Thread.sleep(forTimeInterval: 4)
+                    if HotspotJoin.hasAddress(iface) {
+                        finish(true, "Joined \(ssid)")
+                        return
+                    }
+                }
+                if Date() >= deadline {
+                    finish(false, "Could not join \(ssid) within \(Int(timeout)) seconds. Check the name and password, and that the phone's hotspot is on.")
+                    return
+                }
+                Thread.sleep(forTimeInterval: 3)
+            }
+        }
+    }
+
+    // MARK: - Asking the user
+
+    /// Shows an alert asking for the hotspot name and password.
+    /// Must be called on the main thread. Returns nil if cancelled or either field is empty.
+    static func askCredentials(defaultSSID: String?) -> (String, String)? {
+        dispatchPrecondition(condition: .onQueue(.main))
+
+        let alert = NSAlert()
+        alert.messageText = "Join phone hotspot"
+        alert.informativeText = "Enter the network name and password shown on your phone's hotspot screen."
+        alert.addButton(withTitle: "Join")
+        alert.addButton(withTitle: "Cancel")
+
+        // Accessory view: name field on top, password field below, laid out by hand.
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 56))
+        let nameField = NSTextField(frame: NSRect(x: 0, y: 34, width: 300, height: 22))
+        nameField.stringValue = defaultSSID ?? ""
+        nameField.placeholderString = "Network name"
+        let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 22))
+        passwordField.placeholderString = "Password"
+        container.addSubview(nameField)
+        container.addSubview(passwordField)
+        alert.accessoryView = container
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+
+        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = passwordField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !password.isEmpty else { return nil }
+        return (name, password)
+    }
+}

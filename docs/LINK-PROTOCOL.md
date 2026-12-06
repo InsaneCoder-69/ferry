@@ -42,7 +42,7 @@ The plaintext's first byte is its type:
 
 - `0x01`: a UTF-8 JSON message.
 - `0x02`: a file chunk, `u32 fileId ‖ data` (at most 256 KiB of data).
-- `0x03`: a screen-mirror video frame, phone → Mac: `u8 flags ‖ u64 ptsMicros ‖ H.264 Annex B`. flags: 1 = stream header (SPS + PPS), 2 = keyframe.
+- `0x03`: a screen-mirror video frame, phone → Mac: `u8 flags ‖ u64 ptsMicros ‖ H.264 Annex B`. flags: 1 = stream header (SPS + PPS), 2 = keyframe, 4 = camera stream (phone as webcam) rather than the screen.
 
 ## Messages (`"t"` field)
 
@@ -62,6 +62,11 @@ The plaintext's first byte is its type:
 | `mirror_start` | Mac→phone | Mac's mirror window opened. The phone asks the user (Android requires consent per session) |
 | `mirror_stop` | Mac→phone | window closed |
 | `mirror_key` | Mac→phone | decoder lost sync: resend the stream header and a keyframe |
+| `camera_start` | Mac→phone | `front` (bool). Phone opens the camera (permission asked once) and streams 1280×720 H.264, video flag 4 |
+| `camera_stop` / `camera_key` | Mac→phone | stop the camera / resend header and keyframe |
+| `camera_state` | phone→Mac | `state`: asking / on / off; `rot` sensor orientation (degrees); `front`; `reason` when off |
+| `hotspot_prompt` | Mac→phone | ask the user to turn the hotspot on: notification, and the tethering screen opened directly when "Display over other apps" is allowed |
+| `hotspot_state` | phone→Mac | `on`: true when the hotspot is already on (best effort) |
 | `mirror_state` | phone→Mac | `state`: `asking`, `on` (with `w`, `h`, `rot` = Surface.ROTATION_*), `off` (with `reason`) |
 | `otp` | phone→Mac | `code`, `from`: a one-time code read from an incoming SMS |
 | `sms_send` | Mac→phone | `to`, `text`, `id` |

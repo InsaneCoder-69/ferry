@@ -143,10 +143,60 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         win.addTitlebarAccessoryViewController(acc)
     }
 
-    @objc func back() { hid.button(0x224) }
-    @objc func home() { hid.button(0x223) }
+    @objc func back() { if useAdb { adb?.key(4) } else { hid.button(0x224) } }
+    @objc func home() { if useAdb { adb?.key(3) } else { hid.button(0x223) } }
+
+    // MARK: Wi-Fi control (adb), used when no USB cable gives HID control
+
+    /// Set by LinkController after "Control Phone over Wi-Fi" connects; adbSize is the display size in its natural orientation.
+    var adb: AdbControl? { didSet { updateSubtitle() } }
+    var adbSize: (Int, Int)?
+    private var lastAdbMove = Date.distantPast
+    private var useAdb: Bool { !hid.available && adb?.isConnected == true && adbSize != nil }
+
+    /// One touch API for both transports. p is in the phone's natural orientation (0...1).
+    private func touch(_ down: Bool, _ p: CGPoint, move: Bool = false) {
+        guard useAdb, let (w, h) = adbSize, let adb else { return hid.touch(down, p.x, p.y, move: move) }
+        if move && down {                           // each adb input event costs a process on the phone: cap the rate
+            guard Date().timeIntervalSince(lastAdbMove) > 0.04 else { return }
+            lastAdbMove = Date()
+        }
+        // adb input takes pixels in the current orientation: undo the natural mapping.
+        let (vx, vy): (Double, Double)
+        switch rotation {
+        case 1: (vx, vy) = (p.y, 1 - p.x)
+        case 2: (vx, vy) = (1 - p.x, 1 - p.y)
+        case 3: (vx, vy) = (1 - p.y, p.x)
+        default: (vx, vy) = (p.x, p.y)
+        }
+        let (cw, ch) = rotation % 2 == 1 ? (h, w) : (w, h)
+        adb.touch(down: down, x: Int(vx * Double(cw - 1)), y: Int(vy * Double(ch - 1)), move: move && down)
+    }
+
+    /// Test hook: a tap at picture coordinates through the adb path.
+    func testAdbTap(_ vx: Double, _ vy: Double) {
+        guard let adb, let (w, h) = adbSize else { return linkLog("adb tap: not connected") }
+        let (cw, ch) = rotation % 2 == 1 ? (h, w) : (w, h)
+        let x = Int(vx * Double(cw - 1)), y = Int(vy * Double(ch - 1))
+        adb.touch(down: true, x: x, y: y, move: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { adb.touch(down: false, x: x, y: y, move: false) }
+        linkLog("adb tap \(x),\(y) of \(cw)x\(ch)")
+    }
+
+    /// Keyboard over adb: printable text goes as \`input text\`, a few editing keys as key events.
+    private func adbKey(_ e: NSEvent) {
+        guard let adb else { return }
+        let codes: [UInt16: Int] = [51: 67, 117: 112, 36: 66, 76: 66, 53: 4, 48: 61, 123: 21, 124: 22, 125: 20, 126: 19]
+        if e.modifierFlags.contains(.command) {
+            if let c = ["v": 279, "c": 278, "x": 277][e.charactersIgnoringModifiers ?? ""] { adb.key(c) }
+            return
+        }
+        if let k = codes[e.keyCode] { adb.key(k); return }
+        if let s = e.characters, !s.isEmpty, s.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) { adb.text(s) }
+    }
     /// realme's launcher ignores the HID app-switch key (KEY_APPSELECT reaches Android but does nothing), so send Alt+Tab.
     @objc func recents() {
+        if useAdb { adb?.key(187); return }
         hid.keyboard(0x04, [0x2B])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.hid.keyboard(0, []) }
     }
@@ -159,7 +209,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     private func updateSubtitle() {
         let control = hid.available ? "Mouse and keyboard control the phone"
-                                    : "Plug in the USB cable to control the phone from the Mac"
+                    : adb?.isConnected == true ? "Controlling the phone over Wi-Fi (adb)"
+                    : "Plug in the USB cable (or use Control Phone over Wi-Fi) to control the phone from the Mac"
         window?.subtitle = phoneState + " · " + control
     }
 
@@ -261,9 +312,9 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         endScroll()
         let p = phonePoint(view.convert(e.locationInWindow, from: nil))
         switch phase {
-        case 0: touching = true; hid.touch(true, p.x, p.y)
-        case 1: if touching { hid.touch(true, p.x, p.y, move: true) }
-        default: if touching { touching = false; hid.touch(false, p.x, p.y) }
+        case 0: touching = true; touch(true, p)
+        case 1: if touching { touch(true, p, move: true) }
+        default: if touching { touching = false; touch(false, p) }
         }
     }
 
@@ -279,18 +330,18 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             if e.phase == .ended || e.momentumPhase == .ended { return }
             let p = view.convert(e.locationInWindow, from: nil)
             scrollStart = p; scrollPoint = p
-            let q = phonePoint(p); hid.touch(true, q.x, q.y)
+            touch(true, phonePoint(p))
         }
         guard var p = scrollPoint else { return }
         p.x += dx; p.y -= dy               // view y grows upwards; natural scrolling already matches finger direction
         // Out of room: lift and put the finger back where the gesture started, like a second swipe.
         if p.y < 4 || p.y > b.height - 4 || p.x < 4 || p.x > b.width - 4 {
-            let q = phonePoint(scrollPoint!); hid.touch(false, q.x, q.y)
+            touch(false, phonePoint(scrollPoint!))
             p = scrollStart
-            let r = phonePoint(p); hid.touch(true, r.x, r.y)
+            touch(true, phonePoint(p))
         }
         scrollPoint = p
-        let q = phonePoint(p); hid.touch(true, q.x, q.y, move: true)
+        touch(true, phonePoint(p), move: true)
         scrollEnd?.invalidate()
         let gestureOver = e.momentumPhase == .ended || (e.phase == .ended && e.momentumPhase == [])
         let wait: TimeInterval = e.momentumPhase == .ended ? 0 : (gestureOver ? 0.08 : (e.phase == [] && e.momentumPhase == [] ? 0.15 : 0.5))
@@ -301,11 +352,12 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         scrollEnd?.invalidate(); scrollEnd = nil
         guard let p = scrollPoint else { return }
         scrollPoint = nil
-        let q = phonePoint(p); hid.touch(false, q.x, q.y)
+        touch(false, phonePoint(p))
     }
 
     func key(_ e: NSEvent, down: Bool) {
         if e.type == .flagsChanged { sendKeys(e.modifierFlags); return }
+        if useAdb { if down { adbKey(e) }; return }
         guard !e.isARepeat, let k = HidKeys.map[e.keyCode] else { return }   // Android repeats held keys itself
         if down { if !keysDown.contains(k) { keysDown.append(k) } } else { keysDown.removeAll { $0 == k } }
         sendKeys(e.modifierFlags)
@@ -323,7 +375,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     func releaseAll() {
         if !keysDown.isEmpty { keysDown = []; hid.keyboard(0, []) }
         endScroll()
-        if touching { touching = false; hid.touch(false, 0, 0) }
+        if touching { touching = false; touch(false, .zero) }
     }
 
     func windowDidResignKey(_ n: Notification) { releaseAll() }

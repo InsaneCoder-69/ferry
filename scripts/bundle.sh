@@ -34,7 +34,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSLocalNetworkUsageDescription</key><string>Ferry connects to your paired Android phone on this network for clipboard, notifications and files.</string>
-    <key>NSBonjourServices</key><array><string>_ferrylink._tcp</string></array>
+    <key>NSBonjourServices</key><array><string>_ferrylink._tcp</string><string>_FC9F5ED42C8A._tcp</string></array>
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 The $NAME authors.</string>
 </dict>
 </plist>
@@ -52,7 +52,15 @@ for big in icon_512x512@2x.png icon_512x512.png; do
 done
 rm -rf "$ICONSET"
 
-codesign --force --sign - --options runtime "$APP"
+# A stable self-signed identity (scripts/make-signing-identity.sh) keeps macOS privacy grants across updates;
+# without one, sign ad hoc as before.
+KC="$HOME/.ferry-signing/ferry-signing.keychain-db"
+if [ -f "$KC" ]; then
+    security unlock-keychain -p "$(cat "$HOME/.ferry-signing/keychain-password")" "$KC"
+    codesign --force --sign "Ferry Self-Signed" --keychain "$KC" --options runtime "$APP"
+else
+    codesign --force --sign - --options runtime "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 
 echo "binary: $(stat -f %z "$APP/Contents/MacOS/$NAME") bytes"
