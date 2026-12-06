@@ -388,7 +388,7 @@ final class BrowserOutlineView: NSOutlineView {
     var onDragHover: ((Bool) -> Void)?
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let op = super.draggingEntered(sender)
-        if (sender.draggingSource as? NSView) !== self { onDragHover?(true) }
+        if sender.draggingSource == nil { onDragHover?(true) }
         return op
     }
     override func draggingExited(_ sender: NSDraggingInfo?) {

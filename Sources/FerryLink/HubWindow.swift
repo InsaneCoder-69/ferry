@@ -123,7 +123,7 @@ final class HubWindowController: NSWindowController {
         transferRow.isHidden = true
         TransferBoard.shared.hubChange = { [weak self] f, t, d, toPhone in
             guard let self else { return }
-            self.transferRow.isHidden = false
+            if self.transferRow.isHidden { self.transferRow.isHidden = false; self.fitWindow() }
             self.transferTitle.stringValue = (toPhone ? "↑ " : "↓ ") + t
             self.transferBar.doubleValue = f
             self.transferDetail.stringValue = String(format: "%.0f%%  ", f * 100) + d
@@ -135,15 +135,32 @@ final class HubWindowController: NSWindowController {
             self.transferDetail.stringValue = ""
             self.note(t)
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
-                if TransferBoard.shared.isBusy == false { self?.transferRow.isHidden = true }
+                if TransferBoard.shared.isBusy == false { self?.transferRow.isHidden = true; self?.fitWindow() }
             }
         }
         let stack = NSStackView(views: [top, transferRow, see, send, phoneRow, auto, recent, hint])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 38, left: 22, bottom: 18, right: 22)
+        // Nothing in the window may be squeezed: when a row appears or the Recent list grows, the window grows instead.
+        stack.setClippingResistancePriority(.required, for: .vertical)
+        stack.setHuggingPriority(.required, for: .vertical)
         win.contentView = stack
-        win.center()
         refresh()
+        fitWindow()
+        win.center()
+    }
+
+    /// Sizes the window to its content, keeping its top edge where it is.
+    private func fitWindow() {
+        guard let win = window, let v = win.contentView else { return }
+        v.layoutSubtreeIfNeeded()
+        let h = v.fittingSize.height
+        guard h > 0 else { return }
+        let old = win.frame
+        var f = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: win.contentRect(forFrameRect: old).width, height: h))
+        guard abs(f.height - old.height) > 0.5 else { return }
+        f.origin = NSPoint(x: old.minX, y: old.maxY - f.height)
+        win.setFrame(f, display: true, animate: win.isVisible)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -218,6 +235,7 @@ final class HubWindowController: NSWindowController {
             let l = NSTextField(labelWithString: "\(f.string(from: d))   \(t)"); l.font = .systemFont(ofSize: 12); l.lineBreakMode = .byTruncatingTail
             activityStack.addArrangedSubview(l)
         }
+        fitWindow()
     }
 
     func show() { refresh(); showWindow(nil); NSApp.activate(ignoringOtherApps: true) }

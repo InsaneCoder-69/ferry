@@ -40,6 +40,10 @@ public class FerryInput extends AccessibilityService {
         instance = this;
         Log.i(TAG, "input: control service on");
         LinkService.ensure(this);
+        LinkService.prefs(this).edit().putBoolean("inputWasOn", true).apply();
+        getSystemService(android.app.NotificationManager.class).cancel(LinkService.INPUT_ASK);
+        LinkService ls = LinkService.instance;
+        if (ls != null && ls.mirrorAfterInput) { ls.mirrorAfterInput = false; new android.os.Handler(getMainLooper()).postDelayed(ls::askMirror, 600); }
         LinkService s = LinkService.instance;
         if (s != null) s.send(LinkService.json("input_state").put2("on", true));
         MainActivity.refreshIfVisible();

@@ -359,6 +359,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     func phoneState(_ m: [String: Any]) {
         switch m["state"] as? String {
+        case "needs_control": phoneState = "Turn on “Ferry: use from Mac” on the phone. Android switched it off; mirroring starts by itself after."
         case "asking": phoneState = airControl ? "Starting…" : "Allow sharing on your phone"
         case "on":
             phoneState = "Live"

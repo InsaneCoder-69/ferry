@@ -400,7 +400,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                       let jar = Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else {
                     linkLog("mirror: over Wi-Fi (phone control \(self.phoneInput ? "on" : "off"))")
                     self.session?.send(["t": "mirror_start"])
-                    if !self.phoneInput && !self.hid.available { self.session?.send(["t": "input_setup"]) }
+                    // A 0.4.5+ phone brings up its control switch itself before asking to share; older ones need the nudge.
+                    if !self.phoneInput && !self.hid.available && self.phoneAppOld { self.session?.send(["t": "input_setup"]) }
                     return
                 }
                 let sc = ScrcpyControl(adbPath: adb, serial: serial, serverJar: jar, version: "5.0.1", video: true, log: { linkLog("mirror scrcpy: " + $0) })
@@ -734,6 +735,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "sleepsim" { sleeping = true; session?.send(["t": "mac_sleep"]); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.sleeping = false } }
             else if c == "cameraclose" { camera?.close() }
             else if c.hasPrefix("camerapick:"), let i = Int(c.dropFirst(11)) { camera?.pick(index: i) }
+            else if c.hasPrefix("camctl:"), let d = String(c.dropFirst(7)).data(using: .utf8),
+                    let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { camera?.control(o) }
+            else if c.hasPrefix("camclick:") {
+                let v = c.dropFirst(9).split(separator: ",").compactMap { Double($0) }
+                if v.count == 2 { camera?.clickForTest(x: v[0], y: v[1]) }
+            }
+            else if c == "showhub" { showHub() }
+            else if c == "camstate" { linkLog("camera: " + (camera?.debugState ?? "closed")) }
             else if c == "camerastats" { linkLog("camera stats: open=\(camera != nil) shown=\(camera?.framesShown ?? 0) size=\(camera?.streamSize ?? .zero) front=\(camera?.front ?? false) subtitle=\(camera?.window?.subtitle ?? "")") }
             else if c.hasPrefix("camerasnap:") { camera?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "camera_key"]) }
             else if c.hasPrefix("adbconnect:") { adbConnect(String(c.dropFirst(11))) }
