@@ -23,18 +23,18 @@ public class MirrorActivity extends Activity {
                 : m.createScreenCaptureIntent();
         FerryInput.expectConsentUntil = android.os.SystemClock.uptimeMillis() + 15_000;   // the control service presses Start
         startActivityForResult(ask, 1);
-        Log.i(LinkService.TAG, "mirror: asking for consent");
+        FerryInput.log("mirror: asking for consent");
     }
 
     @Override protected void onDestroy() { if (asking == this) asking = null; super.onDestroy(); }
 
     @Override protected void onActivityResult(int req, int result, Intent data) {
         FerryInput.expectConsentUntil = 0;
-        Log.i(LinkService.TAG, "mirror: consent result " + result);
+        FerryInput.log("mirror: consent result " + result);
         if (result == RESULT_OK && data != null) {
             startForegroundService(new Intent(this, MirrorService.class).putExtra("code", result).putExtra("data", data));
         } else {
-            Log.i(LinkService.TAG, "mirror: declined on the phone");
+            FerryInput.log("mirror: declined on the phone");
             LinkService s = LinkService.instance;
             if (s != null) s.send(LinkService.json("mirror_state").put2("state", "off").put2("reason", "declined"));
         }

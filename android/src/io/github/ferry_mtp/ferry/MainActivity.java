@@ -119,6 +119,14 @@ public class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); visible = this; refresh(); discover(); }
     @Override protected void onPause() { super.onPause(); visible = null; stopDiscover(); }
 
+    /** Straight to Ferry's own switch in Accessibility; the full list if this phone has no such page. */
+    private void openInputSwitch() {
+        try {
+            startActivity(new Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+                    .putExtra(Intent.EXTRA_COMPONENT_NAME, new ComponentName(this, FerryInput.class).flattenToString()));
+        } catch (Exception e) { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+    }
+
     void refresh() {
         if (status != null) {
             boolean on = LinkService.status.startsWith("Connected");
@@ -133,7 +141,7 @@ public class MainActivity extends Activity {
         boolean listener = getSystemService(android.app.NotificationManager.class)
                 .isNotificationListenerAccessGranted(new ComponentName(this, NotifListener.class));
         step(FerryInput.on(), "Use this phone from the Mac over Wi-Fi (Accessibility → Ferry: use from Mac)", v ->
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                openInputSwitch());
         step(listener, "Mirror notifications to the Mac", v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())));
         step(pm.isIgnoringBatteryOptimizations(getPackageName()), "Stay connected in the background", v ->
