@@ -52,7 +52,7 @@ public class MirrorService extends Service {
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public int onStartCommand(Intent i, int flags, int startId) {
-        if (i != null && "stop".equals(i.getAction())) { stopReason = "stopped on phone"; stopSelf(); return START_NOT_STICKY; }
+        if (i != null && "stop".equals(i.getAction())) { LinkService.macWantsMirror = false; stopReason = "stopped on phone"; stopSelf(); return START_NOT_STICKY; }
         if (i == null || projection != null) return START_NOT_STICKY;
         PendingIntent stop = PendingIntent.getService(this, 4, new Intent(this, MirrorService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
         startForeground(3, new Notification.Builder(this, LinkService.CH_LINK)
@@ -65,7 +65,16 @@ public class MirrorService extends Service {
             Intent data = i.getParcelableExtra("data", Intent.class);
             projection = getSystemService(MediaProjectionManager.class).getMediaProjection(i.getIntExtra("code", 0), data);
             projection.registerCallback(new MediaProjection.Callback() {
-                @Override public void onStop() { FerryInput.log("mirror: projection stopped by Android"); stopReason = "phone stopped sharing"; stopSelf(); }
+                @Override public void onStop() {
+                    // Android ends screen sharing when the phone locks; it comes back by itself once the phone is
+                    // unlocked (LinkService restarts it). A stop with the phone awake and unlocked is the user's own Stop.
+                    boolean locked = getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()
+                            || !getSystemService(android.os.PowerManager.class).isInteractive();
+                    FerryInput.log("mirror: projection stopped by Android" + (locked ? " (phone locked)" : ""));
+                    stopReason = locked ? "phone locked" : "phone stopped sharing";
+                    if (!locked) LinkService.macWantsMirror = false;
+                    stopSelf();
+                }
             }, main);
             getSystemService(DisplayManager.class).registerDisplayListener(rotation, main);
             reconfigureIfNeeded();

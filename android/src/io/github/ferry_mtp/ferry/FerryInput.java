@@ -26,6 +26,10 @@ public class FerryInput extends AccessibilityService {
     static volatile FerryInput instance;
     /** Set just before Ferry itself asks for screen sharing; the prompt is accepted only inside this window. */
     static volatile long expectConsentUntil;
+    /** Set when the Mac asked for the hotspot; Settings was opened and the switch gets turned on. */
+    static volatile long expectHotspotUntil;
+    /** Set when Android asks to confirm a Ferry update the Mac sent. */
+    static volatile long expectInstallUntil;
 
     private final Handler h = new Handler(Looper.getMainLooper());
 
@@ -53,11 +57,78 @@ public class FerryInput extends AccessibilityService {
     // ------------------------------------------------------------------ the screen-share prompt
 
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
-        if (SystemClock.uptimeMillis() > expectConsentUntil) return;
+        long now = SystemClock.uptimeMillis();
         if (getPackageName().equals(String.valueOf(e.getPackageName()))) return;
-        h.removeCallbacks(accept);
-        h.postDelayed(accept, 120);      // let the dialog finish laying out
+        if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
+        if (now < expectHotspotUntil) { h.removeCallbacks(hotspot); h.postDelayed(hotspot, 250); }
+        if (now < expectInstallUntil) { h.removeCallbacks(install); h.postDelayed(install, 150); }
     }
+
+    // ------------------------------------------------------------------ hotspot from the Mac
+
+    /** Android lets no app switch the hotspot on, so Ferry does what a finger would: Settings → hotspot → on. */
+    static void hotspotOn(android.content.Context c) {
+        if (instance == null) { log("hotspot: control service off, asking on the phone"); return; }
+        if (c.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) log("hotspot: phone is locked, Settings opens after unlock");
+        expectHotspotUntil = SystemClock.uptimeMillis() + 15_000;
+        instance.hotspotSteps = 0;
+    }
+
+    private int hotspotSteps;
+    private final Runnable hotspot = () -> {
+        if (SystemClock.uptimeMillis() > expectHotspotUntil) return;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || !String.valueOf(root.getPackageName()).contains("settings")) return;
+        java.util.regex.Pattern hs = java.util.regex.Pattern.compile("(?i).*hotspot.*");
+        // A switch on a row that says "hotspot": turn it on.
+        AccessibilityNodeInfo sw = find(root, n -> n.isCheckable() && rowMatches(n, hs));
+        if (sw != null) {
+            if (!sw.isChecked()) {
+                AccessibilityNodeInfo c = sw; while (c != null && !c.isClickable()) c = c.getParent();
+                boolean ok = c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                log("hotspot: switched on in Settings: " + ok);
+            } else log("hotspot: already on");
+            expectHotspotUntil = 0;
+            int back = hotspotSteps + 1;
+            for (int i = 0; i < back; i++) h.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_BACK), 900 + i * 250L);
+            return;
+        }
+        // Otherwise open the hotspot page (e.g. Tethering → Personal hotspot).
+        if (hotspotSteps < 2) {
+            AccessibilityNodeInfo row = find(root, n -> n.getText() != null && hs.matcher(n.getText()).matches(), true);
+            if (row != null && row.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { hotspotSteps++; log("hotspot: opened " + row.getText()); }
+        }
+    };
+
+    /** n, or a row around it (up to 3 levels), mentions the pattern. */
+    private static boolean rowMatches(AccessibilityNodeInfo n, java.util.regex.Pattern p) {
+        AccessibilityNodeInfo c = n;
+        for (int i = 0; i < 4 && c != null; i++, c = c.getParent()) {
+            if (find(c, x -> (x.getText() != null && p.matcher(x.getText()).matches())
+                    || (x.getContentDescription() != null && p.matcher(x.getContentDescription()).matches())) != null) return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ Ferry's own updates
+
+    private final Runnable install = () -> {
+        if (SystemClock.uptimeMillis() > expectInstallUntil) return;
+        for (AccessibilityWindowInfo w : getWindows()) {
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root == null || !String.valueOf(root.getPackageName()).contains("packageinstaller")) continue;
+            if (!mentions(root, "Ferry")) continue;
+            for (String t : new String[]{"Update", "Install", "Update anyway"}) {
+                AccessibilityNodeInfo b = key(root, t);
+                if (b != null) {
+                    boolean ok = b.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                    log("update: pressed \"" + t + "\" on Android's install prompt: " + ok);
+                    if (ok) expectInstallUntil = 0;
+                    return;
+                }
+            }
+        }
+    };
 
     private int acceptTries;
     private final Runnable accept = () -> {

@@ -358,13 +358,14 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     func phoneState(_ m: [String: Any]) {
         switch m["state"] as? String {
-        case "asking": phoneState = "Allow sharing on your phone"
+        case "asking": phoneState = airControl ? "Starting…" : "Allow sharing on your phone"
         case "on":
             phoneState = "Live"
             if let r = m["rot"] as? Int { rotation = r }
             if let c = m["ctl"] as? Bool { airControl = c }
         case "off":
-            phoneState = "Not sharing" + ((m["reason"] as? String).map { " (\($0))" } ?? "")
+            phoneState = m["reason"] as? String == "phone locked" ? "Phone locked: the picture comes back when it's unlocked"
+                       : "Not sharing" + ((m["reason"] as? String).map { " (\($0))" } ?? "")
             view.display.flushAndRemoveImage()
             needKey = true
         default: break

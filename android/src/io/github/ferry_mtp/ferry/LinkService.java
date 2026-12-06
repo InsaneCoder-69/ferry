@@ -196,7 +196,7 @@ public class LinkService extends Service implements Link.Listener {
         main.post(this::startCalls);
         try { l.run(this); } catch (Exception e) { Log.i(TAG, "session ended: " + e); }
         l.close();
-        if (link == l) link = null;
+        if (link == l) { link = null; macWantsMirror = false; }
         dropPartialFiles();
         main.post(() -> { MirrorService.stop("Mac disconnected"); CameraService.stop("Mac disconnected"); CallMonitor.stop(this); PresenceBeacon.stop(this); });
         setStatus("Disconnected from " + l.macName);
@@ -303,17 +303,18 @@ public class LinkService extends Service implements Link.Listener {
             case "dismiss": NotifListener.dismiss(m.optString("key")); break;
             case "file": openIncoming(m.optInt("id"), m.optString("name", "file"), m.optLong("size", -1)); break;
             case "file_end": closeIncoming(m.optInt("id")); break;
-            case "mirror_start": main.post(this::askMirror); break;
+            case "mirror_start": macWantsMirror = true; main.post(this::askMirror); break;
             case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y")); break;
             case "in_key": FerryInput.key(m.optString("k")); break;
             case "in_text": FerryInput.text(m.optString("s")); break;
             case "unlock": FerryInput.unlock(m.optString("code")); break;
             case "input_setup": main.post(this::openInputSetup); break;
-            case "mirror_stop": main.post(() -> MirrorService.pause("closed on the Mac")); break;
+            case "mirror_stop": macWantsMirror = false; main.post(() -> MirrorService.pause("closed on the Mac")); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
             case "hotspot_prompt": main.post(() -> {
                 if (HotspotHelper.isHotspotOn(this)) { send(json("hotspot_state").put2("on", true)); return; }
-                HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
+                if (FerryInput.on()) FerryInput.hotspotOn(this);
+                else HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
             case "camera_start": main.post(() -> askCamera(m.optBoolean("front", false), m.optString("cam", null), (float) m.optDouble("zoom", 0))); break;
@@ -457,9 +458,22 @@ public class LinkService extends Service implements Link.Listener {
         @Override public void onReceive(Context c, Intent i) {
             sendLock();
             if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) { MirrorService ms = MirrorService.instance; if (ms != null) ms.screenWentOff(); }
-            if (Intent.ACTION_USER_PRESENT.equals(i.getAction())) { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); }
+            boolean unlocked = Intent.ACTION_USER_PRESENT.equals(i.getAction()) || (Intent.ACTION_SCREEN_ON.equals(i.getAction())
+                    && !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked());
+            if (unlocked) {
+                MirrorService ms = MirrorService.instance;
+                if (ms != null) ms.requestKeyframe();
+                else if (macWantsMirror && link != null) {
+                    // Android stopped sharing when the phone locked: start again now that it is unlocked.
+                    FerryInput.log("mirror: phone unlocked, sharing the screen again");
+                    main.postDelayed(() -> { if (macWantsMirror && MirrorService.instance == null) askMirror(); }, 400);
+                }
+            }
         }
     };
+
+    /** The Mac's mirror window is open (it asked for the screen and hasn't closed). */
+    static volatile boolean macWantsMirror;
 
     void sendLock() {
         android.app.KeyguardManager km = getSystemService(android.app.KeyguardManager.class);
