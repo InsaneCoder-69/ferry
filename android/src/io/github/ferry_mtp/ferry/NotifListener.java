@@ -23,8 +23,55 @@ public class NotifListener extends NotificationListenerService {
                 && sbn.isClearable();
     }
 
+    // ------------------------------------------------------------------ live status (timers, rides, deliveries)
+
+    /** An ongoing notification worth seeing on the Mac: a running clock, a progress bar, or a "live" category. */
+    static boolean live(StatusBarNotification sbn) {
+        Notification n = sbn.getNotification();
+        String p = sbn.getPackageName();
+        if (p.equals("io.github.ferry_mtp.ferry") || p.equals("android") || p.equals("com.android.systemui")) return false;
+        if ((n.flags & Notification.FLAG_ONGOING_EVENT) == 0 && (n.flags & Notification.FLAG_FOREGROUND_SERVICE) == 0) return false;
+        String c = n.category == null ? "" : n.category;
+        if (c.equals(Notification.CATEGORY_TRANSPORT) || c.equals(Notification.CATEGORY_CALL) || c.equals(Notification.CATEGORY_SERVICE)
+                || c.equals(Notification.CATEGORY_SYSTEM) || c.equals(Notification.CATEGORY_STATUS)) return false;
+        if (n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return false;
+        boolean promoted = android.os.Build.VERSION.SDK_INT >= 36 && (n.flags & 0x40000 /* FLAG_PROMOTED_ONGOING */) != 0;
+        boolean clock = n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER);
+        boolean progress = n.extras.getInt(Notification.EXTRA_PROGRESS_MAX) > 0 || n.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE);
+        boolean kind = c.equals(Notification.CATEGORY_STOPWATCH) || c.equals(Notification.CATEGORY_NAVIGATION)
+                || c.equals(Notification.CATEGORY_PROGRESS) || c.equals(Notification.CATEGORY_WORKOUT) || c.equals(Notification.CATEGORY_ALARM)
+                || c.equals(Notification.CATEGORY_LOCATION_SHARING);
+        return promoted || clock || kind || (progress && (n.flags & Notification.FLAG_FOREGROUND_SERVICE) == 0);
+    }
+
+    private static final java.util.Map<String, String> liveSent = new java.util.HashMap<>();
+    private static final java.util.Map<String, Long> liveAt = new java.util.HashMap<>();
+
+    private void sendLive(LinkService s, StatusBarNotification sbn) {
+        Notification n = sbn.getNotification();
+        Bundle x = n.extras;
+        CharSequence title = x.getCharSequence(Notification.EXTRA_TITLE), text = x.getCharSequence(Notification.EXTRA_TEXT);
+        if (title == null && text == null) return;
+        int max = x.getInt(Notification.EXTRA_PROGRESS_MAX), cur = x.getInt(Notification.EXTRA_PROGRESS);
+        boolean clock = x.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER), down = x.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN);
+        String sig = title + "|" + text + "|" + (max > 0 ? cur * 20 / max : -1) + "|" + clock + n.when + down;
+        long now = android.os.SystemClock.uptimeMillis();
+        // Rides and downloads update many times a second: send a change, but at most every 2 s.
+        if (sig.equals(liveSent.get(sbn.getKey())) || (now - liveAt.getOrDefault(sbn.getKey(), 0L) < 2000 && !resending)) return;
+        liveSent.put(sbn.getKey(), sig); liveAt.put(sbn.getKey(), now);
+        s.send(LinkService.json("live").put2("key", sbn.getKey()).put2("app", sbn.getPackageName()).put2("appName", label(sbn.getPackageName()))
+                .put2("title", title == null ? "" : title.toString()).put2("text", text == null ? "" : text.toString())
+                .put2("max", max).put2("cur", cur).put2("clock", clock).put2("down", down).put2("when", n.when));
+    }
+
+    private String label(String pkg) {
+        try { PackageManager pm = getPackageManager(); return pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString(); }
+        catch (Exception e) { return pkg; }
+    }
+
     @Override public void onNotificationPosted(StatusBarNotification sbn) {
         LinkService s = LinkService.instance;
+        if (s != null && live(sbn)) { sendLive(s, sbn); return; }
         if (s == null || !mirrorable(sbn)) return;
         Notification n = sbn.getNotification();
         Bundle x = n.extras;
@@ -45,7 +92,8 @@ public class NotifListener extends NotificationListenerService {
 
     @Override public void onNotificationRemoved(StatusBarNotification sbn) {
         LinkService s = LinkService.instance;
-        if (s != null && mirrorable(sbn)) s.send(LinkService.json("notif_rm").put2("key", sbn.getKey()));
+        if (s != null && liveSent.remove(sbn.getKey()) != null) s.send(LinkService.json("live_rm").put2("key", sbn.getKey()));
+        else if (s != null && mirrorable(sbn)) s.send(LinkService.json("notif_rm").put2("key", sbn.getKey()));
     }
 
     static Notification.Action replyAction(Notification n) {
@@ -65,6 +113,9 @@ public class NotifListener extends NotificationListenerService {
         NotifListener l = instance;
         if (l == null) return;
         resending = true;
+        liveSent.clear();
+        LinkService s = LinkService.instance;
+        if (s != null) s.send(LinkService.json("live_reset"));
         try { for (StatusBarNotification sbn : l.getActiveNotifications()) l.onNotificationPosted(sbn); } catch (Exception ignored) { }
         finally { resending = false; }
     }

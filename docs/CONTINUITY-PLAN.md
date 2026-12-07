@@ -48,7 +48,7 @@ platform (what we do instead is written next to it).
 | 1.21 | Wi-Fi password sharing | Wi-Fi share | 🔴 |
 | 1.22 | Photos from the phone on the Mac (recent shots) | Recent photos | 🔴 |
 | 1.23 | Phone files on the Mac (Finder-like) | Phone Files | ✅ over the link (cable: list 18 ms, up 13 MB/s, down 22 MB/s); Wi-Fi same code, to test unplugged |
-| 1.24 | Live Activities / ongoing phone status in the menu bar (timer, ride, delivery) | Live status | 🔴 |
+| 1.24 | Live Activities / ongoing phone status in the menu bar (timer, ride, delivery) | Live status | ✅ (0.4.29) ongoing notifications with a running clock, progress, Android 16 Live Updates or a live category (timer, navigation, ride, workout) show in the Mac menu; the newest ticks next to the menu-bar icon (" 1:32", " 60%"); updates at most every 2 s; ends with the phone's; restored after a reconnect. Media, calls, system and Ferry's own are skipped. Note: realme's own Clock shows no timer notification at all, so nothing to show from it |
 | 1.25 | Do Not Disturb / Focus synced | Focus sync | 🔴 |
 
 ## 2. Phases

@@ -419,6 +419,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                Date().timeIntervalSince1970 * 1000 - when > 5 * 60 * 1000 { return }
             linkLog("notification from \(c.subtitle): \(c.title) (reply: \(c.categoryIdentifier == "PHONE_REPLY"))")
             center.add(UNNotificationRequest(identifier: "n:" + key, content: c, trigger: nil))
+        case "live":
+            guard let key = m["key"] as? String else { break }
+            let it = LiveItem(app: m["appName"] as? String ?? "", title: m["title"] as? String ?? "", text: m["text"] as? String ?? "",
+                              max: m["max"] as? Int ?? 0, cur: m["cur"] as? Int ?? 0, clock: m["clock"] as? Bool ?? false,
+                              down: m["down"] as? Bool ?? false, when: Double(m["when"] as? Int ?? 0) / 1000)
+            if live[key] == nil { linkLog("live: \(it.app) started"); liveOrder.append(key) }
+            live[key] = it
+            liveChanged()
+        case "live_rm":
+            if let key = m["key"] as? String, let it = live.removeValue(forKey: key) {
+                linkLog("live: \(it.app) ended"); liveOrder.removeAll { $0 == key }; liveChanged()
+            }
+        case "live_reset":
+            live.removeAll(); liveOrder.removeAll(); liveChanged()
         case "notif_rm":
             if let key = m["key"] as? String {
                 linkLog("notification removed on phone: \(key)")
@@ -1056,6 +1070,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 }
             }
             else if c == "abortmodal" { if NSApp.modalWindow != nil { linkLog("test: closing dialog \(NSApp.modalWindow?.title ?? "")"); NSApp.abortModal() } }
+            else if c == "livestate" { linkLog("test: live \(liveOrder.count) items; bar=\(item.button?.title ?? "")") }
             else if c == "handoffstate" { linkLog("test: handoff \(phonePage.map { "\($0.url.host ?? "?") \(Int(Date().timeIntervalSince($0.at)))s ago" } ?? "none")") }
             else if c == "windows" { linkLog("windows: " + NSApp.windows.map { "\($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title) visible=\($0.isVisible)" }.joined(separator: " | ")) }
             else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) && !($0.windowController is CameraWindowController) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
@@ -1157,6 +1172,49 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         linkLog("showMenu: popped up at pointer, chose item=\(shown)")
     }
 
+    // MARK: live status (timers, rides, deliveries on the phone)
+
+    struct LiveItem {
+        var app, title, text: String
+        var max, cur: Int
+        var clock, down: Bool
+        var when: TimeInterval
+        /// "4:32" for a running clock (left, or elapsed), "45%" for progress, else nil.
+        var short: String? {
+            if clock && when > 0 {
+                let t = Int(down ? when - Date().timeIntervalSince1970 : Date().timeIntervalSince1970 - when)
+                let a = Swift.max(0, t)
+                return a >= 3600 ? String(format: "%d:%02d:%02d", a / 3600, a / 60 % 60, a % 60) : String(format: "%d:%02d", a / 60, a % 60)
+            }
+            if self.max > 0 { return "\(cur * 100 / self.max)%" }
+            return nil
+        }
+        var line: String {
+            var l = app + ": " + [title, text].filter { !$0.isEmpty }.joined(separator: " — ")
+            if l.count > 70 { l = String(l.prefix(69)) + "…" }
+            if let s = short { l += "  (" + s + (clock && down ? " left" : "") + ")" }
+            return l
+        }
+    }
+    var live: [String: LiveItem] = [:]
+    var liveOrder: [String] = []
+    private var liveTick: Timer?
+
+    /// The newest live item with a clock or progress is shown next to the menu-bar icon, ticking every second.
+    func liveChanged() {
+        let hasClock = live.values.contains { $0.clock }
+        if hasClock && liveTick == nil {
+            liveTick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateLiveTitle() }
+        } else if !hasClock { liveTick?.invalidate(); liveTick = nil }
+        updateLiveTitle()
+        rebuildMenu()
+    }
+    func updateLiveTitle() {
+        let s = liveOrder.reversed().compactMap { live[$0]?.short }.first
+        let t = session == nil ? "" : (s.map { " " + $0 } ?? "")
+        if item.button?.title != t { item.button?.title = t; item.button?.imagePosition = t.isEmpty ? .imageOnly : .imageLeading }
+    }
+
     /// Handoff: the last page the phone's browser showed, and when.
     var phonePage: (url: URL, at: Date)?
     @objc func openPhonePage() {
@@ -1171,10 +1229,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
         img?.isTemplate = true
         item.button?.image = img
+        updateLiveTitle()
         let m = NSMenu()
         let status = on ? "\(phoneName)" + (battery.isEmpty ? "" : " — \(battery)") : (store.pairs.isEmpty ? "No phone paired" : "Phone not connected")
         m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
         let open = NSMenuItem(title: "Open Ferry", action: #selector(showHub), keyEquivalent: "0"); open.target = self; m.addItem(open)
+        if on {
+            for k in liveOrder { if let l = live[k] {
+                let i = NSMenuItem(title: l.line, action: nil, keyEquivalent: "")
+                i.image = NSImage(systemSymbolName: l.clock ? "timer" : (l.max > 0 ? "chart.bar.fill" : "dot.radiowaves.left.and.right"), accessibilityDescription: nil)
+                m.addItem(i)
+            } }
+        }
         if on, let p = phonePage, Date().timeIntervalSince(p.at) < 30 * 60 {
             let host = (p.url.host ?? p.url.absoluteString).replacingOccurrences(of: "www.", with: "")
             let h = NSMenuItem(title: "Open Phone's Page: \(host)", action: #selector(openPhonePage), keyEquivalent: "")
