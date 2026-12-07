@@ -44,7 +44,7 @@ platform (what we do instead is written next to it).
 | 1.17 | Universal Control: Mac cursor and keyboard on the phone | Universal Control | ✅ (Mac + phone 0.4.30) push the pointer past the right edge (40 pt deliberate push, outer edge only) → a pointer appears on the phone; click taps, drag drags, trackpad/wheel scrolls, right-click = Back, typing goes into the focused field (⌘V/C/X/A, ⌘H home, Esc back). Back: past the phone's left edge, ⌃⌥F, or the link dropping; the Mac pointer returns at the same height. Event tap (Ferry's Accessibility permission). Verified with real mouse and scroll events: entry, pointer, tap opened a Settings page, scroll both ways, exit. Typing verified through the same key path ("wifi", backspace); a real keyboard through the tap still to try by hand. Toggle: menu "Use Phone Past the Right Edge" |
 | 1.18 | Find My / Ring | Ring | ✅ |
 | 1.19 | Phone battery and status on the Mac | Battery | ✅ |
-| 1.20 | Auto Unlock: Mac unlocks with the phone near | Walk-away lock / unlock | 🟡 lock only |
+| 1.20 | Auto Unlock: Mac unlocks with the phone near | Walk-away lock / unlock | ✅ lock when the phone leaves; ⛔ unlock: macOS lets only Apple Watch / Touch ID unlock the Mac, no app can |
 | 1.21 | Wi-Fi password sharing | Wi-Fi share | 🔴 |
 | 1.22 | Photos from the phone on the Mac (recent shots) | Recent photos | 🟡 built (0.4.32): "Recent Photos from Phone…" in the menu: a window of the 24 newest photos (previews sent on request, nothing stored); click one and the full photo lands in Downloads and opens. Uses the access Ferry already has (All files) or asks for photos on the phone. Not opened on the owner's phone (private): first run is the owner's |
 | 1.23 | Phone files on the Mac (Finder-like) | Phone Files | ✅ over the link (cable: list 18 ms, up 13 MB/s, down 22 MB/s); Wi-Fi same code, to test unplugged |
@@ -121,8 +121,34 @@ back empty (also at 887d893); the harness (87) and MTP self-test (124) pass.
 Open:
 - (none from this round; see "Not yet verified" above)
 
+## 2c. Morning summary (2026-12-08, draft at 02:05, final at 05:15)
+
+Built and verified on the realme tonight (Mac 2.8 MB, phone app 107 KB, 0.4.37):
+- Handoff (phone page → Mac menu in ~2 s), Live status in the menu bar (timer, ride progress), Focus / Do Not Disturb
+  both ways (also ferry://focus/on|off for a Shortcuts Focus automation), Universal Control (mouse past the right
+  edge drives the phone: pointer, click, scroll, typing; back out by pushing left).
+- Phone updates with no tap on realme (8 in a row, Wi-Fi and cable).
+- Files: 300 MB each way over the cable at 15 MB/s, identical; 20 MB round trip over Wi-Fi identical (3.6 MB/s).
+- Reconnect: 8 Mac-app restarts, each relinked within a second. Regression suites 87/87 and 124/124.
+- Cable drops: cause found (macOS locks out accessories while the Mac is locked) and Ferry stops provoking it.
+
+Built, not run on your phone (they read private things, so you're the first to open them):
+- Messages (Mac window: conversations, reply, new message): first open asks on the phone for SMS access.
+- Recent Photos (menu → Recent Photos from Phone…): newest 24 photos, click to bring one over.
+  Both windows were checked on the Mac with made-up data: layout, picking, errors, the "allow on phone" path.
+
+Needs your hands: Universal Control with your real keyboard; calls and SMS sending (need a number you agree to);
+Instant Hotspot (it moves the Mac off home Wi-Fi); unlocking the phone with a real PIN; a second phone brand.
+
+Not possible (⛔): Mac camera/mic for other apps (needs a paid signed driver), call audio, mirroring a locked phone,
+unlocking the Mac with the phone (macOS gives no app that), reading the phone's saved Wi-Fi passwords.
+
 ## 3. Known issues to fix
 
-- 3.1 realme's install scan sometimes refuses Ferry's silent update (INSTALL_FAILED_VERIFICATION_FAILURE).
+- 3.1 ~~realme's install scan blocks Ferry's silent update~~ fixed (0.4.27–0.4.37): Ferry presses "Continue installation" on the scan itself and the new copy closes the "Installed" screen; 8 updates in a row over Wi-Fi and the cable with no tap (7 s each). 0.4.37: only the new copy may press Back (the old one could hit the scan screen before its button showed).
 - 3.2 Wi-Fi transfer speed is the network (2.4 GHz home Wi-Fi ≈ 1.5–2.3 MB/s); cable mode (0.1) fixes it.
 - 3.3 ~~Reconnect after the Mac app restarts can take up to ~25 s~~ fixed: UDP wake, ~1 s.
+- 3.4 ~~Cable drops overnight~~ cause found: while the Mac is locked, macOS turns off the USB port of any accessory
+  that reconnects ("Allow accessories to connect" security). Ferry no longer re-plugs or switches USB modes while the
+  Mac is locked (c6609be), so a steady cable stays up; Wi-Fi carries the link if the port is turned off. To keep the
+  cable through the night: System Settings → Privacy & Security → Allow accessories to connect → Always (owner's choice).
