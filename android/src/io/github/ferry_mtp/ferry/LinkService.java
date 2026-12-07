@@ -322,6 +322,7 @@ public class LinkService extends Service implements Link.Listener {
     /** Runs an open session on the worker thread until it ends. */
     private void session(Link l) {
         link = l;
+        failingSince = 0;            // also for a cable session, which doesn't go through connectLoop
         stopDiscovery();
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
@@ -820,7 +821,7 @@ public class LinkService extends Service implements Link.Listener {
         long t0 = System.nanoTime();
         transferStarted();
         try (InputStream in = getContentResolver().openInputStream(u)) {
-            if (clip && size > 64L << 20) { FerryInput.log("clip: copied file too big for the clipboard (" + size + " bytes)"); return; }
+            if (clip && size > 20L << 20) { FerryInput.log("clip: copied file too big for the clipboard (" + size + " bytes)"); return; }
             l.send(json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip));
             byte[] buf = new byte[256 * 1024];
             int n; long sent = 0;
