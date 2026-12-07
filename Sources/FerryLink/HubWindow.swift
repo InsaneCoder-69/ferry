@@ -62,7 +62,15 @@ final class HubWindowController: NSWindowController {
     private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch()
     private let lockDetail = NSTextField(labelWithString: "")
     private let activityStack = NSStackView()
-    private var activity: [(Date, String)] = []
+    private var activity: [(Date, String)] = HubWindowController.loadActivity()
+
+    private static func loadActivity() -> [(Date, String)] {
+        let raw = UserDefaults.standard.array(forKey: "hubRecent") as? [[String: Any]] ?? []
+        return raw.compactMap { d in
+            guard let t = d["t"] as? Double, let s = d["s"] as? String else { return nil }
+            return (Date(timeIntervalSince1970: t), s)
+        }
+    }
 
     init(link: LinkController) {
         self.link = link
@@ -179,7 +187,7 @@ final class HubWindowController: NSWindowController {
         detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor
         let text = NSStackView(views: [t, detail]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 1
         var views: [NSView] = [text]
-        if let sw { sw.controlSize = .small; views.insert(sw, at: 0) }
+        if let sw { sw.controlSize = .small; sw.setAccessibilityLabel(title); views.insert(sw, at: 0) }
         else { let i = NSImageView(image: NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)!); i.contentTintColor = .systemGreen; views.insert(i, at: 0) }
         let r = NSStackView(views: views); r.spacing = 10; r.alignment = .centerY
         return r
@@ -204,6 +212,7 @@ final class HubWindowController: NSWindowController {
     func note(_ text: String) {
         activity.insert((Date(), text), at: 0)
         if activity.count > 6 { activity.removeLast() }
+        UserDefaults.standard.set(activity.map { ["t": $0.0.timeIntervalSince1970, "s": $0.1] }, forKey: "hubRecent")
         refresh()
     }
 
@@ -227,7 +236,7 @@ final class HubWindowController: NSWindowController {
             : "Bluetooth: " + ["poweredOn": "watching distance", "unauthorized": "not allowed (System Settings → Privacy → Bluetooth)",
                                "poweredOff": "off, using the Wi-Fi link"][link.ble.state, default: "starting"]
         activityStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let f = DateFormatter(); f.timeStyle = .short
+        let f = DateFormatter(); f.timeStyle = .short; f.dateStyle = .short; f.doesRelativeDateFormatting = true
         if activity.isEmpty {
             let l = NSTextField(labelWithString: "Nothing yet. Files, links and calls will show up here."); l.font = .systemFont(ofSize: 12); l.textColor = .tertiaryLabelColor
             activityStack.addArrangedSubview(l)

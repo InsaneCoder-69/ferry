@@ -296,6 +296,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if mirror != nil, mirror?.direct == nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
         if lockWhenAway { startPresence(s) }
         if let c = camera { s.send(c.startMessage) }
+        if let t = clipWaiting, NSPasteboard.general.string(forType: .string) == t {
+            clipWaiting = nil; lastSentHash = t.hashValue; s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
+        }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
             guard let self, self.session === s else { return }
             self.session = nil; self.battery = ""
@@ -460,12 +463,28 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         linkLog("phone app: version \(version), this Mac carries \(bundled)")
         guard version < bundled, updateSentFor != version else { return }
         updateSentFor = version
-        linkLog("phone app: sending the update")
-        hub.note("Updating Ferry on \(phoneName)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.send(file: apk) }
+        sendUpdateWhenSettled(apk, tries: 0)
+    }
+
+    /// Reinstalling restarts the phone app, so never in the middle of a Wi-Fi ↔ cable switch: wait until the link
+    /// has stayed the same for 10 s.
+    private func sendUpdateWhenSettled(_ apk: URL, tries: Int) {
+        let s = session
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, tries < 30 else { return }
+            guard let now = self.session, now === s, self.usbPending == nil, !self.usbBusy else {
+                return self.sendUpdateWhenSettled(apk, tries: tries + 1)
+            }
+            linkLog("phone app: sending the update over \(now.transportKind)")
+            self.hub.note("Updating Ferry on \(self.phoneName)")
+            self.send(file: apk)
+        }
     }
 
     // MARK: clipboard (Mac -> phone, automatic)
+
+    /// A copy made on the Mac while the phone was away (like Universal Clipboard, the latest one wins).
+    private var clipWaiting: String?
 
     func pollClipboard() {
         let pb = NSPasteboard.general
@@ -475,8 +494,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if let types = pb.types?.map(\.rawValue), types.contains(where: skip.contains) { return }
         guard let text = pb.string(forType: .string), !text.isEmpty, text.utf8.count <= 256 * 1024,
               text.hashValue != lastSentHash else { return }
+        guard let s = session else { clipWaiting = text; return }      // sent when the phone is back
+        clipWaiting = nil
         lastSentHash = text.hashValue
-        session?.send(["t": "clip", "text": text])
+        s.send(["t": "clip", "text": text])
         linkLog("clip to phone: \(text.utf8.count) bytes")
     }
 
@@ -898,6 +919,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if v.count == 2 { camera?.clickForTest(x: v[0], y: v[1]) }
             }
             else if c == "showhub" { showHub() }
+            else if c == "windows" { linkLog("windows: " + NSApp.windows.map { "\($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title) visible=\($0.isVisible)" }.joined(separator: " | ")) }
             else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) && !($0.windowController is CameraWindowController) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
             else if c == "usbstate" { linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails) busy=\(usbBusy) nextTry=\(Int(usbNextTry.timeIntervalSinceNow))s candidates=\(UsbAoa.candidates()) all=\(UsbAoa.describeAll()) accessory=\(UsbAoa.findAccessoryInterface().map { IOObjectRelease($0); return true } ?? false)") }
             else if c == "camstate" { linkLog("camera: " + (camera?.debugState ?? "closed")) }

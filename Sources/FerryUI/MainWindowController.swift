@@ -101,6 +101,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         buildContent()
         window.center()
         window.setFrameAutosaveName("FerryMain")
+        // A remembered frame from a tiny window (or another screen) must not shrink the list to a few rows.
+        if window.frame.width < 760 || window.frame.height < 460 {
+            var f = window.frame
+            f.size = NSSize(width: max(f.width, 900), height: max(f.height, 560))
+            window.setFrame(f, display: false)
+            window.center()
+        }
 
         controller.onStateChange = { [weak self] s in self?.stateChanged(s) }
         controller.onContentsChanged = { [weak self] f in self?.contentsChanged(f) }
@@ -213,9 +220,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         outline.autosaveExpandedItems = false
         outline.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         addColumn(.name, "Name", width: 340, key: "name", ascending: true)
-        addColumn(.date, "Date Modified", width: 170, key: "date", ascending: false)
+        addColumn(.date, "Date Modified", width: 160, key: "date", ascending: false)
         addColumn(.size, "Size", width: 80, key: "size", ascending: false)
-        addColumn(.kind, "Kind", width: 210, key: "kind", ascending: true)
+        addColumn(.kind, "Kind", width: 120, key: "kind", ascending: true)
         outline.outlineTableColumn = outline.tableColumns[0]
         outline.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
         outline.dataSource = self
