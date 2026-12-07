@@ -79,6 +79,37 @@ Fixed:
   cards were invisible to VoiceOver.
 - "Copied from phone" banner on every phone copy (Universal Clipboard has none); now a line in Recent.
 
+Fixed later the same day (0.4.14 to 0.4.21, all re-tested on the realme over Wi-Fi):
+- File transfers whose random ID fell in 0x70000000+ (Phone Files' range) arrived empty: 1 in 16 Mac→phone, 1 in 8
+  phone→Mac. IDs now stay below it on both sides.
+- A modal dialog run from a main-queue block (Quick Share picker from the Services menu, the file "Replace?" question,
+  anything from the ⌃⌥F menu) froze every main-queue task: link messages, mirror frames, quitting. Dialogs now run
+  from the run loop; SIGTERM is caught off the main queue.
+- Quitting while frozen left two Ferry processes fighting for the port; a second launch now shows the running one.
+- Phone "Waiting for Mac (failed to connect to /192.168…)" notification redrew every retry for hours: now one calm
+  line, redrawn only when it changes, no clipboard button while away, retries every 60 s after 2 min (wake packet,
+  Wi-Fi change and Bonjour still reconnect at once).
+- Every self-update left Ferry (n).apk in Downloads; now deleted after install. Any other .apk sent from the Mac
+  was swallowed without a "Received" notification.
+- Mirror dimmed the phone, then at once restored it: Ferry's own Cast press counted as a hand on the phone.
+- Same notification re-bannered after a reconnect when the phone briefly sent the package id as the app name.
+- Copying a picture on the phone put "content://…" text on the Mac clipboard.
+- Reopening Ferry quickly relinked after 20 s (the first wake arrived while the phone still held the old session).
+
+New: clipboard pictures and files both ways (Mac: screenshots, Preview, Copy Image, a Finder file up to 20 MB;
+phone: copied images and files, served to the pasting app by a private content provider).
+
+Verified on device this round: mirror over Wi-Fi 72–90 fps with no drops; camera 60 fps; 8 MB files round trip
+identical; Mac→phone text, picture (12/12 intact) and file clipboard; self-update 8 s with no tap and no leftover
+APK; link survives Mac sleep; transfer killed mid-way leaves no partial file; Quick Share picker no longer blocks.
+
+Not yet verified on device: phone→Mac clipboard (text, picture, file: needs a copy on the phone); pasting the Mac's
+picture into a phone app; calm notification while the Mac is away for hours; everything over the cable (the Mac
+sees no USB device until it is re-plugged); calls and SMS (need a number the owner agrees to).
+
+Test-environment limit: ferry-uitest's drop checks fail here because a pasteboard written by that process reads
+back empty (also at 887d893); the harness (87) and MTP self-test (124) pass.
+
 Open:
 - After the phone app updates itself while on the cable, the cable link may not come back (phone: "accessory
   attached" but ENODEV; the Mac then saw no USB device at all). Needs a hand re-plug to tell cable from code.
