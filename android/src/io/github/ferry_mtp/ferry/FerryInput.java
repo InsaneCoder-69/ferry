@@ -47,6 +47,10 @@ public class FerryInput extends AccessibilityService {
         LinkService s = LinkService.instance;
         if (s != null) s.send(LinkService.json("input_state").put2("on", true));
         MainActivity.refreshIfVisible();
+        if (justUpdated()) {      // the maker's "Installed" screen may already be up, before this service bound
+            log("update: new copy running");
+            for (int ms : new int[]{400, 1500, 4000}) h.postDelayed(install, ms);
+        }
     }
 
     @Override public boolean onUnbind(android.content.Intent i) {
@@ -257,8 +261,12 @@ public class FerryInput extends AccessibilityService {
     private final Runnable install = this::pressInstall;
     /** Ferry is replaced by its own update, so the new copy finishes the job: close the maker's "Installed" screen. */
     private boolean justUpdated() {
-        return System.currentTimeMillis() - LinkService.prefs(this).getLong("updateAt", 0) < 3 * 60_000;
+        long at = LinkService.prefs(this).getLong("updateAt", 0);
+        // Only the new copy (this process started after the update began): the old one sees the scan screen, which
+        // can say "installed" before its Continue button shows, and Back there would cancel the update.
+        return at > 0 && at < PROCESS_START && System.currentTimeMillis() - at < 3 * 60_000;
     }
+    private static final long PROCESS_START = System.currentTimeMillis();
 
     private void pressInstall() {
         if (SystemClock.uptimeMillis() > expectInstallUntil && !justUpdated()) return;

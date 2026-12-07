@@ -52,7 +52,7 @@ public class LinkService extends Service implements Link.Listener {
     static volatile LinkService instance;
     static volatile String status = "Not connected";
 
-    private final Handler main = new Handler(Looper.getMainLooper());
+    final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
     /** Files go on their own thread so messages and pings are not stuck behind a large transfer. */
     private final ExecutorService fileSender = Executors.newSingleThreadExecutor();
@@ -500,6 +500,9 @@ public class LinkService extends Service implements Link.Listener {
             case "focus_set": NotifListener.setFocus(m.optBoolean("on")); break;
             case "photos_list": fileSender.execute(() -> RecentPhotos.list(this, m.optInt("n", 24))); break;
             case "photos_ask": main.post(() -> RecentPhotos.ask(this)); break;
+            case "sms_threads": fileSender.execute(() -> SmsThreads.threads(this, m.optInt("n", 40))); break;
+            case "sms_messages": { long tid = m.optLong("thread"); int k = m.optInt("n", 60); fileSender.execute(() -> SmsThreads.messages(this, tid, k)); break; }
+            case "sms_ask": main.post(() -> SmsThreads.ask(this)); break;
             case "photo_get": { long pid = m.optLong("id"); fileSender.execute(() -> sendFile(RecentPhotos.uri(pid), false)); break; }
             case "file":
                 if (m.optBoolean("clip")) openClip(m.optInt("id"), m.optString("name", "file"));

@@ -1,0 +1,253 @@
+import AppKit
+
+/// The phone's text message conversations: read and reply from the Mac. Everything is fetched while the window is
+/// open and kept only in memory.
+final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+    struct Thread { let id: Int64; let addr: String; let name: String; let text: String; let date: Date; let unread: Int }
+    struct Text { let text: String; let date: Date; let out: Bool; let failed: Bool; let pending: Bool }
+
+    private let send: ([String: Any]) -> Void
+    private let onClosed: () -> Void
+    private var threads: [Thread] = []
+    private var current: Thread?
+    private let list = NSTableView()
+    private let talk = NSStackView()
+    private let talkScroll = NSScrollView()
+    private let header = NSTextField(labelWithString: "")
+    private let field = NSTextField()
+    private let sendButton = NSButton(title: "Send", target: nil, action: nil)
+    private let status = NSTextField(labelWithString: "Loading…")
+    private var newTo: String?          // "New Message" without a thread yet
+
+    init(phoneName: String, send: @escaping ([String: Any]) -> Void, onClosed: @escaping () -> Void) {
+        self.send = send; self.onClosed = onClosed
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 560),
+                         styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "Messages"; w.subtitle = phoneName
+        w.isReleasedWhenClosed = false
+        w.minSize = NSSize(width: 560, height: 360)
+        super.init(window: w)
+        w.delegate = self
+
+        // left: conversations
+        let col = NSTableColumn(identifier: .init("t")); col.resizingMask = .autoresizingMask
+        list.addTableColumn(col); list.headerView = nil; list.rowHeight = 50
+        list.dataSource = self; list.delegate = self; list.style = .sourceList
+        list.setAccessibilityLabel("Conversations")
+        let listScroll = NSScrollView(); listScroll.documentView = list; listScroll.hasVerticalScroller = true
+        let compose = NSButton(title: "New Message…", target: self, action: #selector(newMessage))
+        compose.bezelStyle = .rounded
+        let left = NSStackView(views: [listScroll, compose, status]); left.orientation = .vertical; left.alignment = .leading
+        left.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 10, right: 0); left.spacing = 6
+        listScroll.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
+        status.textColor = .secondaryLabelColor; status.lineBreakMode = .byWordWrapping; status.maximumNumberOfLines = 3
+        status.preferredMaxLayoutWidth = 250
+        compose.leadingAnchor.constraint(equalTo: left.leadingAnchor, constant: 10).isActive = true
+        status.leadingAnchor.constraint(equalTo: left.leadingAnchor, constant: 10).isActive = true
+
+        // right: one conversation
+        header.font = .boldSystemFont(ofSize: 14)
+        talk.orientation = .vertical; talk.alignment = .leading; talk.spacing = 6
+        talk.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        let doc = FlippedDoc(); doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(talk); talk.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([talk.topAnchor.constraint(equalTo: doc.topAnchor), talk.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+                                     talk.trailingAnchor.constraint(equalTo: doc.trailingAnchor), talk.bottomAnchor.constraint(equalTo: doc.bottomAnchor)])
+        talkScroll.documentView = doc; talkScroll.hasVerticalScroller = true; talkScroll.drawsBackground = false
+        doc.widthAnchor.constraint(equalTo: talkScroll.contentView.widthAnchor).isActive = true
+        field.placeholderString = "Text message"; field.delegate = self
+        field.setAccessibilityLabel("Message")
+        sendButton.target = self; sendButton.action = #selector(sendText); sendButton.keyEquivalent = "\r"
+        let bar = NSStackView(views: [field, sendButton]); bar.orientation = .horizontal
+        bar.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 12, right: 12)
+        let right = NSStackView(views: [header, talkScroll, bar]); right.orientation = .vertical; right.spacing = 6
+        right.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 0, right: 0)
+        header.leadingAnchor.constraint(equalTo: right.leadingAnchor, constant: 12).isActive = true
+        talkScroll.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+        bar.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+
+        let split = NSSplitView(); split.isVertical = true; split.dividerStyle = .thin
+        split.addArrangedSubview(left); split.addArrangedSubview(right)
+        left.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
+        left.widthAnchor.constraint(lessThanOrEqualToConstant: 340).isActive = true
+        w.contentView = split
+        split.setPosition(270, ofDividerAt: 0)
+        showConversation(nil)
+        w.center()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func load() {
+        status.stringValue = "Loading…"
+        send(["t": "sms_threads", "n": 40])
+    }
+
+    /// The phone's answer to sms_threads.
+    func gotThreads(_ m: [String: Any]) {
+        if m["need"] as? Bool == true {
+            status.stringValue = "Allow Ferry to read text messages on the phone (it's asking now), then reopen this window."
+            send(["t": "sms_ask"])
+            return
+        }
+        threads = (m["items"] as? [[String: Any]] ?? []).compactMap { t in
+            guard let id = (t["thread"] as? NSNumber)?.int64Value else { return nil }
+            return Thread(id: id, addr: t["addr"] as? String ?? "", name: t["name"] as? String ?? "", text: t["text"] as? String ?? "",
+                          date: Date(timeIntervalSince1970: (t["date"] as? NSNumber)?.doubleValue ?? 0), unread: t["unread"] as? Int ?? 0)
+        }
+        let keep = current?.id ?? newTo.flatMap { to in threads.first(where: { Self.same($0.addr, to) })?.id }
+        list.reloadData()
+        if let keep, let i = threads.firstIndex(where: { $0.id == keep }) {
+            if current == nil { list.selectRowIndexes([i], byExtendingSelection: false) }     // a new message now has its thread
+            else { list.selectRowIndexes([i], byExtendingSelection: false); current = threads[i] }
+        }
+        status.stringValue = threads.isEmpty ? "No text messages on the phone." : "\(threads.count) conversations"
+    }
+
+    /// The phone's answer to sms_messages.
+    func gotMessages(_ m: [String: Any]) {
+        guard let id = (m["thread"] as? NSNumber)?.int64Value, id == current?.id else { return }
+        let items: [Text] = (m["items"] as? [[String: Any]] ?? []).map { t in
+            Text(text: t["text"] as? String ?? "", date: Date(timeIntervalSince1970: (t["date"] as? NSNumber)?.doubleValue ?? 0),
+                 out: t["out"] as? Bool == true, failed: t["failed"] as? Bool == true, pending: t["pending"] as? Bool == true)
+        }
+        talk.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var lastDay = ""
+        for t in items {
+            let day = DateFormatter.localizedString(from: t.date, dateStyle: .medium, timeStyle: .none)
+            if day != lastDay {
+                lastDay = day
+                let d = NSTextField(labelWithString: day); d.textColor = .tertiaryLabelColor; d.font = .systemFont(ofSize: 11)
+                talk.addArrangedSubview(d); d.centerXAnchor.constraint(equalTo: talk.centerXAnchor).isActive = true
+            }
+            addBubble(t)
+        }
+        if items.isEmpty { talk.addArrangedSubview(NSTextField(labelWithString: "No messages yet.")) }
+        DispatchQueue.main.async { [weak self] in        // newest at the bottom, in view
+            guard let self, let doc = self.talkScroll.documentView else { return }
+            doc.layoutSubtreeIfNeeded()
+            doc.scroll(NSPoint(x: 0, y: max(0, doc.bounds.height - self.talkScroll.contentView.bounds.height)))
+        }
+    }
+
+    /// A text arrived on the phone, or one was sent: read again what's showing.
+    func changed() {
+        send(["t": "sms_threads", "n": 40])
+        if let c = current { send(["t": "sms_messages", "thread": c.id, "n": 80]) }
+    }
+
+    func sent(ok: Bool, error: String?) {
+        sendButton.isEnabled = true
+        if ok { field.stringValue = ""; status.stringValue = "Sent"; DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.changed() } }
+        else { status.stringValue = "Not sent: \(error ?? "the phone couldn't send it")" }
+    }
+
+    private func addBubble(_ t: Text) {
+        let label = NSTextField(wrappingLabelWithString: t.text)
+        label.isSelectable = true
+        label.textColor = t.out ? .white : .labelColor
+        label.preferredMaxLayoutWidth = 380
+        let box = NSView(); box.wantsLayer = true
+        box.layer?.cornerRadius = 12
+        box.layer?.backgroundColor = (t.failed ? NSColor.systemRed : t.out ? NSColor.systemGreen : NSColor.quaternaryLabelColor).cgColor
+        box.addSubview(label); label.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([label.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
+                                     label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6),
+                                     label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
+                                     label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+                                     label.widthAnchor.constraint(lessThanOrEqualToConstant: 380)])
+        let time = DateFormatter.localizedString(from: t.date, dateStyle: .none, timeStyle: .short)
+        box.toolTip = time + (t.failed ? " · not delivered" : t.pending ? " · sending" : "")
+        box.setAccessibilityElement(true); box.setAccessibilityRole(.staticText)
+        box.setAccessibilityLabel((t.out ? "You: " : "Them: ") + t.text + ", " + time)
+        talk.addArrangedSubview(box)
+        if t.out { box.trailingAnchor.constraint(equalTo: talk.trailingAnchor, constant: -12).isActive = true }
+    }
+
+    private func showConversation(_ t: Thread?) {
+        current = t
+        talk.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if let t {
+            newTo = nil
+            header.stringValue = t.name.isEmpty ? t.addr : "\(t.name)  ·  \(t.addr)"
+            field.isEnabled = true; sendButton.isEnabled = true
+            talk.addArrangedSubview(NSTextField(labelWithString: "Loading…"))
+            send(["t": "sms_messages", "thread": t.id, "n": 80])
+            window?.makeFirstResponder(field)
+        } else if let to = newTo {
+            header.stringValue = "To: \(to)"
+            field.isEnabled = true; sendButton.isEnabled = true
+            window?.makeFirstResponder(field)
+        } else {
+            header.stringValue = "Pick a conversation"
+            field.isEnabled = false; sendButton.isEnabled = false
+        }
+    }
+
+    @objc private func newMessage() {
+        let a = NSAlert(); a.messageText = "New Message"; a.informativeText = "Phone number"
+        let to = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24)); to.placeholderString = "+91 98765 43210"
+        a.accessoryView = to; a.addButton(withTitle: "OK"); a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = to
+        guard let w = window else { return }
+        a.beginSheetModal(for: w) { [weak self] r in
+            let n = to.stringValue.trimmingCharacters(in: .whitespaces)
+            guard r == .alertFirstButtonReturn, !n.isEmpty, let self else { return }
+            self.list.deselectAll(nil)
+            if let t = self.threads.first(where: { Self.same($0.addr, n) }) {
+                self.list.selectRowIndexes([self.threads.firstIndex(where: { $0.id == t.id })!], byExtendingSelection: false)
+            } else { self.newTo = n; self.showConversation(nil) }
+        }
+    }
+
+    static func same(_ a: String, _ b: String) -> Bool {
+        let da = a.filter(\.isNumber), db = b.filter(\.isNumber)
+        guard da.count >= 7, db.count >= 7 else { return a == b }
+        return da.suffix(10) == db.suffix(10)
+    }
+
+    @objc private func sendText() {
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let to = current?.addr ?? newTo, !to.isEmpty else { return }
+        sendButton.isEnabled = false
+        status.stringValue = "Sending…"
+        send(["t": "sms_send", "to": to, "text": text, "id": Int.random(in: 1...1_000_000)])
+    }
+
+    // MARK: table
+
+    func numberOfRows(in tableView: NSTableView) -> Int { threads.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let t = threads[row]
+        let who = NSTextField(labelWithString: t.name.isEmpty ? t.addr : t.name)
+        who.font = t.unread > 0 ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 13); who.lineBreakMode = .byTruncatingTail
+        let when = NSTextField(labelWithString: Self.short(t.date)); when.textColor = .secondaryLabelColor; when.font = .systemFont(ofSize: 11)
+        when.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let top = NSStackView(views: [who, when]); top.orientation = .horizontal
+        let last = NSTextField(labelWithString: t.text.replacingOccurrences(of: "\n", with: " "))
+        last.textColor = .secondaryLabelColor; last.lineBreakMode = .byTruncatingTail; last.font = .systemFont(ofSize: 12)
+        last.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        who.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let v = NSStackView(views: [top, last]); v.orientation = .vertical; v.alignment = .leading; v.spacing = 2
+        v.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 8)
+        v.setAccessibilityLabel("\(who.stringValue), \(t.unread > 0 ? "\(t.unread) unread, " : "")\(last.stringValue)")
+        return v
+    }
+
+    func tableViewSelectionDidChange(_ n: Notification) {
+        let r = list.selectedRow
+        let t = r >= 0 && r < threads.count ? threads[r] : nil
+        if let t, t.id == current?.id { current = t; return }      // same conversation after a refresh: already showing
+        if t == nil && newTo != nil { return }
+        showConversation(t)
+    }
+
+    static func short(_ d: Date) -> String {
+        Calendar.current.isDateInToday(d) ? DateFormatter.localizedString(from: d, dateStyle: .none, timeStyle: .short)
+                                         : DateFormatter.localizedString(from: d, dateStyle: .short, timeStyle: .none)
+    }
+
+    func windowWillClose(_ n: Notification) { onClosed() }
+}
+
+private final class FlippedDoc: NSView { override var isFlipped: Bool { true } }

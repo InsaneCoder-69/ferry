@@ -42,6 +42,8 @@ public class MainActivity extends Activity {
     private void askPhotosIfAsked(Intent i) {
         if (i != null && i.getBooleanExtra("askPhotos", false) && !RecentPhotos.allowed(this))
             requestPermissions(new String[]{Manifest.permission.READ_MEDIA_IMAGES}, 6);
+        if (i != null && i.getBooleanExtra("askSms", false) && !SmsThreads.allowed(this))
+            requestPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.READ_CONTACTS}, 7);
     }
 
     @Override protected void onCreate(Bundle b) {

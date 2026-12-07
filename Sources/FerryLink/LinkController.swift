@@ -532,7 +532,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "sms_result":
             let ok = m["ok"] as? Bool ?? false
             linkLog("sms result: \(ok) \(m["error"] ?? "")")
-            post(id: "sms", title: ok ? "Text message sent" : "Text message not sent", body: ok ? "" : (m["error"] as? String ?? ""))
+            if let w = messages { w.sent(ok: ok, error: m["error"] as? String) }
+            else { post(id: "sms", title: ok ? "Text message sent" : "Text message not sent", body: ok ? "" : (m["error"] as? String ?? "")) }
+        case "sms_threads": messages?.gotThreads(m)
+        case "sms_messages": messages?.gotMessages(m)
+        case "sms_changed": messages?.changed()
         default: break
         }
     }
@@ -778,6 +782,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 }
             }
         }
+    }
+
+    var messages: MessagesWindowController?
+    /// The phone's text conversations: read, reply, start a new one.
+    @objc func openMessages() {
+        guard session != nil else { return }
+        if messages == nil {
+            messages = MessagesWindowController(phoneName: linkPhoneName,
+                send: { [weak self] m in self?.session?.send(m) },
+                onClosed: { [weak self] in self?.messages = nil })
+            messages?.load()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        messages?.showWindow(nil)
     }
 
     @objc func sendText() {
@@ -1359,7 +1377,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         m.addItem(.separator())
         for (t, s, k) in [("Show Phone Screen", #selector(openMirror), "p"), ("Ring Phone", #selector(ring), "r"), ("Send File to Phone…", #selector(sendFiles), "o"),
-                          ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Send Text Message…", #selector(sendText), ""),
+                          ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Messages…", #selector(openMessages), ""),
                           ("Use Phone Camera", #selector(openCamera), ""), ("Call a Number…", #selector(dialNumber), "")] {
             let i = NSMenuItem(title: t, action: on ? s : nil, keyEquivalent: k); i.target = self; m.addItem(i)
         }
