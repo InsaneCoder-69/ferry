@@ -109,15 +109,17 @@ After a hand re-plug (same evening): cable link up again by itself; over the cab
 drop right after plugging in was the owner switching Android's USB mode at that moment; it recovered by itself in 3 s.
 
 Not yet verified on device: pasting the Mac's picture into a phone app (standard clipboard URI grant); a phone file
-copied to the Mac clipboard; calm notification while the Mac is away for hours; cable recovery after a self-update
-while plugged in; calls and SMS (need a number the owner agrees to).
+copied to the Mac clipboard; calm notification while the Mac is away for hours; calls and SMS (need a number the owner agrees to).
 
 Test-environment limit: ferry-uitest's drop checks fail here because a pasteboard written by that process reads
 back empty (also at 887d893); the harness (87) and MTP self-test (124) pass.
 
+- Cable after a self-update over the cable: reproduced twice. The restarted app can't reopen the old accessory; the
+  Mac's software re-plug fixed it only after ~40 s of failed tries. Now the Mac re-plugs at once when the cable
+  session ends within 3 min of sending an update: cable back 5 s after the restart (Wi-Fi covers the gap).
+
 Open:
-- After the phone app updates itself while on the cable, the cable link may not come back (phone: "accessory
-  attached" but ENODEV; the Mac then saw no USB device at all). Needs a hand re-plug to tell cable from code.
+- (none from this round; see "Not yet verified" above)
 
 ## 3. Known issues to fix
 

@@ -70,6 +70,7 @@ public class LinkService extends Service implements Link.Listener {
     private int backoff = 1000;
     /** When connecting started failing (0 while connected or on the first try). */
     private long failingSince;
+    private int statusRedraws;
     private volatile boolean stopNow;
     private volatile Link usbLink;
 
@@ -323,6 +324,8 @@ public class LinkService extends Service implements Link.Listener {
     private void session(Link l) {
         link = l;
         failingSince = 0;            // also for a cable session, which doesn't go through connectLoop
+        if (statusRedraws > 0) FerryInput.log("status: connection notification redrawn " + statusRedraws + " times since the last session");
+        statusRedraws = 0;
         stopDiscovery();
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
@@ -908,6 +911,7 @@ public class LinkService extends Service implements Link.Listener {
         boolean same = s.equals(status);
         status = s;
         if (same) return;               // redrawing an unchanged notification makes it jump and blink in the shade
+        statusRedraws++;
         Log.i(TAG, "status: " + s);
         getSystemService(NotificationManager.class).notify(1, ongoing(s));
         main.post(MainActivity::refreshIfVisible);

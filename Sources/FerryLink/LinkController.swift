@@ -181,16 +181,21 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         usbNextTry = Date().addingTimeInterval(min(Double(usbFails) * 5, 60))
         // The phone isn't taking the cable (e.g. its app was reinstalled and lost the USB permission, or crashed):
         // re-plug it in software. Android then hands the fresh accessory to Ferry, permission included.
-        if usbFails == 2 || usbFails == 5 {
-            linkLog("usb: re-plugging the phone in software")
-            hid.stopNow()
-            usbBusy = true
-            DispatchQueue.global().async { [weak self] in
-                UsbAoa.leaveAccessoryMode()
-                DispatchQueue.main.async { self?.usbBusy = false; self?.usbNextTry = Date().addingTimeInterval(2) }
-            }
+        if usbFails == 2 || usbFails == 5 { replugInSoftware("the phone isn't taking the cable") }
+    }
+
+    /// Android hands a re-plugged accessory to Ferry afresh (permission included); a stale one never opens again.
+    private func replugInSoftware(_ why: String) {
+        linkLog("usb: re-plugging the phone in software (\(why))")
+        hid.stopNow()
+        usbBusy = true
+        DispatchQueue.global().async { [weak self] in
+            UsbAoa.leaveAccessoryMode()
+            DispatchQueue.main.async { self?.usbBusy = false; self?.usbNextTry = Date().addingTimeInterval(2) }
         }
     }
+    /// When an update went to the phone over the cable: its app restarts and can't reopen the old accessory.
+    private var updateOverUsbAt: Date?
 
     /// A one-packet nudge to the phone's last address so it reconnects now (app start, Mac wake, and every 20 s while
     /// the phone is away), instead of when its own retry timer comes round.
@@ -313,6 +318,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
             guard let self, self.session === s else { return }
+            if s?.transportKind == "usb", let t = self.updateOverUsbAt, -t.timeIntervalSinceNow < 180 {
+                self.updateOverUsbAt = nil
+                self.replugInSoftware("the phone app restarted after its update")     // was ~40 s of failed tries first
+            }
             self.session = nil; self.battery = ""
             self.fs.dropAll(); self.onFilesChanged?()
             if let a = self.activity { ProcessInfo.processInfo.endActivity(a); self.activity = nil }
@@ -498,6 +507,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 return self.sendUpdateWhenSettled(apk, tries: tries + 1)
             }
             linkLog("phone app: sending the update over \(now.transportKind)")
+            if now.transportKind == "usb" { self.updateOverUsbAt = Date() }
             self.hub.note("Updating Ferry on \(self.phoneName)")
             self.send(file: apk)
         }
