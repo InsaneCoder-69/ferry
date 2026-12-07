@@ -248,6 +248,16 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     func windowWillClose(_ n: Notification) { onClosed() }
+
+    /// Test hooks: layout facts (the Mac may be locked, so no screenshot), and a row pick as a click would.
+    func debugState() -> String {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        let bubbles = talk.arrangedSubviews.filter { $0.layer?.cornerRadius == 12 }
+        let outs = bubbles.filter { $0.frame.maxX > talk.frame.width - 20 }.count
+        return "list=\(list.enclosingScrollView?.frame.integral ?? .zero) rows=\(list.numberOfRows) talk=\(talkScroll.frame.integral) bubbles=\(bubbles.count) rightAligned=\(outs) header=\"\(header.stringValue)\" field=\(field.isEnabled) status=\"\(status.stringValue)\""
+    }
+    func debugSelect(_ row: Int) { list.selectRowIndexes([row], byExtendingSelection: false) }
+    func debugType(_ text: String) { field.stringValue = text; sendText() }
 }
 
 private final class FlippedDoc: NSView { override var isFlipped: Bool { true } }
