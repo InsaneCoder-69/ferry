@@ -49,7 +49,7 @@ platform (what we do instead is written next to it).
 | 1.22 | Photos from the phone on the Mac (recent shots) | Recent photos | 🔴 |
 | 1.23 | Phone files on the Mac (Finder-like) | Phone Files | ✅ over the link (cable: list 18 ms, up 13 MB/s, down 22 MB/s); Wi-Fi same code, to test unplugged |
 | 1.24 | Live Activities / ongoing phone status in the menu bar (timer, ride, delivery) | Live status | ✅ (0.4.29) ongoing notifications with a running clock, progress, Android 16 Live Updates or a live category (timer, navigation, ride, workout) show in the Mac menu; the newest ticks next to the menu-bar icon (" 1:32", " 60%"); updates at most every 2 s; ends with the phone's; restored after a reconnect. Media, calls, system and Ferry's own are skipped. Note: realme's own Clock shows no timer notification at all, so nothing to show from it |
-| 1.25 | Do Not Disturb / Focus synced | Focus sync | 🔴 |
+| 1.25 | Do Not Disturb / Focus synced | Focus sync | ✅ (0.4.31) phone Do Not Disturb → Mac within 1 s (mirrored notifications then go quietly to Notification Centre, no banner); Mac → phone from the menu ("Phone Do Not Disturb") or ferry://focus/on|off, which a macOS Focus automation in Shortcuts can open. Verified both ways. macOS 27 doesn't let apps read the Mac's Focus (not even the menu-bar item through Accessibility), hence the Shortcuts link |
 
 ## 2. Phases
 

@@ -16,6 +16,25 @@ public class NotifListener extends NotificationListenerService {
     @Override public void onListenerConnected() { instance = this; LinkService.ensure(this); }
     @Override public void onListenerDisconnected() { instance = null; }
 
+    // ------------------------------------------------------------------ Focus: Do Not Disturb both ways
+
+    @Override public void onInterruptionFilterChanged(int f) { sendFocus(); }
+
+    static void sendFocus() {
+        NotifListener l = instance; LinkService s = LinkService.instance;
+        if (l == null || s == null) return;
+        int f = l.getCurrentInterruptionFilter();
+        s.send(LinkService.json("focus").put2("on", f != INTERRUPTION_FILTER_ALL && f != INTERRUPTION_FILTER_UNKNOWN));
+    }
+
+    /** The Mac asked: priority only (the phone's own Do Not Disturb rules) or everything. */
+    static void setFocus(boolean on) {
+        NotifListener l = instance;
+        if (l == null) { FerryInput.log("focus: notification access is off, can't change Do Not Disturb"); return; }
+        l.requestInterruptionFilter(on ? INTERRUPTION_FILTER_PRIORITY : INTERRUPTION_FILTER_ALL);
+        FerryInput.log("focus: Do Not Disturb " + (on ? "on" : "off") + " from the Mac");
+    }
+
     static boolean mirrorable(StatusBarNotification sbn) {
         Notification n = sbn.getNotification();
         return !sbn.getPackageName().equals("io.github.ferry_mtp.ferry")
@@ -112,6 +131,7 @@ public class NotifListener extends NotificationListenerService {
     static void resendActive() {
         NotifListener l = instance;
         if (l == null) return;
+        sendFocus();
         resending = true;
         liveSent.clear();
         LinkService s = LinkService.instance;

@@ -32,6 +32,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>io.github.ferry-mtp.Ferry</string><key>CFBundleURLSchemes</key><array><string>ferry</string></array></dict></array>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSLocalNetworkUsageDescription</key><string>Ferry connects to your paired Android phone on this network for clipboard, notifications and files.</string>
     <key>NSBonjourServices</key><array><string>_ferrylink._tcp</string><string>_FC9F5ED42C8A._tcp</string></array>

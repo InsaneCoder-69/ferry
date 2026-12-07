@@ -125,6 +125,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
+    /// ferry:// links (Shortcuts automations): ferry://focus/on, ferry://focus/off.
+    public func application(_ application: NSApplication, open urls: [URL]) {
+        for u in urls { link?.open(url: u) }
+    }
+
     public func applicationDidFinishLaunching(_ n: Notification) {
         // Test modes: FERRY_TEST_FOLDER=<name> creates a fresh top-level folder, stays inside it and deletes it
         // again when the app quits; FERRY_CONFINE=@<handle> stays inside an existing folder.
