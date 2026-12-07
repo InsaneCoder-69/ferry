@@ -121,7 +121,7 @@ back empty (also at 887d893); the harness (87) and MTP self-test (124) pass.
 Open:
 - (none from this round; see "Not yet verified" above)
 
-## 2c. Morning summary (2026-12-08, draft at 02:05, final at 05:15)
+## 2c. Morning summary (2026-12-08, final 05:06)
 
 Built and verified on the realme tonight (Mac 2.8 MB, phone app 107 KB, 0.4.37):
 - Handoff (phone page → Mac menu in ~2 s), Live status in the menu bar (timer, ride progress), Focus / Do Not Disturb
@@ -131,6 +131,9 @@ Built and verified on the realme tonight (Mac 2.8 MB, phone app 107 KB, 0.4.37):
 - Files: 300 MB each way over the cable at 15 MB/s, identical; 20 MB round trip over Wi-Fi identical (3.6 MB/s).
 - Reconnect: 8 Mac-app restarts, each relinked within a second. Regression suites 87/87 and 124/124.
 - Cable drops: cause found (macOS locks out accessories while the Mac is locked) and Ferry stops provoking it.
+- Overnight soak over Wi-Fi, 02:05–05:05 (Mac locked, phone idle): link never dropped (0 session closes in 3 h), 18
+  checks, round trip median 41 ms (7.7 ms–1.3 s), every hourly 5 MB round trip identical.
+- Cable: off since 00:53, when the locked Mac turned off its USB port; it returns when you unlock the Mac or re-plug.
 
 Built, not run on your phone (they read private things, so you're the first to open them):
 - Messages (Mac window: conversations, reply, new message): first open asks on the phone for SMS access.
