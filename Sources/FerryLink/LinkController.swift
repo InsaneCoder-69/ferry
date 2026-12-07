@@ -449,9 +449,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             // On reconnect the phone resends its whole shade: only what arrived in the last few minutes is news.
             if m["resend"] as? Bool == true, let when = (m["when"] as? NSNumber)?.doubleValue,
                Date().timeIntervalSince1970 * 1000 - when > 5 * 60 * 1000 { return }
-            linkLog("notification from \(c.subtitle) (reply: \(c.categoryIdentifier == "PHONE_REPLY"))")   // never the text: it's private
             if phoneFocus { c.interruptionLevel = .passive }       // the phone is on Do Not Disturb: into Notification Centre, no banner
-            center.add(UNNotificationRequest(identifier: "n:" + key, content: c, trigger: nil))
+            let post = { [center] in
+                linkLog("notification from \(c.subtitle) (reply: \(c.categoryIdentifier == "PHONE_REPLY"))")   // never the text: it's private
+                center.add(UNNotificationRequest(identifier: "n:" + key, content: c, trigger: nil))
+            }
+            guard m["resend"] as? Bool == true else { return post() }
+            // A resend after Ferry restarted: what Notification Centre already shows unchanged is not news.
+            center.getDeliveredNotifications { have in
+                let same = have.contains { $0.request.identifier == "n:" + key && $0.request.content.title == c.title && $0.request.content.body == c.body }
+                if !same { DispatchQueue.main.async(execute: post) }
+            }
         case "focus":
             let on = m["on"] as? Bool ?? false
             if on != phoneFocus { linkLog("phone Do Not Disturb: \(on ? "on" : "off")") }
