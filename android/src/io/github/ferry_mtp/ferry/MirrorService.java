@@ -235,7 +235,7 @@ public class MirrorService extends Service {
             wifi.setReferenceCounted(false);
         }
         wifi.acquire();
-        if (LinkService.prefs(this).getBoolean("darkWhileMirrored", true) && !userHere) dim();
+        if (LinkService.prefs(this).getBoolean("darkWhileMirrored", true) && !userHere) { dimmedAt = android.os.SystemClock.uptimeMillis(); dim(); }
         main.postDelayed(() -> {
             if (paused || stopping || pm.isInteractive()) return;
             FerryInput.log("mirror: screen still off, waking it");
@@ -284,9 +284,10 @@ public class MirrorService extends Service {
 
     /** Someone is using the phone with their own hands: give the screen its brightness back until the Mac reopens. */
     private boolean userHere;
+    private long dimmedAt;
     static void userIsHere() {
         MirrorService m = instance;
-        if (m == null || m.userHere) return;
+        if (m == null || m.userHere || android.os.SystemClock.uptimeMillis() - m.dimmedAt < 3000) return;
         m.userHere = true;
         m.main.post(() -> { FerryInput.log("mirror: someone is using the phone itself, brightness back to normal"); restoreBrightness(m); });
     }

@@ -29,6 +29,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
@@ -65,6 +66,8 @@ public class LinkService extends Service implements Link.Listener {
     }
     static boolean linked() { LinkService s = instance; return s != null && s.link != null; }
     private int backoff = 1000;
+    /** When connecting started failing (0 while connected or on the first try). */
+    private long failingSince;
     private volatile boolean stopNow;
     private volatile Link usbLink;
 
@@ -294,17 +297,21 @@ public class LinkService extends Service implements Link.Listener {
         String host = p.getString("host", null);
         Link l = new Link();
         try {
-            setStatus("Connecting to " + p.getString("macName", "Mac") + "…");
+            // Retries while the Mac is away keep one calm line: no flicker between "Connecting…" and an error every few seconds.
+            if (failingSince == 0) setStatus("Connecting to " + p.getString("macName", "Mac") + "…");
             l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(p.getString("lt", ""), Base64.DEFAULT));
-            backoff = 1000; macQuit = false;
+            backoff = 1000; macQuit = false; failingSince = 0;
             session(l);
         } catch (Exception e) {
             Log.w(TAG, "connect to " + host + " failed: " + e);
             l.close();
-            setStatus("Waiting for " + p.getString("macName", "Mac") + " (" + e.getMessage() + ")");
+            if (failingSince == 0) failingSince = SystemClock.elapsedRealtime();
+            setStatus("Not connected to " + p.getString("macName", "your Mac") + ". It connects when they're on the same Wi-Fi or plugged in.");
             startDiscovery();
         }
-        backoff = Math.min(backoff * 2, macQuit ? 60_000 : 10_000);
+        // The Mac's wake packet, a Wi-Fi change and Bonjour all reconnect at once, so a long wait only saves battery.
+        boolean longAway = failingSince != 0 && SystemClock.elapsedRealtime() - failingSince > 2 * 60_000;
+        backoff = Math.min(backoff * 2, macQuit || longAway ? 60_000 : 10_000);
         worker.postDelayed(this::connectLoop, backoff);
     }
 
@@ -557,11 +564,15 @@ public class LinkService extends Service implements Link.Listener {
         getContentResolver().update(u, v, null, null);
         Log.i(TAG, "file saved: " + parts[1] + " (" + (sz == null ? "?" : sz[1]) + " bytes)");
         if (parts[1].toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {     // a Ferry update from the Mac
-            main.post(() -> Updater.install(this, u, parts[1]));
+            main.post(() -> Updater.install(this, u, parts[1], () -> received(id, u, parts[1])));
             return;
         }
+        received(id, u, parts[1]);
+    }
+
+    private void received(int id, Uri u, String name) {
         Intent open = new Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        event(id, "Received from " + prefs(this).getString("macName", "Mac"), parts[1],
+        event(id, "Received from " + prefs(this).getString("macName", "Mac"), name,
                 PendingIntent.getActivity(this, id, open, PendingIntent.FLAG_IMMUTABLE));
     }
 
@@ -852,7 +863,9 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     private void setStatus(String s) {
+        boolean same = s.equals(status);
         status = s;
+        if (same) return;               // redrawing an unchanged notification makes it jump and blink in the shade
         Log.i(TAG, "status: " + s);
         getSystemService(NotificationManager.class).notify(1, ongoing(s));
         main.post(MainActivity::refreshIfVisible);
@@ -860,13 +873,15 @@ public class LinkService extends Service implements Link.Listener {
 
     private Notification ongoing(String text) {
         Intent sendClip = new Intent(this, ClipActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        return new Notification.Builder(this, CH_LINK)
+        Notification.Builder b = new Notification.Builder(this, CH_LINK)
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-                .setContentTitle("Ferry").setContentText(text).setOngoing(true)
-                .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
-                .addAction(new Notification.Action.Builder(null, "Send clipboard to Mac",
-                        PendingIntent.getActivity(this, 1, sendClip, PendingIntent.FLAG_IMMUTABLE)).build())
-                .build();
+                .setContentTitle(linked() ? "Ferry" : "Ferry · not connected").setContentText(text).setOngoing(true)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setShowWhen(false).setOnlyAlertOnce(true)
+                .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
+        if (linked()) b.addAction(new Notification.Action.Builder(null, "Send clipboard to Mac",      // useless while the Mac is away
+                PendingIntent.getActivity(this, 1, sendClip, PendingIntent.FLAG_IMMUTABLE)).build());
+        return b.build();
     }
 
     private final java.util.Map<Integer, Long> progressShown = new java.util.concurrent.ConcurrentHashMap<>();

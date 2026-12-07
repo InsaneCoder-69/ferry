@@ -23,7 +23,8 @@ final class Updater {
     static final String TAG = LinkService.TAG;
     static final String DONE = "io.github.ferry_mtp.ferry.UPDATE_DONE";
 
-    static void install(Context c, Uri apk, String name) {
+    /** notFerry runs (on the main thread) when the APK is some other app: it is then an ordinary received file. */
+    static void install(Context c, Uri apk, String name, Runnable notFerry) {
         new Thread(() -> {
             File tmp = new File(c.getCacheDir(), "update.apk");
             try {
@@ -34,8 +35,12 @@ final class Updater {
                 PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(tmp.getPath(), 0);
                 if (pi == null || !c.getPackageName().equals(pi.packageName)) {
                     FerryInput.log("update: " + name + " is not a Ferry APK, left in Downloads");
+                    tmp.delete();
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(notFerry);
                     return;
                 }
+                // Ferry's own update: the copy in Downloads is only clutter (it used to pile up as "Ferry (4).apk").
+                try { c.getContentResolver().delete(apk, null, null); } catch (Exception ignored) { }
                 if (!c.getPackageManager().canRequestPackageInstalls()) {
                     FerryInput.log("update: allow Ferry to install apps first (asking on the phone)");
                     Intent go = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()))
@@ -70,6 +75,7 @@ final class Updater {
                             FerryInput.log("update: " + (st == PackageInstaller.STATUS_SUCCESS ? "installed"
                                     : "failed " + st + " " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)));
                             try { x.unregisterReceiver(this); } catch (Exception ignored) { }
+                            tmp.delete();
                         }
                     }, new IntentFilter(DONE), Context.RECEIVER_NOT_EXPORTED);
                     PendingIntent done = PendingIntent.getBroadcast(c, id, new Intent(DONE).setPackage(c.getPackageName()),

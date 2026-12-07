@@ -53,6 +53,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             UserDefaults.standard.set(shown, forKey: "shownNotifs")
         }
     }
+    /// Package id -> the app's name as the phone last gave it.
+    var appNames: [String: String] = UserDefaults.standard.dictionary(forKey: "phoneAppNames") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(appNames, forKey: "phoneAppNames") }
+    }
     var mirror: MirrorWindowController?
     /// The phone's "Ferry: use from Mac" accessibility service is on: touches and keys go over the link.
     var phoneInput = false
@@ -330,7 +334,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             mirror?.phoneAppOld = phoneAppOld
         case "cameras":
             phoneCameras = m["list"] as? [[String: Any]] ?? []
-            linkLog("phone cameras: " + phoneCameras.compactMap { $0["name"] as? String }.joined(separator: ", "))
+            linkLog("phone cameras: " + phoneCameras.compactMap { $0["n"] as? String }.joined(separator: ", "))
             camera?.setCameras(phoneCameras)
         case "lock_state":
             phoneLock = m
@@ -361,13 +365,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             guard let key = m["key"] as? String else { return }
             let c = UNMutableNotificationContent()
             c.title = m["title"] as? String ?? ""
-            c.subtitle = m["appName"] as? String ?? ""
+            // The phone sends the package id when it can't read the app's name (briefly, right after Ferry updates): keep the last real name.
+            let pkg = m["app"] as? String ?? "", label = m["appName"] as? String ?? pkg
+            if label != pkg, !pkg.isEmpty { appNames[pkg] = label }
+            c.subtitle = label == pkg ? (appNames[pkg] ?? label) : label
             c.body = m["text"] as? String ?? ""
             c.threadIdentifier = m["app"] as? String ?? "phone"
             c.categoryIdentifier = (m["reply"] as? Bool ?? false) ? "PHONE_REPLY" : "PHONE"
             c.userInfo = ["key": key]
             // The phone resends everything on each reconnect: don't re-banner what is already showing unchanged.
-            let sig = [c.title, c.subtitle, c.body].joined(separator: "\u{1F}")
+            let sig = [c.title, c.body].joined(separator: "\u{1F}")
             if shown[key] == sig { return }
             shown[key] = sig
             // On reconnect the phone resends its whole shade: only what arrived in the last few minutes is news.
@@ -663,7 +670,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
         let text = urls.isEmpty ? pb.string(forType: .string) : nil
         guard !urls.isEmpty || text != nil else { return }
-        DispatchQueue.main.async { self.qsPicker.run(files: urls, text: text) }
+        // Not DispatchQueue.main: a modal dialog run from inside a main-queue block stops every other main-queue task (the link included) until it closes.
+        RunLoop.main.perform(inModes: [.common]) { self.qsPicker.run(files: urls, text: text) }; CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 
     public func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { session != nil ? .copy : [] }
@@ -874,7 +882,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Test hook: `dev.ferrylink.cmd` with object "ring", "clip", "pair" or "sendfile:/path".
     @objc func command(_ n: Notification) {
         guard let c = n.object as? String else { return }
-        DispatchQueue.main.async { [self] in
+        defer { CFRunLoopWakeUp(CFRunLoopGetMain()) }
+        RunLoop.main.perform(inModes: [.common]) { [self] in     // see quickShareService: never a modal inside a main-queue block
             if c.hasPrefix("files:") { filesTestHook?(String(c.dropFirst(6))) }
             else if c == "ring" { ring() }
             else if c == "clip" { sendClipboard() }
@@ -919,6 +928,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if v.count == 2 { camera?.clickForTest(x: v[0], y: v[1]) }
             }
             else if c == "showhub" { showHub() }
+            else if c.hasPrefix("fsls:") || c.hasPrefix("fsrm:") {     // test files on the phone: list a folder / delete one path
+                let path = String(c.dropFirst(5)), fsc = fs, ls = c.hasPrefix("fsls:")
+                DispatchQueue.global().async {
+                    do {
+                        if ls { linkLog("fs list \(path): " + (try fsc.list(path)).compactMap { $0["n"] as? String }.joined(separator: ", ")) }
+                        else { _ = try fsc.call(["t": "fs_delete", "path": path]); linkLog("fs deleted \(path)") }
+                    } catch { linkLog("fs \(path): \(error)") }
+                }
+            }
+            else if c == "abortmodal" { if NSApp.modalWindow != nil { linkLog("test: closing dialog \(NSApp.modalWindow?.title ?? "")"); NSApp.abortModal() } }
             else if c == "windows" { linkLog("windows: " + NSApp.windows.map { "\($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title) visible=\($0.isVisible)" }.joined(separator: " | ")) }
             else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) && !($0.windowController is CameraWindowController) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
             else if c == "usbstate" { linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails) busy=\(usbBusy) nextTry=\(Int(usbNextTry.timeIntervalSinceNow))s candidates=\(UsbAoa.candidates()) all=\(UsbAoa.describeAll()) accessory=\(UsbAoa.findAccessoryInterface().map { IOObjectRelease($0); return true } ?? false)") }

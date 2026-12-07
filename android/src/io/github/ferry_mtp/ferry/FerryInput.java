@@ -65,10 +65,17 @@ public class FerryInput extends AccessibilityService {
     /** When the Mac last sent a touch, key or text: anything the phone does long after that is a real finger. */
     static volatile long lastMacInput;
 
+    /** Ferry's own presses (Cast, hotspot, install) are not someone using the phone. */
+    private static boolean selfClick(AccessibilityNodeInfo n) {
+        lastMacInput = SystemClock.uptimeMillis();
+        return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+    }
+
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         long now = SystemClock.uptimeMillis();
         int t = e.getEventType();
-        if ((t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED || t == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+        // A finger on the phone: clicks only. Scrolls are left out because feeds and carousels scroll by themselves.
+        if ((t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED)
                 && now - lastMacInput > 2000) MirrorService.userIsHere();
         if (getPackageName().equals(String.valueOf(e.getPackageName()))) return;
         if (looksLikeCopy(e)) pullClipSoon();
@@ -153,7 +160,7 @@ public class FerryInput extends AccessibilityService {
         if (sw != null) {
             if (!sw.isChecked()) {
                 AccessibilityNodeInfo c = sw; while (c != null && !c.isClickable()) c = c.getParent();
-                boolean ok = c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                boolean ok = c != null && selfClick(c);
                 log(switchName + ": switched on in Settings: " + ok);
             } else log(switchName + ": already on");
             expectHotspotUntil = 0;
@@ -164,7 +171,7 @@ public class FerryInput extends AccessibilityService {
         // Otherwise open the hotspot page (e.g. Tethering → Personal hotspot).
         if (hotspotSteps < 2 && !onlySwitch) {
             AccessibilityNodeInfo row = find(root, n -> n.getText() != null && hs.matcher(n.getText()).matches(), true);
-            if (row != null && row.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { hotspotSteps++; log("hotspot: opened " + row.getText()); }
+            if (row != null && selfClick(row)) { hotspotSteps++; log("hotspot: opened " + row.getText()); }
         }
     };
 
@@ -189,7 +196,7 @@ public class FerryInput extends AccessibilityService {
             for (String t : new String[]{"Update", "Install", "Update anyway"}) {
                 AccessibilityNodeInfo b = key(root, t);
                 if (b != null) {
-                    boolean ok = b.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                    boolean ok = selfClick(b);
                     log("update: pressed \"" + t + "\" on Android's install prompt: " + ok);
                     if (ok) expectInstallUntil = 0;
                     return;
@@ -212,7 +219,7 @@ public class FerryInput extends AccessibilityService {
             if (!mentions(root, "Ferry")) continue;
             AccessibilityNodeInfo start = findStart(root);
             if (start != null) {
-                boolean ok = start.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                boolean ok = selfClick(start);
                 log("input: pressed \"" + start.getText() + "\" on the screen-share prompt (" + pkg + "): " + ok);
                 if (ok) { expectConsentUntil = 0; acceptTries = 0; }
                 return;
@@ -551,14 +558,14 @@ public class FerryInput extends AccessibilityService {
             return;
         }
         AccessibilityNodeInfo k = key(pad, String.valueOf(code.charAt(i)));
-        if (k != null) k.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        if (k != null) selfClick(k);
         h.postDelayed(() -> typeKeys(pad, code, i + 1), 70);
     }
 
     private void pressEnter(AccessibilityNodeInfo root) {
         for (String t : new String[]{"Enter", "OK", "Done", "Confirm", "Unlock", "Go", "Next"}) {
             AccessibilityNodeInfo k = key(root, t);
-            if (k != null) { k.performAction(AccessibilityNodeInfo.ACTION_CLICK); return; }
+            if (k != null) { selfClick(k); return; }
         }
     }
 
