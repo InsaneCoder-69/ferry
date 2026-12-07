@@ -71,9 +71,45 @@ public class FerryInput extends AccessibilityService {
         if ((t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED || t == AccessibilityEvent.TYPE_VIEW_SCROLLED)
                 && now - lastMacInput > 2000) MirrorService.userIsHere();
         if (getPackageName().equals(String.valueOf(e.getPackageName()))) return;
+        if (looksLikeCopy(e)) pullClipSoon();
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
         if (now < expectHotspotUntil) { h.removeCallbacks(hotspot); h.postDelayed(hotspot, 250); }
         if (now < expectInstallUntil) { h.removeCallbacks(install); h.postDelayed(install, 150); }
+    }
+
+    // ------------------------------------------------------------------ clipboard to the Mac, automatically
+
+    private static long lastPull;
+    private final Runnable pull = () -> {
+        if (!LinkService.linked()) return;
+        lastPull = SystemClock.uptimeMillis();
+        try {
+            startActivity(new Intent(this, ClipActivity.class).setAction(ClipActivity.ACTION_PULL)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS));
+        } catch (Exception x) { log("clip: could not read the clipboard: " + x); }
+    };
+
+    private void pullClipSoon() {
+        if (!LinkService.linked() || SystemClock.uptimeMillis() - lastPull < 800) return;
+        h.removeCallbacks(pull); h.postDelayed(pull, 350);         // let the app finish writing the clipboard
+    }
+
+    /** A tap on "Copy" (any app's menu or the text toolbar) or a "Copied" toast / clipboard overlay. */
+    private boolean looksLikeCopy(AccessibilityEvent e) {
+        int t = e.getEventType();
+        StringBuilder b = new StringBuilder();
+        for (CharSequence c : e.getText()) b.append(c).append(' ');
+        if (e.getContentDescription() != null) b.append(e.getContentDescription());
+        String s = b.toString().trim().toLowerCase(java.util.Locale.ROOT);
+        if (s.isEmpty() || s.length() > 80) return false;
+        if (t == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            String copy = android.content.res.Resources.getSystem().getString(android.R.string.copy).toLowerCase(java.util.Locale.ROOT);
+            return s.equals(copy) || s.equals("copy") || s.startsWith("copy ") || s.equals("copy link") || s.equals("copy text");
+        }
+        if (t == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED || t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            return s.contains("copied") && !s.contains("ferry");
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ hotspot from the Mac

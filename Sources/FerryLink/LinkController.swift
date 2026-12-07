@@ -322,6 +322,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             onFilesChanged?()
             phoneAppOld = m["input"] == nil
             if phoneAppOld { linkLog("phone: Ferry on the phone is older than 0.3.0 (no Wi-Fi control)") }
+            updatePhoneIfOld(version: (m["ver"] as? NSNumber)?.intValue ?? 0)
             mirror?.airControl = phoneInput
             mirror?.phoneAppOld = phoneAppOld
         case "cameras":
@@ -352,7 +353,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             pb.clearContents(); pb.setString(text, forType: .string)
             lastChange = pb.changeCount; lastSentHash = text.hashValue
             linkLog("clip from phone: \(text.utf8.count) bytes")
-            post(id: "clip", title: "Copied from \(phoneName)", body: String(text.prefix(80)))
+            hub.note("Clipboard from \(phoneName)")        // like Universal Clipboard: no banner for every copy
         case "notif":
             guard let key = m["key"] as? String else { return }
             let c = UNMutableNotificationContent()
@@ -445,6 +446,25 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         return url
     }
 
+    // MARK: phone app version
+
+    private var updateSentFor: Int?
+    /// The Mac carries the phone app it was built with: a phone running an older one gets it over the link, once
+    /// per launch, and installs it silently (Ferry is its own installer after the first time).
+    func updatePhoneIfOld(version: Int) {
+        guard let res = Bundle.main.resourceURL else { return }
+        let apk = res.appendingPathComponent("Ferry.apk")
+        guard let txt = try? String(contentsOf: res.appendingPathComponent("phone-version.txt"), encoding: .utf8),
+              let bundled = Int(txt.trimmingCharacters(in: .whitespacesAndNewlines)),
+              FileManager.default.fileExists(atPath: apk.path) else { return }
+        linkLog("phone app: version \(version), this Mac carries \(bundled)")
+        guard version < bundled, updateSentFor != version else { return }
+        updateSentFor = version
+        linkLog("phone app: sending the update")
+        hub.note("Updating Ferry on \(phoneName)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.send(file: apk) }
+    }
+
     // MARK: clipboard (Mac -> phone, automatic)
 
     func pollClipboard() {
@@ -457,6 +477,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
               text.hashValue != lastSentHash else { return }
         lastSentHash = text.hashValue
         session?.send(["t": "clip", "text": text])
+        linkLog("clip to phone: \(text.utf8.count) bytes")
     }
 
     // MARK: actions
@@ -878,7 +899,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "showhub" { showHub() }
             else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) && !($0.windowController is CameraWindowController) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
-            else if c == "usbstate" { linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails)") }
+            else if c == "usbstate" { linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails) busy=\(usbBusy) nextTry=\(Int(usbNextTry.timeIntervalSinceNow))s candidates=\(UsbAoa.candidates()) all=\(UsbAoa.describeAll()) accessory=\(UsbAoa.findAccessoryInterface().map { IOObjectRelease($0); return true } ?? false)") }
             else if c == "camstate" { linkLog("camera: " + (camera?.debugState ?? "closed")) }
             else if c == "camerastats" { linkLog("camera stats: open=\(camera != nil) shown=\(camera?.framesShown ?? 0) size=\(camera?.streamSize ?? .zero) front=\(camera?.front ?? false) subtitle=\(camera?.window?.subtitle ?? "")") }
             else if c.hasPrefix("camerasnap:") { camera?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "camera_key"]) }

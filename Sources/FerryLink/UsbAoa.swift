@@ -64,6 +64,21 @@ final class UsbAoa {
     }
 
     /// Non-Apple USB devices that speak AOA, with their serial numbers (phones in normal mode, not yet switched).
+    /// Every USB device as "vid:pid serial [interface classes]" (diagnostics).
+    static func describeAll() -> [String] {
+        var it: io_iterator_t = 0, out: [String] = []
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(it) }
+        while case let s = IOIteratorNext(it), s != 0 {
+            defer { IOObjectRelease(s) }
+            let v: Int = prop(s, "idVendor") ?? 0, p: Int = prop(s, "idProduct") ?? 0
+            var cls: [String] = []
+            for k in children(s) { let c: Int = prop(k, "bInterfaceClass") ?? -1, sc: Int = prop(k, "bInterfaceSubClass") ?? -1; if c >= 0 { cls.append(String(format: "%02x/%02x", c, sc)) }; IOObjectRelease(k) }
+            out.append(String(format: "%04x:%04x ", v, p) + ((prop(s, "USB Serial Number") as String?) ?? "-") + " [" + cls.joined(separator: ",") + "]")
+        }
+        return out
+    }
+
     static func candidates() -> [String] {
         var it: io_iterator_t = 0, out: [String] = []
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return [] }

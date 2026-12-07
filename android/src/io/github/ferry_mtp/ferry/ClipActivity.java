@@ -44,13 +44,19 @@ public class ClipActivity extends Activity {
         if (!hasFocus || isFinishing()) return;
         ClipData c = getSystemService(ClipboardManager.class).getPrimaryClip();
         CharSequence t = c != null && c.getItemCount() > 0 ? c.getItemAt(0).coerceToText(this) : null;
-        if (t != null && t.length() > 0) { sendText(t.toString()); toast("Clipboard sent to Mac"); }
-        else toast("Clipboard is empty");
+        boolean auto = ACTION_PULL.equals(getIntent().getAction());
+        if (t != null && t.length() > 0) { sendText(t.toString(), auto); if (!auto) toast("Clipboard sent to Mac"); }
+        else if (!auto) toast("Clipboard is empty");
         finish();
+        if (auto) overridePendingTransition(0, 0);
     }
 
-    private void sendText(String t) {
-        startService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_SEND_TEXT).putExtra("text", t));
+    /** Started by FerryInput right after something is copied on the phone: read it while in front, send it, vanish. */
+    static final String ACTION_PULL = "io.github.ferry_mtp.ferry.PULL_CLIP";
+
+    private void sendText(String t) { sendText(t, false); }
+    private void sendText(String t, boolean auto) {
+        startService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_SEND_TEXT).putExtra("text", t).putExtra("auto", auto));
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }

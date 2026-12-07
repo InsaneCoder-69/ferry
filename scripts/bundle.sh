@@ -57,6 +57,11 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+# The phone app, so the Mac can bring an older phone up to date over the link (it installs itself silently).
+if [ -f android/build/Ferry.apk ]; then
+    cp android/build/Ferry.apk "$APP/Contents/Resources/Ferry.apk"
+    sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' android/AndroidManifest.xml | head -1 > "$APP/Contents/Resources/phone-version.txt"
+fi
 # scrcpy server (Apache-2.0) for low-latency control over Wi-Fi; see vendor/scrcpy/NOTICE.md
 cp vendor/scrcpy/scrcpy-server-v5.0.1 "$APP/Contents/Resources/scrcpy-server.jar"
 cp vendor/scrcpy/NOTICE.md "$APP/Contents/Resources/scrcpy-NOTICE.md"
