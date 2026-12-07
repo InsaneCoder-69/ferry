@@ -216,6 +216,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         do { try server.start() } catch { linkLog("listen failed: \(error)") }
         startUsbWatch()
         wakePhone()
+        // The phone ignores a wake while it still holds the old session (a quick quit-and-reopen): say it again shortly.
+        for d in [0.6, 1.5, 4.0, 8.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.wakePhone() } }
         wakeTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.wakePhone() }
         quickShare.onAsk = { [weak self] id, from, summary, pin in self?.askQuickShare(id, from, summary, pin) }
         quickShare.onDone = { [weak self] id, files, text, error in self?.quickShareDone(id, files, text, error) }
@@ -1018,7 +1020,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 let path = String(c.dropFirst(5)), fsc = fs, ls = c.hasPrefix("fsls:")
                 DispatchQueue.global().async {
                     do {
-                        if ls { linkLog("fs list \(path): " + (try fsc.list(path)).compactMap { $0["n"] as? String }.joined(separator: ", ")) }
+                        if ls { linkLog("fs list \(path): " + (try fsc.call(["t": "fs_list", "path": path, "hidden": true])["items"] as? [[String: Any]] ?? []).compactMap { $0["n"] as? String }.joined(separator: ", ")) }
                         else { _ = try fsc.call(["t": "fs_delete", "path": path]); linkLog("fs deleted \(path)") }
                     } catch { linkLog("fs \(path): \(error)") }
                 }
