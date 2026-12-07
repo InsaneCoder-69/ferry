@@ -420,6 +420,59 @@ public class FerryInput extends AccessibilityService {
 
     private void reset() { down = false; upPending = false; moved = false; stroke = null; }
 
+    // ------------------------------------------------------------------ Universal Control: the Mac's pointer on the phone
+
+    private android.view.View pointerView;
+
+    /** on: 1 show/move the pointer at x,y (0...1 of the screen as shown), 0 hide it, 2 just report the screen size. */
+    static void pointer(int on, double x, double y) {
+        FerryInput f = instance;
+        if (f == null) { LinkService s = LinkService.instance; if (s != null) s.send(LinkService.json("uc_state").put2("ok", false)); return; }
+        f.h.post(() -> f.onPointer(on, x, y));
+    }
+
+    private void onPointer(int on, double vx, double vy) {
+        android.view.WindowManager wm = getSystemService(android.view.WindowManager.class);
+        Point p = new Point();
+        getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
+        if (on == 0) {
+            if (pointerView != null) { try { wm.removeView(pointerView); } catch (Exception ignored) { } pointerView = null; }
+            return;
+        }
+        if (on == 2 || pointerView == null) {
+            LinkService s = LinkService.instance;
+            if (s != null) s.send(LinkService.json("uc_state").put2("ok", true).put2("w", p.x).put2("h", p.y));
+            if (on == 2) return;
+        }
+        lastMacInput = SystemClock.uptimeMillis();
+        int size = Math.round(28 * getResources().getDisplayMetrics().density);
+        if (pointerView == null) {
+            pointerView = new android.view.View(this) {
+                final android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                final android.graphics.Path arrow = new android.graphics.Path();
+                @Override protected void onDraw(android.graphics.Canvas c) {
+                    float u = getWidth() / 28f;
+                    arrow.reset(); arrow.moveTo(2 * u, 2 * u); arrow.lineTo(2 * u, 22 * u); arrow.lineTo(7.5f * u, 17 * u);
+                    arrow.lineTo(11 * u, 25 * u); arrow.lineTo(14.5f * u, 23.5f * u); arrow.lineTo(11 * u, 16 * u); arrow.lineTo(18 * u, 16 * u); arrow.close();
+                    fill.setStyle(android.graphics.Paint.Style.FILL); fill.setColor(0xFF000000); c.drawPath(arrow, fill);
+                    fill.setStyle(android.graphics.Paint.Style.STROKE); fill.setStrokeWidth(1.6f * u); fill.setColor(0xFFFFFFFF); c.drawPath(arrow, fill);
+                }
+            };
+            android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(size, size,
+                    android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    android.graphics.PixelFormat.TRANSLUCENT);
+            lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+            lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            try { wm.addView(pointerView, lp); } catch (Exception e) { log("pointer: " + e); pointerView = null; return; }
+        }
+        android.view.WindowManager.LayoutParams lp = (android.view.WindowManager.LayoutParams) pointerView.getLayoutParams();
+        lp.x = (int) Math.round(Math.max(0, Math.min(1, vx)) * (p.x - 1)) - Math.round(2 * size / 28f);
+        lp.y = (int) Math.round(Math.max(0, Math.min(1, vy)) * (p.y - 1)) - Math.round(2 * size / 28f);
+        try { wm.updateViewLayout(pointerView, lp); } catch (Exception ignored) { }
+    }
+
     // ------------------------------------------------------------------ buttons and typing
 
     static void key(String k) {
