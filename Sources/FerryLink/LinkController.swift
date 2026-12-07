@@ -1047,7 +1047,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "delivered" {
                 center.getDeliveredNotifications { ns in
-                    linkLog("delivered on Mac (\(ns.count)): " + ns.map { "\($0.request.identifier) [\($0.request.content.categoryIdentifier)] \($0.request.content.title): \($0.request.content.body)" }.joined(separator: " | "))
+                    linkLog("delivered on Mac (\(ns.count)): " + ns.map { "\($0.request.identifier) [\($0.request.content.categoryIdentifier)]" }.joined(separator: " | "))
                 }
             }
             else if c == "statusitem" {
