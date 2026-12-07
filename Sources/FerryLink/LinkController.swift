@@ -427,8 +427,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             // On reconnect the phone resends its whole shade: only what arrived in the last few minutes is news.
             if m["resend"] as? Bool == true, let when = (m["when"] as? NSNumber)?.doubleValue,
                Date().timeIntervalSince1970 * 1000 - when > 5 * 60 * 1000 { return }
-            linkLog("notification from \(c.subtitle): \(c.title) (reply: \(c.categoryIdentifier == "PHONE_REPLY"))")
+            linkLog("notification from \(c.subtitle) (reply: \(c.categoryIdentifier == "PHONE_REPLY"))")   // never the text: it's private
+            if phoneFocus { c.interruptionLevel = .passive }       // the phone is on Do Not Disturb: into Notification Centre, no banner
             center.add(UNNotificationRequest(identifier: "n:" + key, content: c, trigger: nil))
+        case "focus":
+            let on = m["on"] as? Bool ?? false
+            if on != phoneFocus { linkLog("phone Do Not Disturb: \(on ? "on" : "off")") }
+            phoneFocus = on
+            rebuildMenu()
         case "live":
             guard let key = m["key"] as? String else { break }
             let it = LiveItem(app: m["appName"] as? String ?? "", title: m["title"] as? String ?? "", text: m["text"] as? String ?? "",
@@ -1082,6 +1088,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "abortmodal" { if NSApp.modalWindow != nil { linkLog("test: closing dialog \(NSApp.modalWindow?.title ?? "")"); NSApp.abortModal() } }
             else if c == "ucstart" { if universal.canStartNow { universal.start() } }
             else if c == "ucstop" { universal.stop() }
+            else if c.hasPrefix("url:") { if let u = URL(string: String(c.dropFirst(4))) { open(url: u) } }
+            else if c == "focusstate" { linkLog("test: phone focus \(phoneFocus)") }
+            else if c == "focusitems" { linkLog("test: control center items: " + MacFocus.items().joined(separator: " | ") + " → focus \(MacFocus.isOn.map { $0 ? "on" : "off" } ?? "unknown")") }
             else if c == "airdrag" {                 // test: a finger drag up the middle of the phone over the control service
                 session?.send(["t": "in_touch", "a": 0, "x": 0.5, "y": 0.75])
                 for i in 1...10 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.016 * Double(i)) { self.session?.send(["t": "in_touch", "a": 1, "x": 0.5, "y": 0.75 - 0.04 * Double(i)]) } }
@@ -1244,6 +1253,25 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if item.button?.title != t { item.button?.title = t; item.button?.imagePosition = t.isEmpty ? .imageOnly : .imageLeading }
     }
 
+    // MARK: Focus
+
+    /// The phone is on Do Not Disturb (or another mode that silences it).
+    var phoneFocus = false
+    /// Turns the phone's Do Not Disturb on or off (menu, or ferry://focus/on|off from a macOS Focus automation in Shortcuts).
+    func setPhoneFocus(_ on: Bool) {
+        guard let s = session else { return linkLog("focus: phone not connected") }
+        s.send(["t": "focus_set", "on": on])
+        linkLog("focus: asked the phone to turn Do Not Disturb \(on ? "on" : "off")")
+    }
+    @objc func togglePhoneFocus() { setPhoneFocus(!phoneFocus) }
+
+    /// ferry://focus/on, ferry://focus/off
+    public func open(url: URL) {
+        guard url.scheme == "ferry" else { return }
+        let parts = ([url.host ?? ""] + url.pathComponents.filter { $0 != "/" }).filter { !$0.isEmpty }
+        if parts.first == "focus", parts.count > 1 { setPhoneFocus(parts[1] == "on") }
+    }
+
     /// Handoff: the last page the phone's browser showed, and when.
     var phonePage: (url: URL, at: Date)?
     @objc func openPhonePage() {
@@ -1299,6 +1327,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let q = NSMenuItem(title: "Receive with Quick Share", action: #selector(toggleQuickShare), keyEquivalent: ""); q.target = self
         q.state = quickShareOn ? .on : .off; q.toolTip = "Android phones on this Wi-Fi can send files to this Mac from their Quick Share sheet. You accept each one."
         m.addItem(q)
+        let dnd = NSMenuItem(title: "Phone Do Not Disturb", action: on ? #selector(togglePhoneFocus) : nil, keyEquivalent: ""); dnd.target = self
+        dnd.state = phoneFocus ? .on : .off
+        dnd.toolTip = "Turns Do Not Disturb on the phone on or off. To follow this Mac's Focus, add a Focus automation in Shortcuts that opens ferry://focus/on (and ferry://focus/off)."
+        m.addItem(dnd)
         let u = NSMenuItem(title: "Use Phone Past the Right Edge", action: #selector(toggleUniversal), keyEquivalent: ""); u.target = self
         u.state = UniversalControl.enabled ? .on : .off
         u.toolTip = "Universal Control: push the pointer past the right edge of the screen to use the phone with this mouse and keyboard. Move back past the phone's left edge to return."
