@@ -132,8 +132,12 @@ func answerNextAlert(_ button: String, applyToAll: Bool = false) {
 
 /// A drop as Finder would deliver it.
 final class FinderDrop: NSObject, NSDraggingInfo {
-    let pb = NSPasteboard(name: NSPasteboard.Name("ferry-uitest-\(UUID().uuidString)"))
-    init(_ urls: [URL]) { super.init(); pb.clearContents(); pb.writeObjects(urls as [NSURL]) }
+    let pb = NSPasteboard(name: .drag)      // what a real drag uses; a custom-named one reads back empty here
+    init(_ urls: [URL]) {
+        super.init(); pb.clearContents(); pb.writeObjects(urls as [NSURL])
+        // Some sandboxes hand this process a pasteboard that reads back empty; then every drop below fails for that reason alone.
+        if pb.types?.isEmpty != false { print("NOTE drag pasteboard reads back empty in this environment: drop checks can't pass here") }
+    }
     var draggingDestinationWindow: NSWindow? { window }
     var draggingSourceOperationMask: NSDragOperation { .copy }
     var draggingLocation: NSPoint { .zero }
@@ -192,7 +196,7 @@ func script() {
 
     // Drag in from Finder: two files and a folder, dropped on the list background.
     let (op, ok) = drop([a, b, sub])
-    check(op == .copy && ok, "drop on the list is accepted as a copy")
+    check(op == .copy && ok, "drop on the list is accepted as a copy (op \(op.rawValue), accepted \(ok), state \(c.state), folder \(wc.currentFolder.map { "\($0)" } ?? "nil"))")
     check(idle() && names() == ["a.bin", "b.txt", "sub"], "dropped files and folder arrive")
     check(reloaded { $0.contains("sub") && $0.contains("a.bin") }, "list shows them without a manual reload")
     let gauges = views(NSLevelIndicator.self, in: wc.window!.contentView!)
@@ -239,7 +243,7 @@ func script() {
     var promiseErr: Error?? = .none
     ui {
         let o = outline
-        let item = o.item(atRow: row(named: "a.bin")!)!
+        guard let r = row(named: "a.bin"), let item = o.item(atRow: r) else { return check(false, "a.bin listed for drag-out") }
         let p = o.dataSource!.outlineView!(o, pasteboardWriterForItem: item) as! NSFilePromiseProvider
         check(p.delegate!.filePromiseProvider(p, fileNameForType: p.fileType) == "a.bin", "promise names the file a.bin")
         let q = p.delegate!.operationQueue!(for: p)

@@ -257,6 +257,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("mac woke")
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.wakePhone() }
         }
+        // Opening Ferry again while it runs: the second copy asks this one to show its window, then exits.
+        DistributedNotificationCenter.default().addObserver(forName: .init("io.github.ferry-mtp.show"), object: nil, queue: .main) { [weak self] _ in
+            NSApp.activate(ignoringOtherApps: true); self?.showHub()
+        }
         // Test hook only: any local process could otherwise ring the phone or send it files.
         // Enable with: defaults write io.github.ferry-mtp.Ferry linkTestHook -bool YES
         if UserDefaults.standard.bool(forKey: "linkTestHook") {
@@ -548,11 +552,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         linkLog("clip to phone: \(text.utf8.count) bytes")
     }
 
-    /// One regular file of at most 64 MB copied in Finder (bigger ones belong to Send File).
+    /// One regular file of at most 20 MB copied in Finder (bigger ones belong to Send File: every ⌘C must stay cheap).
     static func clipFile(_ pb: NSPasteboard) -> URL? {
         guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], urls.count == 1,
               let v = try? urls[0].resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), v.isRegularFile == true,
-              (v.fileSize ?? 0) <= 64 << 20 else { return nil }
+              (v.fileSize ?? 0) <= 20 << 20 else { return nil }
         return urls[0]
     }
 
@@ -1097,7 +1101,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, ctx in
             let me = Unmanaged<LinkController>.fromOpaque(ctx!).takeUnretainedValue()
-            DispatchQueue.main.async { me.showMenu() }
+            // From the run loop, not a main-queue block: a menu item may open a dialog, which would freeze every main-queue task.
+            RunLoop.main.perform(inModes: [.common]) { me.showMenu() }; CFRunLoopWakeUp(CFRunLoopGetMain())
             return noErr
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
         let st = RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey),

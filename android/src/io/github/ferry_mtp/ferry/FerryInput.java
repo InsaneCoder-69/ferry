@@ -64,6 +64,7 @@ public class FerryInput extends AccessibilityService {
 
     /** When the Mac last sent a touch, key or text: anything the phone does long after that is a real finger. */
     static volatile long lastMacInput;
+    private long scrollBurstStart; private int scrollBurst;
 
     /** Ferry's own presses (Cast, hotspot, install) are not someone using the phone. */
     private static boolean selfClick(AccessibilityNodeInfo n) {
@@ -74,9 +75,15 @@ public class FerryInput extends AccessibilityService {
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         long now = SystemClock.uptimeMillis();
         int t = e.getEventType();
-        // A finger on the phone: clicks only. Scrolls are left out because feeds and carousels scroll by themselves.
-        if ((t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED)
-                && now - lastMacInput > 2000) MirrorService.userIsHere();
+        // A finger on the phone, outside the Mac's own input (Ferry's presses count as Mac input): a click, or a burst
+        // of scrolls. A carousel or feed that moves by itself scrolls once every few seconds, a swipe many times at once.
+        if (now - lastMacInput > 2000) {
+            if (t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) MirrorService.userIsHere();
+            else if (t == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                if (now - scrollBurstStart > 1000) { scrollBurstStart = now; scrollBurst = 0; }
+                if (++scrollBurst >= 3) MirrorService.userIsHere();
+            }
+        }
         if (getPackageName().equals(String.valueOf(e.getPackageName()))) return;
         if (looksLikeCopy(e)) pullClipSoon();
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out

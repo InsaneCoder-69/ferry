@@ -14,7 +14,7 @@ public enum FerryApp {
             let until = Date().addingTimeInterval(4)
             while !other.isTerminated && Date() < until { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
             if !other.isTerminated {
-                DistributedNotificationCenter.default().postNotificationName(.init("dev.ferrylink.cmd"), object: "showhub", userInfo: nil, deliverImmediately: true)
+                DistributedNotificationCenter.default().postNotificationName(.init("io.github.ferry-mtp.show"), object: nil, userInfo: nil, deliverImmediately: true)
                 other.activate()
                 exit(0)
             }
@@ -27,8 +27,9 @@ public enum FerryApp {
         // `kill` (and logout scripts) send SIGTERM: quit the normal way, so the phone session is closed
         // cleanly and a test folder is deleted, instead of dying mid-transaction.
         signal(SIGTERM, SIG_IGN)
-        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        term.setEventHandler { delegate.quitWithoutAsking() }
+        // Caught on a background queue and handed to the run loop, so a quit still works while a dialog is open.
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+        term.setEventHandler { RunLoop.main.perform(inModes: [.common]) { NSApp.abortModal(); delegate.quitWithoutAsking() }; CFRunLoopWakeUp(CFRunLoopGetMain()) }
         term.resume()
         withExtendedLifetime((delegate, term)) { app.run() }
     }
