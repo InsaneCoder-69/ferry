@@ -18,6 +18,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -143,6 +144,8 @@ public class MainActivity extends Activity {
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())));
         step(pm.isIgnoringBatteryOptimizations(getPackageName()), "Stay connected in the background", v ->
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
+        if (oemKiller() != null) step(LinkService.prefs(this).getBoolean("oemAutostartDone", false),
+                "Let Ferry run by itself (" + oemKiller() + ": turn on Auto launch, and set battery use to Allow background)", v -> openAutostart());
         step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing and the camera directly", v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
         step(has(Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS), "Text messages: codes to the Mac, send texts from it", v ->
@@ -177,6 +180,39 @@ public class MainActivity extends Activity {
     }
 
     private boolean has(String... perms) { for (String p : perms) if (checkSelfPermission(p) != 0) return false; return true; }
+
+    /** Phone makers whose battery savers stop background apps unless you allow them by hand (dontkillmyapp.com). */
+    static String oemKiller() {
+        String m = android.os.Build.MANUFACTURER.toLowerCase();
+        for (String b : new String[]{"realme", "oppo", "oneplus", "xiaomi", "redmi", "poco", "vivo", "iqoo", "huawei", "honor", "samsung", "asus", "meizu", "tecno", "infinix"})
+            if (m.contains(b)) return android.os.Build.MANUFACTURER.substring(0, 1).toUpperCase() + android.os.Build.MANUFACTURER.substring(1);
+        return null;
+    }
+
+    /** The maker's own auto-start / background screen when it has one, else Ferry's app page (which has Battery there). */
+    private void openAutostart() {
+        LinkService.prefs(this).edit().putBoolean("oemAutostartDone", true).apply();
+        String[][] screens = {
+                {"com.oplus.battery", "com.oplus.startupapp.view.StartupAppListActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"},
+                {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+                {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"},
+                {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                {"com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                {"com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"},
+        };
+        for (String[] c : screens) {
+            try {
+                startActivity(new Intent().setComponent(new ComponentName(c[0], c[1])).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                Toast.makeText(this, "Find Ferry here and allow it", Toast.LENGTH_LONG).show();
+                return;
+            } catch (Exception ignored) { }   // not on this phone, or not exported
+        }
+        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        Toast.makeText(this, "Battery → Allow background activity, and turn on Auto launch", Toast.LENGTH_LONG).show();
+    }
 
     private void step(boolean done, String text, View.OnClickListener grant) {
         Button b = button((done ? "✓  " : "○  ") + text, done ? null : grant);
