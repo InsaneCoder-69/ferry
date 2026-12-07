@@ -41,7 +41,7 @@ platform (what we do instead is written next to it).
 | 1.14 | Messages: SMS read, reply, send, threads, OTP auto-fill | Text Message | 🟡 send; 🔴 threads; 🟡 codes |
 | 1.15 | Instant Hotspot: one click, phone turns it on, Mac joins | Hotspot | 🟡 not tested end to end |
 | 1.16 | Handoff: open on the Mac what's open on the phone (links, pages) | Handoff | ✅ phone→Mac (0.4.24): the page open in Chrome/Firefox/Edge/Brave/Samsung/HeyTap shows as "Open Phone's Page: site" in the Mac menu for 30 min; follows page changes in ~2 s; never private tabs or while typing; only the site is logged |
-| 1.17 | Universal Control: Mac cursor and keyboard on the phone | Universal Control | 🔴 |
+| 1.17 | Universal Control: Mac cursor and keyboard on the phone | Universal Control | ✅ (Mac + phone 0.4.30) push the pointer past the right edge (40 pt deliberate push, outer edge only) → a pointer appears on the phone; click taps, drag drags, trackpad/wheel scrolls, right-click = Back, typing goes into the focused field (⌘V/C/X/A, ⌘H home, Esc back). Back: past the phone's left edge, ⌃⌥F, or the link dropping; the Mac pointer returns at the same height. Event tap (Ferry's Accessibility permission). Verified with real mouse and scroll events: entry, pointer, tap opened a Settings page, scroll both ways, exit. Typing verified through the same key path ("wifi", backspace); a real keyboard through the tap still to try by hand. Toggle: menu "Use Phone Past the Right Edge" |
 | 1.18 | Find My / Ring | Ring | ✅ |
 | 1.19 | Phone battery and status on the Mac | Battery | ✅ |
 | 1.20 | Auto Unlock: Mac unlocks with the phone near | Walk-away lock / unlock | 🟡 lock only |

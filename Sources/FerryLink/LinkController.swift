@@ -200,6 +200,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// A one-packet nudge to the phone's last address so it reconnects now (app start, Mac wake, and every 20 s while
     /// the phone is away), instead of when its own retry timer comes round.
     private var wakeTimer: Timer?
+    /// Universal Control: the Mac's pointer and keyboard carry on onto the phone past the right edge of the screen.
+    lazy var universal = UniversalControl(send: { [weak self] m in self?.session?.send(m) },
+                                          canStart: { [weak self] in
+                                              guard let self, self.session != nil else { return false }
+                                              if !self.phoneInput { linkLog("universal control: the phone's control service is off"); return false }
+                                              return self.mirror == nil
+                                          })
     private var usbWatch: Timer?
     private var usbSeen: String?
     func wakePhone() {
@@ -211,6 +218,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     public func start() {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in self?.stop() }
+        _ = universal                                        // starts watching the screen edge
         let d = UserDefaults.standard
         if d.string(forKey: "macId") == nil { d.set(UUID().uuidString, forKey: "macId") }
         server = LinkServer(macId: d.string(forKey: "macId")!, macName: Host.current().localizedName ?? "Mac", store: store)
@@ -331,6 +339,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
             guard let self, self.session === s else { return }
+            self.universal.stop()
             if s?.transportKind == "usb", let t = self.updateOverUsbAt, -t.timeIntervalSinceNow < 180 {
                 self.updateOverUsbAt = nil
                 self.replugInSoftware("the phone app restarted after its update")     // was ~40 s of failed tries first
@@ -372,6 +381,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "unlock_result":
             linkLog("phone unlock: \(m["ok"] as? Bool == true ? "ok" : "failed (\(m["why"] ?? ""))")")
             mirror?.unlockResult(m)
+        case "uc_state": universal.phoneState(m)
         case "input_state":
             phoneInput = m["on"] as? Bool ?? false
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
@@ -1070,6 +1080,22 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 }
             }
             else if c == "abortmodal" { if NSApp.modalWindow != nil { linkLog("test: closing dialog \(NSApp.modalWindow?.title ?? "")"); NSApp.abortModal() } }
+            else if c == "ucstart" { if universal.canStartNow { universal.start() } }
+            else if c == "ucstop" { universal.stop() }
+            else if c == "airdrag" {                 // test: a finger drag up the middle of the phone over the control service
+                session?.send(["t": "in_touch", "a": 0, "x": 0.5, "y": 0.75])
+                for i in 1...10 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.016 * Double(i)) { self.session?.send(["t": "in_touch", "a": 1, "x": 0.5, "y": 0.75 - 0.04 * Double(i)]) } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.session?.send(["t": "in_touch", "a": 2, "x": 0.5, "y": 0.35]) }
+            }
+            else if c.hasPrefix("uckey:") {          // test: key presses as the tap would see them ("uckey:fer" or "uckey:#51" for a key code)
+                let a = String(c.dropFirst(6))
+                let evs: [NSEvent?] = a.hasPrefix("#") ? [NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(a.dropFirst()) ?? 0)]
+                    : a.map { ch in NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: String(ch), charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: 0) }
+                for e in evs.compactMap({ $0 }) { universal.key(e) }
+            }
+            else if c.hasPrefix("ucmove:") { let v = c.dropFirst(7).split(separator: ",").compactMap { Double($0) }; if v.count == 2 { universal.move(v[0], v[1]) } }
+            else if c == "ucclick" { universal.mouseDown(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { self.universal.mouseUp() } }
+            else if c == "ucstate" { linkLog("test: universal control \(universal.active ? "on" : "off") pointer \(String(format: "%.3f,%.3f", universal.pointer.x, universal.pointer.y)) \(universal.debug)") }
             else if c == "livestate" { linkLog("test: live \(liveOrder.count) items; bar=\(item.button?.title ?? "")") }
             else if c == "handoffstate" { linkLog("test: handoff \(phonePage.map { "\($0.url.host ?? "?") \(Int(Date().timeIntervalSince($0.at)))s ago" } ?? "none")") }
             else if c == "windows" { linkLog("windows: " + NSApp.windows.map { "\($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title) visible=\($0.isVisible)" }.joined(separator: " | ")) }
@@ -1159,7 +1185,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     /// Opens the menu under the icon if it is on screen, else at the pointer.
+    @objc func toggleUniversal() { UniversalControl.enabled.toggle(); rebuildMenu() }
+
     @objc public func showMenu() {
+        if universal.active { universal.stop(); return }      // ⌃⌥F is also the way back from the phone
         rebuildMenu()
         let visible = item.button?.window?.occlusionState.contains(.visible) == true
         linkLog("showMenu: icon visible=\(visible)")
@@ -1270,6 +1299,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let q = NSMenuItem(title: "Receive with Quick Share", action: #selector(toggleQuickShare), keyEquivalent: ""); q.target = self
         q.state = quickShareOn ? .on : .off; q.toolTip = "Android phones on this Wi-Fi can send files to this Mac from their Quick Share sheet. You accept each one."
         m.addItem(q)
+        let u = NSMenuItem(title: "Use Phone Past the Right Edge", action: #selector(toggleUniversal), keyEquivalent: ""); u.target = self
+        u.state = UniversalControl.enabled ? .on : .off
+        u.toolTip = "Universal Control: push the pointer past the right edge of the screen to use the phone with this mouse and keyboard. Move back past the phone's left edge to return."
+        m.addItem(u)
         m.addItem(.separator())
         let hint = NSMenuItem(title: "Open This Menu From Anywhere", action: nil, keyEquivalent: "f")
         hint.keyEquivalentModifierMask = [.control, .option]; m.addItem(hint)
