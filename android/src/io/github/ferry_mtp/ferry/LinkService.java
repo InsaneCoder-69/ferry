@@ -61,6 +61,8 @@ public class LinkService extends Service implements Link.Listener {
     private volatile Link link;
     /** The last clipboard text that crossed the link (either way): never send it back. */
     static volatile String lastClip;
+    /** When Ferry last put something from the Mac on the phone's clipboard (uptime ms). */
+    static volatile long macClipAt;
     long appVersion() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); } catch (Exception e) { return 0; }
     }
@@ -245,7 +247,9 @@ public class LinkService extends Service implements Link.Listener {
             }
         } else if (ACTION_SEND_FILE.equals(a)) {
             Uri u = i.getData();
-            if (u != null) fileSender.execute(() -> sendFile(u));
+            boolean clip = i.getBooleanExtra("clip", false);
+            if (u != null && clip && !(u.toString().equals(lastClip))) { lastClip = u.toString(); fileSender.execute(() -> sendFile(u, true)); }
+            else if (u != null && !clip) fileSender.execute(() -> sendFile(u, false));
         } else if (ACTION_STOP_RING.equals(a)) {
             stopRing();
         }
@@ -447,6 +451,7 @@ public class LinkService extends Service implements Link.Listener {
             case "clip":
                 String text = m.optString("text");
                 lastClip = text;
+                macClipAt = SystemClock.uptimeMillis();
                 main.post(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("From Mac", text)));
                 Log.i(TAG, "clip from Mac: " + text.length() + " chars");
                 break;
@@ -474,7 +479,10 @@ public class LinkService extends Service implements Link.Listener {
             }
             case "reply": NotifListener.reply(m.optString("key"), m.optString("text")); break;
             case "dismiss": NotifListener.dismiss(m.optString("key")); break;
-            case "file": openIncoming(m.optInt("id"), m.optString("name", "file"), m.optLong("size", -1)); break;
+            case "file":
+                if (m.optBoolean("clip")) openClip(m.optInt("id"), m.optString("name", "file"));
+                else openIncoming(m.optInt("id"), m.optString("name", "file"), m.optLong("size", -1));
+                break;
             case "file_end": closeIncoming(m.optInt("id")); break;
             case "mirror_start": macWantsMirror = true; main.post(this::askMirror); break;
             case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y")); break;
@@ -516,6 +524,34 @@ public class LinkService extends Service implements Link.Listener {
         catch (Exception e) { Log.w(TAG, "write failed", e); }
     }
 
+    /** A picture or file the Mac copied: kept in Ferry's cache (one at a time) and put on the clipboard when complete. */
+    private final Map<Integer, java.io.File> incomingClip = new HashMap<>();
+    private void openClip(int id, String name) {
+        java.io.File d = ClipProvider.dir(this);
+        java.io.File[] old = d.listFiles();
+        if (old != null) for (java.io.File f : old) f.delete();
+        String safe = name.replace('/', '_'); if (safe.startsWith(".")) safe = "_" + safe;
+        java.io.File f = new java.io.File(d, safe);
+        FerryInput.log("clip: receiving " + safe + " id " + id);
+        try { incoming.put(id, new java.io.BufferedOutputStream(new java.io.FileOutputStream(f), 1 << 20)); incomingClip.put(id, f); incomingSize.put(id, new long[]{-1, 0}); }
+        catch (Exception e) { Log.w(TAG, "can't keep clip " + name, e); }
+    }
+
+    private void closeClip(int id, java.io.File f) {
+        OutputStream o = incoming.remove(id);
+        try { if (o != null) o.close(); } catch (Exception e) { FerryInput.log("clip: close failed " + e); }
+        long[] sz = incomingSize.remove(id);
+        FerryInput.log("clip: id " + id + " got " + (sz == null ? -1 : sz[1]) + " bytes, file " + f.length() + " exists " + f.exists());
+        Uri u = ClipProvider.uriFor(f);
+        lastClip = u.toString();
+        macClipAt = SystemClock.uptimeMillis();
+        main.post(() -> {
+            ClipData c = ClipData.newUri(getContentResolver(), "From Mac", u);
+            getSystemService(ClipboardManager.class).setPrimaryClip(c);
+            FerryInput.log("clip from Mac: file " + f.getName() + " (" + f.length() + " bytes)");
+        });
+    }
+
     private void openIncoming(int id, String name, long size) {
         ContentValues v = new ContentValues();
         v.put(MediaStore.Downloads.DISPLAY_NAME, name.replace('/', '_'));
@@ -533,6 +569,8 @@ public class LinkService extends Service implements Link.Listener {
     /** A transfer cut off by a disconnect leaves no pending half-file behind. */
     private void dropPartialFiles() {
         for (Integer id : new java.util.ArrayList<>(incoming.keySet())) {
+            java.io.File clip = incomingClip.remove(id);
+            if (clip != null) { try { incoming.remove(id).close(); } catch (Exception ignored) { } clip.delete(); continue; }
             OutputStream o = incoming.remove(id);
             String info = incomingNames.remove(id);
             try { o.close(); } catch (Exception ignored) { }
@@ -546,6 +584,8 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     private void closeIncoming(int id) {
+        java.io.File clip = incomingClip.remove(id);
+        if (clip != null) { closeClip(id, clip); return; }
         OutputStream o = incoming.remove(id);
         String info = incomingNames.remove(id);
         if (o == null || info == null) return;
@@ -769,18 +809,19 @@ public class LinkService extends Service implements Link.Listener {
 
     // ---------------------------------------------------------------- outgoing files
 
-    private void sendFile(Uri u) {
+    private void sendFile(Uri u, boolean clip) {
         Link l = link;
         if (l == null) return;
         String name = "file"; long size = -1;
         try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
             if (c != null && c.moveToFirst()) { name = c.getString(0); size = c.getLong(1); }
         } catch (Exception ignored) { }
-        int id = new Random().nextInt(Integer.MAX_VALUE);
+        int id = 1 + new Random().nextInt(0x6FFFFFFF);      // 0x70000000 and up belong to Phone Files (FsServer)
         long t0 = System.nanoTime();
         transferStarted();
         try (InputStream in = getContentResolver().openInputStream(u)) {
-            l.send(json("file").put2("id", id).put2("name", name).put2("size", size));
+            if (clip && size > 64L << 20) { FerryInput.log("clip: copied file too big for the clipboard (" + size + " bytes)"); return; }
+            l.send(json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip));
             byte[] buf = new byte[256 * 1024];
             int n; long sent = 0;
             progress(id, name, 0, size, true);

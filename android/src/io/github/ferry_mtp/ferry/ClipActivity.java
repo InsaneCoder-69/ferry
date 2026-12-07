@@ -43,8 +43,22 @@ public class ClipActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus || isFinishing()) return;
         ClipData c = getSystemService(ClipboardManager.class).getPrimaryClip();
-        CharSequence t = c != null && c.getItemCount() > 0 ? c.getItemAt(0).coerceToText(this) : null;
         boolean auto = ACTION_PULL.equals(getIntent().getAction());
+        // A copied picture or file: its bytes go to the Mac clipboard (not the content:// address as text).
+        ClipData.Item it = c != null && c.getItemCount() > 0 ? c.getItemAt(0) : null;
+        Uri u = it != null && it.getText() == null ? it.getUri() : null;
+        if (u != null && "content".equals(u.getScheme())) {
+            if (ClipProvider.AUTHORITY.equals(u.getAuthority())) { finish(); if (auto) overridePendingTransition(0, 0); return; }   // came from the Mac
+            android.os.PersistableBundle ex = c.getDescription().getExtras();
+            if (!(auto && ex != null && ex.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, false))) {
+                startService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_SEND_FILE).setData(u)
+                        .putExtra("clip", true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                FerryInput.log("clip: copied " + c.getDescription().getMimeType(0) + " sent to the Mac");
+                if (!auto) toast("Clipboard sent to Mac");
+            }
+            finish(); if (auto) overridePendingTransition(0, 0); return;
+        }
+        CharSequence t = it != null ? it.coerceToText(this) : null;
         if (auto) {
             android.os.PersistableBundle ex = c != null ? c.getDescription().getExtras() : null;
             if (ex != null && ex.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, false)) {
