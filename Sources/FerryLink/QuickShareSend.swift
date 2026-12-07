@@ -72,8 +72,15 @@ final class QuickSharePicker {
             if autoPick, picked == nil { picked = devs[0]; NSApp.stopModal(withCode: .alertFirstButtonReturn) }
         }
         browser.start()
+        // Nothing after a while: say what usually fixes it, instead of searching silently forever.
+        let hint = Timer(timeInterval: 15, repeats: false) { [browser] _ in
+            guard browser.devices.isEmpty else { return }
+            pop.removeAllItems(); pop.addItem(withTitle: "No phones found yet. Is Quick Share open on it?")
+        }
+        RunLoop.main.add(hint, forMode: .common)
         NSApp.activate(ignoringOtherApps: true)
         let r = a.runModal()
+        hint.invalidate()
         if picked == nil, r == .alertFirstButtonReturn, pop.indexOfSelectedItem >= 0, pop.indexOfSelectedItem < browser.devices.count {
             picked = browser.devices[pop.indexOfSelectedItem]
         }

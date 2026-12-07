@@ -455,7 +455,14 @@ public final class PhoneController {
         if let d = conflictDefault { return d }
         guard let handler = conflictHandler else { return .skip }
         var answer: (ConflictChoice, Bool) = (.skip, false)
-        DispatchQueue.main.sync { answer = handler(q) }
+        if Thread.isMainThread { answer = handler(q) } else {
+            // The question is a modal dialog: run it from the run loop, not inside a main-queue block, so the rest of the
+            // app's main-queue work (the phone link, the mirror) keeps going while it is open.
+            let done = DispatchSemaphore(value: 0)
+            RunLoop.main.perform(inModes: [.common]) { answer = handler(q); done.signal() }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+            done.wait()
+        }
         if answer.1 { conflictDefault = answer.0 }
         return answer.0
     }

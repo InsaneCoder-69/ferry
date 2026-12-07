@@ -7,6 +7,18 @@ import LinkCore
 /// The app's entry point.
 public enum FerryApp {
     public static func main() {
+        // One Ferry at a time: a second copy would fight the first for the phone link's port and the cable.
+        if let id = Bundle.main.bundleIdentifier, ProcessInfo.processInfo.environment["FERRY_ALLOW_SECOND"] == nil,
+           let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { $0 != NSRunningApplication.current && !$0.isTerminated }) {
+            // Give a copy that is quitting a moment to finish, then hand over to the one still running.
+            let until = Date().addingTimeInterval(4)
+            while !other.isTerminated && Date() < until { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+            if !other.isTerminated {
+                DistributedNotificationCenter.default().postNotificationName(.init("dev.ferrylink.cmd"), object: "showhub", userInfo: nil, deliverImmediately: true)
+                other.activate()
+                exit(0)
+            }
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -360,10 +372,18 @@ extension AppDelegate {
         let root = FolderRef(storage: st.id, handle: MTPSession.root)
         say("ready: \(name), free \(st.info.freeSpace / 1_000_000) MB")
         let src = URL(fileURLWithPath: arg)
+        var isDir: ObjCBool = false
+        // Only a single regular file is ever uploaded; anything else just lists and removes the test folder.
+        let cleanOnly = arg.isEmpty || !FileManager.default.fileExists(atPath: src.path, isDirectory: &isDir) || isDir.boolValue
         var t0 = Date()
         c.list(root) { r in
             guard case .success(let top) = r else { say("list root failed: \(r)"); return }
             say(String(format: "root listed: %d items in %.0f ms", top.count, Date().timeIntervalSince(t0) * 1000))
+            if cleanOnly {
+                if let old = top.first(where: { $0.name == "FerryLinkTest" }) { c.delete([old]) { e in say("cleanup: \(e.map { "\($0)" } ?? "test folder removed")") } }
+                else { say("cleanup: no test folder") }
+                return
+            }
             let finish: (MTPObject) -> Void = { folder in
                 let f = FolderRef(storage: st.id, handle: folder.handle)
                 t0 = Date()
