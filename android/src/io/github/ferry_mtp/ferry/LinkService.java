@@ -168,6 +168,20 @@ public class LinkService extends Service implements Link.Listener {
         HandlerThread t = new HandlerThread("link"); t.start();
         worker = new Handler(t.getLooper());
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        // USB as the phone sees it, sent to the Mac's log when it changes (to explain a cable that drops).
+        registerReceiver(new android.content.BroadcastReceiver() {
+            String last = "";
+            @Override public void onReceive(Context c, Intent i) {
+                android.os.Bundle b = i.getExtras(); if (b == null) return;
+                StringBuilder t = new StringBuilder();
+                for (String k : new String[]{"connected", "configured", "accessory", "adb", "mtp", "ptp", "unlocked"})
+                    if (b.getBoolean(k)) t.append(k).append(' ');
+                String now = t.toString().trim();
+                if (now.equals(last)) return;
+                last = now;
+                FerryInput.log("usb state: " + (now.isEmpty() ? "unplugged" : now));
+            }
+        }, new IntentFilter("android.hardware.usb.action.USB_STATE"));
         IntentFilter sf = new IntentFilter(Intent.ACTION_SCREEN_ON);
         sf.addAction(Intent.ACTION_SCREEN_OFF); sf.addAction(Intent.ACTION_USER_PRESENT);
         registerReceiver(screen, sf, RECEIVER_NOT_EXPORTED);

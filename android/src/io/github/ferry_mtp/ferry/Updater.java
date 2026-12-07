@@ -67,13 +67,14 @@ final class Updater {
                             int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, -999);
                             if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                                 FerryInput.log("update: Android asks to confirm this first update on the phone");
-                                FerryInput.expectInstallUntil = android.os.SystemClock.uptimeMillis() + 90_000;
+                                FerryInput.expectInstallUntil = android.os.SystemClock.uptimeMillis() + 10 * 60_000;
                                 Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
                                 if (confirm != null) x.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                                 return;
                             }
                             FerryInput.log("update: " + (st == PackageInstaller.STATUS_SUCCESS ? "installed"
                                     : "failed " + st + " " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)));
+                            FerryInput.expectInstallUntil = 0;
                             try { x.unregisterReceiver(this); } catch (Exception ignored) { }
                             tmp.delete();
                         }
@@ -81,6 +82,11 @@ final class Updater {
                     PendingIntent done = PendingIntent.getBroadcast(c, id, new Intent(DONE).setPackage(c.getPackageName()),
                             PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
                     FerryInput.log("update: installing " + name);
+                    // Some makers (realme/OPPO "security scan", Xiaomi, vivo) put their own screen in front even of a
+                    // silent self-update, without telling the app. Stay ready to press through it until the result
+                    // comes back; if the phone is locked, that is when it is next unlocked.
+                    FerryInput.expectInstallUntil = android.os.SystemClock.uptimeMillis() + 10 * 60_000;
+                    LinkService.prefs(c).edit().putLong("updateAt", System.currentTimeMillis()).apply();
                     s.commit(done.getIntentSender());
                 }
             } catch (Exception e) {
