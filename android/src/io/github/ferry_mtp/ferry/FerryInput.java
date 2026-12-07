@@ -89,6 +89,59 @@ public class FerryInput extends AccessibilityService {
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
         if (now < expectHotspotUntil) { h.removeCallbacks(hotspot); h.postDelayed(hotspot, 250); }
         if (now < expectInstallUntil) { h.removeCallbacks(install); h.postDelayed(install, 150); }
+        if (BROWSERS.containsKey(String.valueOf(e.getPackageName()))
+                && (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || t == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) {
+            h.removeCallbacks(handoff); h.postDelayed(handoff, 1500);   // settle: the bar changes many times while a page loads
+        }
+    }
+
+    // ------------------------------------------------------------------ Handoff: the page open in the phone's browser
+
+    /** Browser package → the view id of its address bar. Private (incognito) tabs are never sent. */
+    static final java.util.Map<String, String[]> BROWSERS = new java.util.HashMap<>();
+    static {
+        BROWSERS.put("com.android.chrome", new String[]{"com.android.chrome:id/url_bar"});
+        BROWSERS.put("com.chrome.beta", new String[]{"com.chrome.beta:id/url_bar"});
+        BROWSERS.put("com.brave.browser", new String[]{"com.brave.browser:id/url_bar"});
+        BROWSERS.put("com.microsoft.emmx", new String[]{"com.microsoft.emmx:id/url_bar"});
+        BROWSERS.put("com.sec.android.app.sbrowser", new String[]{"com.sec.android.app.sbrowser:id/location_bar_edit_text"});
+        BROWSERS.put("org.mozilla.firefox", new String[]{"org.mozilla.firefox:id/mozac_browser_toolbar_url_view"});
+        BROWSERS.put("com.heytap.browser", new String[]{"com.heytap.browser:id/url_bar", "com.heytap.browser:id/title"});
+    }
+    private static String lastHandoff = "";
+    private final Runnable handoff = this::sendHandoff;
+
+    private void sendHandoff() {
+        if (!LinkService.linked() || !LinkService.prefs(this).getBoolean("handoff", true)) return;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return;
+        String pkg = String.valueOf(root.getPackageName());
+        String[] ids = BROWSERS.get(pkg);
+        if (ids == null || isPrivate(root, pkg)) return;
+        for (String id : ids) {
+            List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId(id);
+            if (l == null || l.isEmpty()) continue;
+            AccessibilityNodeInfo bar = l.get(0);
+            if (bar.isFocused()) return;                                // they are typing in it
+            String u = bar.getText() == null ? "" : bar.getText().toString().trim();
+            if (u.isEmpty() || u.contains(" ")) return;                 // a search being typed, or a hint
+            if (!u.matches("(?i)^[a-z][a-z0-9+.-]*://.*")) u = "https://" + u;
+            if (!u.matches("(?i)^https?://[^/\\s]+\\.[^/\\s]+.*")) return;  // only real web pages
+            if (u.equals(lastHandoff)) return;
+            lastHandoff = u;
+            LinkService s = LinkService.instance;
+            if (s != null) s.send(LinkService.json("handoff").put2("url", u).put2("app", pkg));
+            return;
+        }
+    }
+
+    private static boolean isPrivate(AccessibilityNodeInfo root, String pkg) {
+        for (String id : new String[]{":id/incognito_badge", ":id/incognito_toggle_tabs", ":id/private_browsing_indicator"}) {
+            List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId(pkg + id);
+            if (l != null && !l.isEmpty() && l.get(0).isVisibleToUser()) return true;
+        }
+        CharSequence d = root.getContentDescription();
+        return d != null && d.toString().toLowerCase().matches(".*(incognito|private).*");
     }
 
     // ------------------------------------------------------------------ clipboard to the Mac, automatically
@@ -196,23 +249,32 @@ public class FerryInput extends AccessibilityService {
 
     // ------------------------------------------------------------------ Ferry's own updates
 
-    private final Runnable install = () -> {
+    /** Install screens: Android's, and the security scan realme/OPPO/OnePlus (ColorOS) and vivo, Xiaomi put in front of it. */
+    private static boolean installerPkg(String p) {
+        return p.contains("packageinstaller") || p.equals("com.oplus.stdsp") || p.contains("securitycenter")
+                || p.contains("com.coloros.safecenter") || p.contains("com.vivo.secime") || p.contains("com.miui.guardprovider");
+    }
+    private final Runnable install = this::pressInstall;
+    private void pressInstall() {
         if (SystemClock.uptimeMillis() > expectInstallUntil) return;
         for (AccessibilityWindowInfo w : getWindows()) {
             AccessibilityNodeInfo root = w.getRoot();
-            if (root == null || !String.valueOf(root.getPackageName()).contains("packageinstaller")) continue;
+            if (root == null || !installerPkg(String.valueOf(root.getPackageName()))) continue;
             if (!mentions(root, "Ferry")) continue;
-            for (String t : new String[]{"Update", "Install", "Update anyway"}) {
+            // Stay armed: one prompt can lead to another (Update → the scan's "Continue installation"). The window ends
+            // by itself, and the install replaces this process anyway.
+            for (String t : new String[]{"Update", "Install", "Update anyway", "Continue installation", "Install anyway", "Continue"}) {
                 AccessibilityNodeInfo b = key(root, t);
-                if (b != null) {
+                if (b != null && b.isEnabled()) {
                     boolean ok = selfClick(b);
-                    log("update: pressed \"" + t + "\" on Android's install prompt: " + ok);
-                    if (ok) expectInstallUntil = 0;
+                    log("update: pressed \"" + t + "\" on " + root.getPackageName() + ": " + ok);
+                    if (!ok) h.postDelayed(install, 600);
                     return;
                 }
             }
+            h.postDelayed(install, 700);   // the scan screen's buttons appear when the scan finishes
         }
-    };
+    }
 
     private int acceptTries;
     private final Runnable accept = () -> {
