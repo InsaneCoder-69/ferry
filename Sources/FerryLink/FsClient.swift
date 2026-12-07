@@ -25,12 +25,23 @@ public final class FsClient {
     }
 
     private func collect(_ m: [String: Any], timeout: TimeInterval) throws -> ([String: Any], Data) {
-        guard let s = session, !s.isClosed else { throw Failure(description: "The phone is not connected") }
+        guard var s = session, !s.isClosed else { throw Failure(description: "The phone is not connected") }
         let req = newReq(), w = Wait()
         lock.lock(); waits[req] = w; lock.unlock()
         var o = m; o["req"] = req
         s.send(o)
-        let r = w.sem.wait(timeout: .now() + timeout)
+        // Reads are safe to repeat: when the link moves (Wi-Fi ↔ cable) mid-request, ask again on the new session
+        // instead of waiting out the timeout for an answer the old one will never carry.
+        let repeatable = ["fs_list", "fs_read", "fs_stat"].contains(m["t"] as? String ?? "")
+        let deadline = Date().addingTimeInterval(timeout)
+        var r = DispatchTimeoutResult.timedOut
+        while Date() < deadline {
+            r = w.sem.wait(timeout: .now() + min(0.5, max(0.01, deadline.timeIntervalSinceNow)))
+            if r == .success { break }
+            if repeatable, let n = session, n !== s, !n.isClosed {
+                s = n; w.data = Data(); n.send(o)
+            }
+        }
         lock.lock(); waits[req] = nil; lock.unlock()
         guard r == .success, let a = w.answer else { throw Failure(description: r == .success ? "The phone disconnected" : "The phone did not answer") }
         guard a["ok"] as? Bool == true else { throw Failure(description: a["err"] as? String ?? "failed") }

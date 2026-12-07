@@ -202,7 +202,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let d = UserDefaults.standard
         if d.string(forKey: "macId") == nil { d.set(UUID().uuidString, forKey: "macId") }
         server = LinkServer(macId: d.string(forKey: "macId")!, macName: Host.current().localizedName ?? "Mac", store: store)
-        server.onSession = { [weak self] s in DispatchQueue.main.async { self?.attach(s) } }
+        server.holdNewSessions = true      // read only once attach() has set the handlers: the phone's first message says what it allows
+        server.onSession = { [weak self] s in DispatchQueue.main.async { self?.attach(s); s.startReading() } }
         server.onPaired = { [weak self] name in DispatchQueue.main.async {
             NSApp.abortModal()
             self?.post(id: "paired", title: "Paired with \(name)", body: "Your phone will reconnect by itself from now on.")

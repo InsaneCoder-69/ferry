@@ -16,7 +16,7 @@ final class HubTile: NSControl {
         icon.contentTintColor = tint
         title.stringValue = t; title.font = .systemFont(ofSize: 13, weight: .semibold)
         detail.stringValue = d; detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor
-        detail.maximumNumberOfLines = 2; detail.lineBreakMode = .byWordWrapping
+        detail.maximumNumberOfLines = 3; detail.lineBreakMode = .byWordWrapping
         detail.preferredMaxLayoutWidth = 118
         let text = NSStackView(views: [title, detail]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
         let s = NSStackView(views: [icon, text]); s.orientation = .vertical; s.alignment = .leading; s.spacing = 8
@@ -27,7 +27,7 @@ final class HubTile: NSControl {
                                      s.topAnchor.constraint(equalTo: topAnchor), s.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
                                      widthAnchor.constraint(equalToConstant: 142), heightAnchor.constraint(equalToConstant: 104)])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
-        setAccessibilityRole(.button); setAccessibilityLabel(t)
+        setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityLabel(t); setAccessibilityHelp(d)
         updateLook()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -48,6 +48,7 @@ final class HubTile: NSControl {
         sendAction(action, to: target)
     }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func accessibilityPerformPress() -> Bool { guard isEnabled else { return false }; sendAction(action, to: target); return true }
 }
 
 /// Ferry's main window: the phone's state, every feature grouped by what it does, the automatic features, and recent activity.
@@ -87,11 +88,11 @@ final class HubWindowController: NSWindowController {
         let see = section("See and control", [
             tile("Phone Screen", "Mirror it; mouse and keyboard work", "iphone.gen3", .systemBlue, #selector(LinkController.openMirror), phone: true),
             tile("Camera", "Use the phone as a webcam", "camera.fill", .systemBlue, #selector(LinkController.openCamera), phone: true),
-            tile("Wi-Fi Control", "Control without the cable", "wifi", .systemBlue, #selector(LinkController.wifiControl), phone: false),
-            tile("Phone Files", "Browse and copy over USB", "folder.fill", .systemBlue, #selector(LinkController.openFiles), phone: false)])
+            tile("Wi-Fi Control", "Over Wi-Fi with USB debugging (advanced)", "wifi", .systemBlue, #selector(LinkController.wifiControl), phone: false),
+            tile("Phone Files", "Browse and copy, cable or Wi-Fi", "folder.fill", .systemBlue, #selector(LinkController.openFiles), phone: false)])
         let send = section("Send", [
             tile("Files", "Straight to the phone's Downloads", "doc.fill", .systemGreen, #selector(LinkController.sendFiles), phone: true),
-            tile("Clipboard", "Put this Mac's clipboard on the phone", "doc.on.clipboard.fill", .systemGreen, #selector(LinkController.sendClipboard), phone: true),
+            tile("Clipboard", "Send what you copied", "doc.on.clipboard.fill", .systemGreen, #selector(LinkController.sendClipboard), phone: true),
             tile("Quick Share", "To any Android phone nearby", "dot.radiowaves.left.and.right", .systemGreen, #selector(LinkController.quickShareSend), phone: false),
             tile("Text Message", "SMS from the phone's number", "message.fill", .systemGreen, #selector(LinkController.sendText), phone: true)])
         let phoneRow = section("Phone", [
