@@ -96,8 +96,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         hid.stopNow()
         // Quitting: the phone stops mirror and camera at once and retries only slowly until we wake it again.
         if let s = session { s.send(["t": "bye"]); Thread.sleep(forTimeInterval: 0.2) }
-        // Give the phone back its normal USB mode (files over MTP) for other apps.
-        if usbLinkOn { UsbAoa.leaveAccessoryMode() }
+        // Give the phone back its normal USB mode (files over MTP) for other apps. Not while the Mac is locked: macOS then
+        // disables the port for a device that re-appears, and the phone is lost until someone unplugs it.
+        if usbLinkOn && !Self.macLocked { UsbAoa.leaveAccessoryMode() }
     }
 
     // MARK: Phone Files over the link
@@ -137,8 +138,21 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         usbTick()
     }
 
+    /// The Mac's screen is locked. macOS (accessory security) then disables the USB port of any device that re-appears:
+    /// a phone switched into or out of the cable link, or re-plugged in software, is cut off until it is unplugged.
+    /// So Ferry never makes the phone re-appear while the Mac is locked; it keeps a cable link it already has.
+    static var macLocked: Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (d["CGSSessionScreenIsLocked"] as? Bool ?? false) || (d["CGSSessionScreenIsLocked"] as? Int ?? 0) != 0
+    }
+    private var replugWhenUnlocked: String?
+    private var lockNoted = false
+
     private func usbTick() {
         guard usbLinkOn, hasPairedPhone, !sleeping, !usbBusy, Date() > usbNextTry else { return }
+        let locked = Self.macLocked
+        if locked != lockNoted { lockNoted = locked; linkLog("usb: Mac \(locked ? "locked: no cable switching until it is unlocked" : "unlocked")") }
+        if !locked, let why = replugWhenUnlocked { replugWhenUnlocked = nil; return replugInSoftware(why) }
         if let p = usbPending {
             if Date().timeIntervalSince(p.since) < 12 { return }
             usbPending = nil; usbFailed(); linkLog("usb: the phone did not answer on the cable"); return
@@ -152,7 +166,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let known = usbSerial, hint = phoneSaysUsb
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var opened: UsbAoa?, note = ""
-            if wantMtp {
+            if locked {
+                if !wantMtp, let svc = UsbAoa.findAccessoryInterface() {
+                    do { opened = try UsbAoa(svc) } catch { note = "open failed: \(error.localizedDescription)" }
+                }
+            } else if wantMtp {
                 if UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true { UsbAoa.leaveAccessoryMode() }
             } else if let svc = UsbAoa.findAccessoryInterface() {
                 do { opened = try UsbAoa(svc) } catch { note = "open failed: \(error.localizedDescription)" }
@@ -186,6 +204,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// Android hands a re-plugged accessory to Ferry afresh (permission included); a stale one never opens again.
     private func replugInSoftware(_ why: String) {
+        if Self.macLocked {
+            linkLog("usb: re-plug (\(why)) waits for the Mac to be unlocked")
+            replugWhenUnlocked = why; return
+        }
         linkLog("usb: re-plugging the phone in software (\(why))")
         hid.stopNow()
         usbBusy = true
@@ -1160,7 +1182,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if v.count == 2 { mirror?.latencyTest(v[0], v[1]) }
             }
             else if c.hasPrefix("mirrorsnap:") { mirror?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "mirror_key"]) }
-            else if c == "usbreset" { hid.stopNow(); DispatchQueue.global().async { UsbAoa.leaveAccessoryMode() } }
+            else if c == "usbreset" { if Self.macLocked { linkLog("usb: test reset refused: Mac is locked") } else { hid.stopNow(); DispatchQueue.global().async { UsbAoa.leaveAccessoryMode() } } }
+            else if c == "lockstate" { linkLog("test: mac locked \(Self.macLocked)") }
             else if c == "usbclose" { linkLog("usb: test: closing the cable session"); if overUsb { session?.close("test") } }
             else if c == "usbspike" { DispatchQueue.global().async { UsbAoa.spike() } }
             else if c == "rtt" { for i in 0..<10 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.2) { [weak self] in
