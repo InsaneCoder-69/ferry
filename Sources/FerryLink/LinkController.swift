@@ -364,6 +364,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
             mirror?.airControl = phoneInput
         case "log": linkLog("phone: \(m["m"] ?? "")")
+        case "handoff":
+            // The page open in the phone's browser. Only the site is logged, never the address.
+            if let u = (m["url"] as? String).flatMap(URL.init(string:)), ["http", "https"].contains(u.scheme?.lowercased() ?? "") {
+                phonePage = (u, Date())
+                linkLog("handoff: phone is on \(u.host ?? "a page")")
+                rebuildMenu()
+            }
         case "echo_reply":
             if let ts = m["ts"] as? Int { linkLog(String(format: "link round trip: %.1f ms", (Date().timeIntervalSince1970 * 1_000_000 - Double(ts)) / 1000)) }
         case "battery":
@@ -1036,6 +1043,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 }
             }
             else if c == "abortmodal" { if NSApp.modalWindow != nil { linkLog("test: closing dialog \(NSApp.modalWindow?.title ?? "")"); NSApp.abortModal() } }
+            else if c == "handoffstate" { linkLog("test: handoff \(phonePage.map { "\($0.url.host ?? "?") \(Int(Date().timeIntervalSince($0.at)))s ago" } ?? "none")") }
             else if c == "windows" { linkLog("windows: " + NSApp.windows.map { "\($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title) visible=\($0.isVisible)" }.joined(separator: " | ")) }
             else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) && !($0.windowController is CameraWindowController) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
             else if c == "usbstate" { linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails) busy=\(usbBusy) nextTry=\(Int(usbNextTry.timeIntervalSinceNow))s candidates=\(UsbAoa.candidates()) all=\(UsbAoa.describeAll()) accessory=\(UsbAoa.findAccessoryInterface().map { IOObjectRelease($0); return true } ?? false)") }
@@ -1136,6 +1144,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         linkLog("showMenu: popped up at pointer, chose item=\(shown)")
     }
 
+    /// Handoff: the last page the phone's browser showed, and when.
+    var phonePage: (url: URL, at: Date)?
+    @objc func openPhonePage() {
+        guard let p = phonePage else { return }
+        NSWorkspace.shared.open(p.url)
+    }
+
     func rebuildMenu() {
         if isViewLoadedHub { hub.refresh() }
         let on = session != nil
@@ -1147,6 +1162,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let status = on ? "\(phoneName)" + (battery.isEmpty ? "" : " — \(battery)") : (store.pairs.isEmpty ? "No phone paired" : "Phone not connected")
         m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
         let open = NSMenuItem(title: "Open Ferry", action: #selector(showHub), keyEquivalent: "0"); open.target = self; m.addItem(open)
+        if on, let p = phonePage, Date().timeIntervalSince(p.at) < 30 * 60 {
+            let host = (p.url.host ?? p.url.absoluteString).replacingOccurrences(of: "www.", with: "")
+            let h = NSMenuItem(title: "Open Phone's Page: \(host)", action: #selector(openPhonePage), keyEquivalent: "")
+            h.target = self; h.toolTip = p.url.absoluteString
+            h.image = NSImage(systemSymbolName: "safari", accessibilityDescription: nil)
+            m.addItem(h)
+        }
         m.addItem(.separator())
         for (t, s, k) in [("Show Phone Screen", #selector(openMirror), "p"), ("Ring Phone", #selector(ring), "r"), ("Send File to Phone…", #selector(sendFiles), "o"),
                           ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Send Text Message…", #selector(sendText), ""),

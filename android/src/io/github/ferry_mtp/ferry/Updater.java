@@ -67,7 +67,7 @@ final class Updater {
                             int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, -999);
                             if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                                 FerryInput.log("update: Android asks to confirm this first update on the phone");
-                                FerryInput.expectInstallUntil = android.os.SystemClock.uptimeMillis() + 20_000;
+                                FerryInput.expectInstallUntil = android.os.SystemClock.uptimeMillis() + 90_000;
                                 Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
                                 if (confirm != null) x.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                                 return;
