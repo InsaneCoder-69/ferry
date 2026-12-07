@@ -102,7 +102,7 @@ final class HubWindowController: NSWindowController {
             tile("Files", "Straight to the phone's Downloads", "doc.fill", .systemGreen, #selector(LinkController.sendFiles), phone: true),
             tile("Clipboard", "Send what you copied", "doc.on.clipboard.fill", .systemGreen, #selector(LinkController.sendClipboard), phone: true),
             tile("Quick Share", "To any Android phone nearby", "dot.radiowaves.left.and.right", .systemGreen, #selector(LinkController.quickShareSend), phone: false),
-            tile("Text Message", "SMS from the phone's number", "message.fill", .systemGreen, #selector(LinkController.sendText), phone: true)])
+            tile("Messages", "Read and send the phone's texts", "message.fill", .systemGreen, #selector(LinkController.openMessages), phone: true)])
         let phoneRow = section("Phone", [
             tile("Call", "The phone dials; talk on the phone", "phone.fill", .systemOrange, #selector(LinkController.dialNumber), phone: true),
             tile("Ring", "Find your phone", "bell.and.waves.left.and.right.fill", .systemOrange, #selector(LinkController.ring), phone: true),

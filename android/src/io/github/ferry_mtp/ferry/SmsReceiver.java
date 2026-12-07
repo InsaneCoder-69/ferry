@@ -25,6 +25,8 @@ public class SmsReceiver extends BroadcastReceiver {
         if (parts == null || parts.length == 0) return;
         StringBuilder body = new StringBuilder();
         for (SmsMessage p : parts) body.append(p.getMessageBody());
+        LinkService ls = LinkService.instance;   // an open Messages window on the Mac re-reads (the phone writes the text a moment later)
+        if (ls != null) ls.main.postDelayed(() -> ls.send(LinkService.json("sms_changed")), 1500);
         String code = findCode(body.toString());
         if (code == null) return;
         LinkService s = LinkService.instance;
