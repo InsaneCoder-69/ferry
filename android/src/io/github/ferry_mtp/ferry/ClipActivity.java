@@ -45,6 +45,14 @@ public class ClipActivity extends Activity {
         ClipData c = getSystemService(ClipboardManager.class).getPrimaryClip();
         CharSequence t = c != null && c.getItemCount() > 0 ? c.getItemAt(0).coerceToText(this) : null;
         boolean auto = ACTION_PULL.equals(getIntent().getAction());
+        if (auto) {
+            android.os.PersistableBundle ex = c != null ? c.getDescription().getExtras() : null;
+            if (ex != null && ex.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, false)) {
+                FerryInput.log("clip: copied text is marked sensitive, not sent");
+                finish(); overridePendingTransition(0, 0); return;
+            }
+            FerryInput.log("clip: pulled after a copy (" + (t == null ? 0 : t.length()) + " chars)");
+        }
         if (t != null && t.length() > 0) { sendText(t.toString(), auto); if (!auto) toast("Clipboard sent to Mac"); }
         else if (!auto) toast("Clipboard is empty");
         finish();
