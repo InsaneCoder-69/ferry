@@ -404,6 +404,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("phone unlock: \(m["ok"] as? Bool == true ? "ok" : "failed (\(m["why"] ?? ""))")")
             mirror?.unlockResult(m)
         case "uc_state": universal.phoneState(m)
+        case "photo": photos?.add(m)
+        case "photos_done": photos?.done(m)
         case "input_state":
             phoneInput = m["on"] as? Bool ?? false
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
@@ -494,6 +496,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let url = clip ? clipDir(out: false).appendingPathComponent((name as NSString).lastPathComponent)
                            : uniqueDownload((name as NSString).lastPathComponent)
             if clip { incomingClip.insert(id) }
+            else if photos?.claim((name as NSString).lastPathComponent) == true { incomingPhoto.insert(id) }
             FileManager.default.createFile(atPath: url.path, contents: nil)
             if let h = try? FileHandle(forWritingTo: url) {
                 incoming[id] = (h, url, (m["size"] as? NSNumber)?.int64Value ?? -1)
@@ -511,6 +514,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             if incomingClip.remove(id) != nil { return putClipFile(f.1) }
             linkLog("file received: \(f.1.lastPathComponent) (\(got) bytes)")
+            if incomingPhoto.remove(id) != nil { photos?.received(f.1); return }
             post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
         case "mirror_state": mirror?.phoneState(m)
         case "camera_state": camera?.phoneState(m)
@@ -1296,6 +1300,23 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
     @objc func togglePhoneFocus() { setPhoneFocus(!phoneFocus) }
 
+    // MARK: Recent Photos
+
+    var photos: RecentPhotosWindowController?
+    /// Transfers that are photos picked in the Recent Photos window: opened when they finish.
+    var incomingPhoto: Set<UInt32> = []
+    @objc func openRecentPhotos() {
+        guard session != nil else { return }
+        if photos == nil {
+            photos = RecentPhotosWindowController(phoneName: linkPhoneName,
+                send: { [weak self] m in self?.session?.send(m) },
+                onClosed: { [weak self] in self?.photos = nil })
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        photos?.showWindow(nil)
+        photos?.load()
+    }
+
     /// ferry://focus/on, ferry://focus/off
     public func open(url: URL) {
         guard url.scheme == "ferry" else { return }
@@ -1358,6 +1379,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let q = NSMenuItem(title: "Receive with Quick Share", action: #selector(toggleQuickShare), keyEquivalent: ""); q.target = self
         q.state = quickShareOn ? .on : .off; q.toolTip = "Android phones on this Wi-Fi can send files to this Mac from their Quick Share sheet. You accept each one."
         m.addItem(q)
+        let rp = NSMenuItem(title: "Recent Photos from Phone…", action: on ? #selector(openRecentPhotos) : nil, keyEquivalent: ""); rp.target = self
+        rp.toolTip = "Shows the phone's newest photos. Click one to bring it to this Mac."
+        m.addItem(rp)
         let dnd = NSMenuItem(title: "Phone Do Not Disturb", action: on ? #selector(togglePhoneFocus) : nil, keyEquivalent: ""); dnd.target = self
         dnd.state = phoneFocus ? .on : .off
         dnd.toolTip = "Turns Do Not Disturb on the phone on or off. To follow this Mac's Focus, add a Focus automation in Shortcuts that opens ferry://focus/on (and ferry://focus/off)."
