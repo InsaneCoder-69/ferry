@@ -498,6 +498,9 @@ public class LinkService extends Service implements Link.Listener {
             case "reply": NotifListener.reply(m.optString("key"), m.optString("text")); break;
             case "dismiss": NotifListener.dismiss(m.optString("key")); break;
             case "focus_set": NotifListener.setFocus(m.optBoolean("on")); break;
+            case "photos_list": fileSender.execute(() -> RecentPhotos.list(this, m.optInt("n", 24))); break;
+            case "photos_ask": main.post(() -> RecentPhotos.ask(this)); break;
+            case "photo_get": { long pid = m.optLong("id"); fileSender.execute(() -> sendFile(RecentPhotos.uri(pid), false)); break; }
             case "file":
                 if (m.optBoolean("clip")) openClip(m.optInt("id"), m.optString("name", "file"));
                 else openIncoming(m.optInt("id"), m.optString("name", "file"), m.optLong("size", -1));

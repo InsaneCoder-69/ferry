@@ -1,0 +1,101 @@
+import AppKit
+import LinkCore
+
+/// The phone's newest photos in a Mac window: previews come over the link when the window opens (nothing is stored),
+/// a click brings the full photo to Downloads and opens it.
+final class RecentPhotosWindowController: NSWindowController, NSWindowDelegate {
+    private let send: ([String: Any]) -> Void
+    private let onClosed: () -> Void
+    private let grid = NSStackView()
+    private let status = NSTextField(labelWithString: "Loading…")
+    private var row: NSStackView?
+    private var count = 0
+    private static let perRow = 4, cell: CGFloat = 150
+    /// Names asked for with a click: opened when they arrive.
+    private(set) var wanted: Set<String> = []
+
+    init(phoneName: String, send: @escaping ([String: Any]) -> Void, onClosed: @escaping () -> Void) {
+        self.send = send; self.onClosed = onClosed
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: CGFloat(Self.perRow) * (Self.cell + 8) + 32, height: 560),
+                         styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "Recent Photos"
+        w.subtitle = phoneName
+        w.isReleasedWhenClosed = false
+        super.init(window: w)
+        w.delegate = self
+        grid.orientation = .vertical; grid.alignment = .leading; grid.spacing = 8
+        grid.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        let doc = FlippedView(); doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(grid); grid.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([grid.topAnchor.constraint(equalTo: doc.topAnchor), grid.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+                                     grid.trailingAnchor.constraint(equalTo: doc.trailingAnchor), grid.bottomAnchor.constraint(equalTo: doc.bottomAnchor)])
+        let scroll = NSScrollView(); scroll.documentView = doc; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
+        doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+        status.textColor = .secondaryLabelColor
+        let root = NSStackView(views: [scroll, status]); root.orientation = .vertical; root.spacing = 6
+        root.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 10, right: 0)
+        w.contentView = root
+        w.center()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func load() {
+        grid.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        row = nil; count = 0
+        status.stringValue = "Loading…"
+        send(["t": "photos_list", "n": 24])
+    }
+
+    /// One preview from the phone.
+    func add(_ m: [String: Any]) {
+        guard let id = (m["id"] as? NSNumber)?.int64Value, let b64 = m["jpg"] as? String,
+              let data = Data(base64Encoded: b64), let img = NSImage(data: data) else { return }
+        let name = m["name"] as? String ?? "photo"
+        if row == nil || count % Self.perRow == 0 {
+            let r = NSStackView(); r.orientation = .horizontal; r.spacing = 8; grid.addArrangedSubview(r); row = r
+        }
+        let b = NSButton(image: img, target: self, action: #selector(pick(_:)))
+        b.isBordered = false; b.imageScaling = .scaleProportionallyUpOrDown
+        b.widthAnchor.constraint(equalToConstant: Self.cell).isActive = true
+        b.heightAnchor.constraint(equalToConstant: Self.cell).isActive = true
+        b.tag = Int(id)
+        b.identifier = NSUserInterfaceItemIdentifier(name)
+        let when = (m["date"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        b.toolTip = name + (when.map { "\n" + DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .short) } ?? "")
+        b.setAccessibilityLabel("Photo \(name)")
+        row?.addArrangedSubview(b)
+        count += 1
+        status.stringValue = "\(count) photos · click one to bring it to this Mac"
+    }
+
+    func done(_ m: [String: Any]) {
+        if m["need"] as? Bool == true {
+            status.stringValue = "Ferry needs access to photos on the phone. Allow it there, then reopen this window."
+            send(["t": "photos_ask"])
+        } else if count == 0 {
+            status.stringValue = "No photos on the phone."
+        } else {
+            status.stringValue = "\(count) photos · click one to bring it to this Mac (it goes to Downloads)"
+        }
+    }
+
+    @objc private func pick(_ b: NSButton) {
+        let name = b.identifier?.rawValue ?? ""
+        wanted.insert(name)
+        status.stringValue = "Getting \(name)…"
+        send(["t": "photo_get", "id": b.tag])
+    }
+
+    /// A file is starting: true if it is one picked here.
+    func claim(_ name: String) -> Bool { wanted.remove(name) != nil }
+
+    /// A picked photo arrived: open it.
+    func received(_ url: URL) {
+        status.stringValue = "\(url.lastPathComponent) is in Downloads"
+        NSWorkspace.shared.open(url)
+    }
+
+    func windowWillClose(_ n: Notification) { onClosed() }
+}
+
+private final class FlippedView: NSView { override var isFlipped: Bool { true } }

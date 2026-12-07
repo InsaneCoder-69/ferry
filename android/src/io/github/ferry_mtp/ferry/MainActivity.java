@@ -38,8 +38,15 @@ public class MainActivity extends Activity {
 
     static void refreshIfVisible() { if (visible != null) visible.refresh(); }
 
+    /** The Mac's Recent Photos asked for access. */
+    private void askPhotosIfAsked(Intent i) {
+        if (i != null && i.getBooleanExtra("askPhotos", false) && !RecentPhotos.allowed(this))
+            requestPermissions(new String[]{Manifest.permission.READ_MEDIA_IMAGES}, 6);
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        askPhotosIfAsked(getIntent());
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         startForegroundService(new Intent(this, LinkService.class));
@@ -103,6 +110,7 @@ public class MainActivity extends Activity {
         android.util.Log.i(LinkService.TAG, "onNewIntent extras=" + (i.getExtras() == null ? "none" : i.getExtras().keySet()));
         setIntent(i);
         handlePairIntent(i);
+        askPhotosIfAsked(i);
     }
 
     /**
