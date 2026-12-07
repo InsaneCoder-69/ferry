@@ -200,6 +200,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// A one-packet nudge to the phone's last address so it reconnects now (app start, Mac wake, and every 20 s while
     /// the phone is away), instead of when its own retry timer comes round.
     private var wakeTimer: Timer?
+    private var usbWatch: Timer?
+    private var usbSeen: String?
     func wakePhone() {
         guard session == nil, let host = UserDefaults.standard.string(forKey: "phoneHost") else { return }
         let c = NWConnection(host: NWEndpoint.Host(host), port: 47131, using: .udp)
@@ -224,6 +226,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // The phone ignores a wake while it still holds the old session (a quick quit-and-reopen): say it again shortly.
         for d in [0.6, 1.5, 4.0, 8.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.wakePhone() } }
         wakeTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.wakePhone() }
+        // What the Mac sees on USB, logged only when it changes: the record to explain a cable that "drops".
+        usbWatch = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            DispatchQueue.global(qos: .utility).async {
+                let phones = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }.sorted().joined(separator: "; ")
+                DispatchQueue.main.async {
+                    guard let self, phones != self.usbSeen else { return }
+                    self.usbSeen = phones
+                    linkLog("usb seen: " + (phones.isEmpty ? "nothing" : phones))
+                }
+            }
+        }
         quickShare.onAsk = { [weak self] id, from, summary, pin in self?.askQuickShare(id, from, summary, pin) }
         quickShare.onDone = { [weak self] id, files, text, error in self?.quickShareDone(id, files, text, error) }
         if quickShareOn { quickShare.start() }

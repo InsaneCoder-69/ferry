@@ -88,7 +88,7 @@ public class FerryInput extends AccessibilityService {
         if (looksLikeCopy(e)) pullClipSoon();
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
         if (now < expectHotspotUntil) { h.removeCallbacks(hotspot); h.postDelayed(hotspot, 250); }
-        if (now < expectInstallUntil) { h.removeCallbacks(install); h.postDelayed(install, 150); }
+        if (now < expectInstallUntil || (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && justUpdated())) { h.removeCallbacks(install); h.postDelayed(install, 150); }
         if (BROWSERS.containsKey(String.valueOf(e.getPackageName()))
                 && (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || t == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) {
             h.removeCallbacks(handoff); h.postDelayed(handoff, 1500);   // settle: the bar changes many times while a page loads
@@ -255,12 +255,23 @@ public class FerryInput extends AccessibilityService {
                 || p.contains("com.coloros.safecenter") || p.contains("com.vivo.secime") || p.contains("com.miui.guardprovider");
     }
     private final Runnable install = this::pressInstall;
+    /** Ferry is replaced by its own update, so the new copy finishes the job: close the maker's "Installed" screen. */
+    private boolean justUpdated() {
+        return System.currentTimeMillis() - LinkService.prefs(this).getLong("updateAt", 0) < 3 * 60_000;
+    }
+
     private void pressInstall() {
-        if (SystemClock.uptimeMillis() > expectInstallUntil) return;
+        if (SystemClock.uptimeMillis() > expectInstallUntil && !justUpdated()) return;
         for (AccessibilityWindowInfo w : getWindows()) {
             AccessibilityNodeInfo root = w.getRoot();
             if (root == null || !installerPkg(String.valueOf(root.getPackageName()))) continue;
             if (!mentions(root, "Ferry")) continue;
+            if (justUpdated() && mentions(root, "Installed") && !mentions(root, "Continue installation")) {
+                LinkService.prefs(this).edit().remove("updateAt").apply();
+                boolean ok = performGlobalAction(GLOBAL_ACTION_BACK);
+                log("update: closed " + root.getPackageName() + "'s Installed screen: " + ok);
+                return;
+            }
             // Stay armed: one prompt can lead to another (Update → the scan's "Continue installation"). The window ends
             // by itself, and the install replaces this process anyway.
             for (String t : new String[]{"Update", "Install", "Update anyway", "Continue installation", "Install anyway", "Continue"}) {

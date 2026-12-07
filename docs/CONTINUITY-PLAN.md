@@ -17,7 +17,7 @@ platform (what we do instead is written next to it).
 | 0.5 | Mac app ↔ phone app version check, clear "update the phone" path | ✅ over Wi-Fi: phone reports its version; the Mac carries the APK and, once the link has been steady 10 s, updates an older phone silently (0.4.12→0.4.13: sent after 11 s, installed in 7 s, back in 1 s). 🟡 over the cable: see Open |
 | 0.6 | Bluetooth presence (near / far) | 🟡 |
 | 0.7 | Works across brands: Samsung, Pixel, Xiaomi/HyperOS, OnePlus/realme/OPPO (ColorOS), vivo, Motorola | 🔴 (only realme tested) |
-| 0.8 | Survives OEM battery killers: detect, guide once (lock in Recents, autostart, no battery limit) | 🔴 |
+| 0.8 | Survives OEM battery killers: detect, guide once (lock in Recents, autostart, no battery limit) | 🟡 (0.4.26) setup step on realme/OPPO/OnePlus/Xiaomi/vivo/Huawei/Honor/Samsung… opens the maker's auto-launch screen, else the app page. Self-updates press through realme's "security scan" screen by themselves (0.4.27, verified over the cable: 6 s) |
 | 0.9 | Recover the control service when Android turns it off (force-stop) | 🟡 (0.4.6) |
 | 0.10 | Closing a window ends its work: mirror lets go after 5 idle min (reopen 0.31 s, no prompt), camera released at once, quitting the Mac app stops everything and hands USB back | ✅ 0.4.7–0.4.10 |
 
@@ -40,7 +40,7 @@ platform (what we do instead is written next to it).
 | 1.13 | Call audio on the Mac | ⛔ Android gives no app the call audio; Bluetooth hands-free from macOS is private | 🔴 investigate |
 | 1.14 | Messages: SMS read, reply, send, threads, OTP auto-fill | Text Message | 🟡 send; 🔴 threads; 🟡 codes |
 | 1.15 | Instant Hotspot: one click, phone turns it on, Mac joins | Hotspot | 🟡 not tested end to end |
-| 1.16 | Handoff: open on the Mac what's open on the phone (links, pages) | Handoff | 🔴 |
+| 1.16 | Handoff: open on the Mac what's open on the phone (links, pages) | Handoff | ✅ phone→Mac (0.4.24): the page open in Chrome/Firefox/Edge/Brave/Samsung/HeyTap shows as "Open Phone's Page: site" in the Mac menu for 30 min; follows page changes in ~2 s; never private tabs or while typing; only the site is logged |
 | 1.17 | Universal Control: Mac cursor and keyboard on the phone | Universal Control | 🔴 |
 | 1.18 | Find My / Ring | Ring | ✅ |
 | 1.19 | Phone battery and status on the Mac | Battery | ✅ |
