@@ -180,7 +180,7 @@ public final class PhoneController {
 
     /// The phone went away: forget the session and fail whatever was still queued.
     private func lost() {
-        log("phone gone from USB; cancelling unfinished transfers")
+        log("phone disconnected; cancelling unfinished transfers")
         session?.close()
         session = nil
         phone = nil
