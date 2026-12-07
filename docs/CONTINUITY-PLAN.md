@@ -14,7 +14,7 @@ platform (what we do instead is written next to it).
 | 0.2 | Wi-Fi link: pairing, encryption, resume, Bonjour fallback | ✅ |
 | 0.3 | Link comes back after a force-stop, crash, update or reboot | ✅ (0.4.2) |
 | 0.4 | Phone app updates itself from the Mac, silently | ✅ (realme's install scan can still block one; see 3.x) |
-| 0.5 | Mac app ↔ phone app version check, clear "update the phone" path | 🟡 |
+| 0.5 | Mac app ↔ phone app version check, clear "update the phone" path | ✅ 0.4.12: phone reports its version; the Mac carries the APK and updates an older phone silently, once per launch (tested 0→25 on realme) |
 | 0.6 | Bluetooth presence (near / far) | 🟡 |
 | 0.7 | Works across brands: Samsung, Pixel, Xiaomi/HyperOS, OnePlus/realme/OPPO (ColorOS), vivo, Motorola | 🔴 (only realme tested) |
 | 0.8 | Survives OEM battery killers: detect, guide once (lock in Recents, autostart, no battery limit) | 🔴 |
@@ -29,7 +29,7 @@ platform (what we do instead is written next to it).
 | 1.2 | Mirroring with no prompt, ever | auto-press "Cast" via the control service | ✅ when control is on |
 | 1.3 | Mirroring while the phone stays locked/dark | ⛔ Android stops capture on lock. Instead: PIN typed on the Mac, phone screen kept dark, relock when done | 🟡 unlock not tested with a real PIN |
 | 1.4 | Phone notifications on the Mac with actions and reply | Notifications | ✅ (dedupe fixed) |
-| 1.5 | Universal Clipboard (text, images, files) both ways, automatic | Clipboard | 🟡 text; 🔴 images and files |
+| 1.5 | Universal Clipboard (text, images, files) both ways, automatic | Clipboard | ✅ text Mac→phone; 🟡 text phone→Mac now automatic (0.4.11: a Copy tap or "Copied" toast makes Ferry read the clipboard for a split second), not yet tried by hand; 🔴 images and files |
 | 1.6 | AirDrop | Files both ways + Quick Share both ways | ✅ Mac→phone, 🟡 phone→Mac, 🟡 Quick Share |
 | 1.7 | Transfer progress on both devices + notch | Progress | ✅ |
 | 1.8 | Continuity Camera: live view, lens choice, zoom, focus, exposure, torch, quality | Camera | ✅ lens chips + front/back, 1080p60 over the cable; pause/resume when another app takes the camera still to test |
@@ -61,6 +61,23 @@ platform (what we do instead is written next to it).
    two Macs, huge files, many notifications, calls during mirroring, camera taken by another app,
    update during use.
 5. **UI/UX** polish.
+
+## 2b. Phase 2 log (2026-12-07)
+
+Fixed:
+- Phone's first message after connecting (info: files allowed, control on, version) was dropped: the Mac read before
+  it attached its handlers. Phone Files then showed "Connect your Android phone" while the phone was connected.
+- Launch opened the old file browser ("plug it in, choose File transfer") next to the hub, with the link running.
+- Phone Files requests sent during a Wi-Fi ↔ cable switch waited out a 13 s timeout; reads are now resent at once.
+- Hub: Clipboard card text cut off; Phone Files said "over USB"; Wi-Fi Control didn't say it needs USB debugging;
+  cards were invisible to VoiceOver.
+- "Copied from phone" banner on every phone copy (Universal Clipboard has none); now a line in Recent.
+
+Open:
+- After the phone app updates itself while on the cable, the cable link may not come back (phone: "accessory
+  attached" but ENODEV; the Mac then saw no USB device at all). Needs a hand re-plug to tell cable from code.
+- Hub Recent list is lost when Ferry quits.
+- A copy on the Mac while the phone is away is never sent when it reconnects.
 
 ## 3. Known issues to fix
 

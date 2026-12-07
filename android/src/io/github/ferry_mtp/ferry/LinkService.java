@@ -58,6 +58,12 @@ public class LinkService extends Service implements Link.Listener {
     private int savedAlarmVolume = -1;
     private Handler worker;
     private volatile Link link;
+    /** The last clipboard text that crossed the link (either way): never send it back. */
+    static volatile String lastClip;
+    long appVersion() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); } catch (Exception e) { return 0; }
+    }
+    static boolean linked() { LinkService s = instance; return s != null && s.link != null; }
     private int backoff = 1000;
     private volatile boolean stopNow;
     private volatile Link usbLink;
@@ -230,7 +236,10 @@ public class LinkService extends Service implements Link.Listener {
             worker.post(() -> pair(host, code));
         } else if (ACTION_SEND_TEXT.equals(a)) {
             String text = i.getStringExtra("text");
-            if (text != null) send(json("clip").put2("text", text));
+            if (text != null && !(i.getBooleanExtra("auto", false) && text.equals(lastClip))) {
+                lastClip = text;
+                send(json("clip").put2("text", text));
+            }
         } else if (ACTION_SEND_FILE.equals(a)) {
             Uri u = i.getData();
             if (u != null) fileSender.execute(() -> sendFile(u));
@@ -305,7 +314,7 @@ public class LinkService extends Service implements Link.Listener {
         stopDiscovery();
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
-                .put2("input", FerryInput.on()).put2("files", FsServer.allowed()));
+                .put2("input", FerryInput.on()).put2("files", FsServer.allowed()).put2("ver", appVersion()));
         lastLevel = -1;                         // a new session always gets the current battery level
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
@@ -430,6 +439,7 @@ public class LinkService extends Service implements Link.Listener {
             case "welcome": break;
             case "clip":
                 String text = m.optString("text");
+                lastClip = text;
                 main.post(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("From Mac", text)));
                 Log.i(TAG, "clip from Mac: " + text.length() + " chars");
                 break;
