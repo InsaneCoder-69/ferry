@@ -125,10 +125,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if controller.isConfined, scripted {
             automation = Automation(env: env, window: wc)
         }
-        wc.showWindow(nil)
+        let linkOn = automation == nil && Bundle.main.bundleIdentifier != nil && env["FERRY_NO_LINK"] == nil
+        // With the link, the hub greets every launch; the file browser opens only from Phone Files.
+        if !linkOn { wc.showWindow(nil) }
         NSApp.activate(ignoringOtherApps: true)
         controller.start()
-        if automation == nil, Bundle.main.bundleIdentifier != nil, env["FERRY_NO_LINK"] == nil {
+        if linkOn {
             link = LinkController(openFerryWindow: { [weak self] in self?.showFilesWindow() })
             link?.start()
             // Phone Files over the link (cable or Wi-Fi) whenever the phone isn't plugged in in its normal file mode.

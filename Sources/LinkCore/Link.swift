@@ -60,6 +60,9 @@ public final class LinkServer {
     var code: (value: String, expires: Date)?
     public var onSession: ((Session) -> Void)?
     public var onPaired: ((String) -> Void)?
+    /// When set, a new session does not read until its owner calls `startReading()`, so the phone's first messages
+    /// (info, battery, notifications) can't arrive before the handlers are in place.
+    public var holdNewSessions = false
 
     public init(macId: String, macName: String, store: PairStore) {
         self.macId = macId; self.macName = macName; self.store = store
@@ -210,7 +213,7 @@ public final class Session {
             self.send(["t": "welcome", "paired": lt != nil])
             self.startKeepalive()
             self.server.onSession?(self)
-            self.readLoop()
+            if !self.server.holdNewSessions { self.readLoop() }
         }
     }
 
@@ -221,6 +224,9 @@ public final class Session {
     }
 
     // MARK: open session
+
+    /// Starts reading a session that was held (see `LinkServer.holdNewSessions`).
+    public func startReading() { server.queue.async { [weak self] in self?.readLoop() } }
 
     func readLoop() {
         readFrame { [weak self] body in
