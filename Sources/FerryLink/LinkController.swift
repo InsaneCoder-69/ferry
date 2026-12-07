@@ -1223,11 +1223,59 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "mirrorstats" {
                 linkLog("mirror stats: open=\(mirror != nil) shown=\(mirror?.framesShown ?? 0) dropped=\(mirror?.framesDropped ?? 0) size=\(mirror?.feed.size ?? .zero) layer=\(mirror?.view.display.status.rawValue ?? -1) usb=\(mirror?.hid.available ?? false) subtitle=\(mirror?.window?.subtitle ?? "") lockbox=\(mirror?.lockBoxShown ?? false)")
             }
+            else if c == "photosdemo" { photosDemo() }
+            else if c == "msgdemo" { messagesDemo() }
             else if c.hasPrefix("sms:") {             // sms:<number>##<text>
                 let kv = String(c.dropFirst(4)).components(separatedBy: "##")
                 if kv.count == 2 { session?.send(["t": "sms_send", "to": kv[0], "text": kv[1], "id": 1]) }
             }
         }
+    }
+
+    /// Test hook: the Recent Photos window with made-up previews; nothing goes to the phone.
+    func photosDemo() {
+        let w = RecentPhotosWindowController(phoneName: "Demo", send: { m in linkLog("photosdemo would send \(m["t"] ?? "")") }, onClosed: {})
+        w.showWindow(nil)
+        for i in 0..<10 {
+            let img = NSImage(size: NSSize(width: 64, height: 48), flipped: false) { r in
+                NSColor(hue: CGFloat(i) / 10, saturation: 0.7, brightness: 0.9, alpha: 1).setFill(); r.fill(); return true }
+            guard let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+                  let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.7]) else { continue }
+            w.add(["id": NSNumber(value: 1000 + i), "name": "demo\(i).jpg", "date": NSNumber(value: Date().timeIntervalSince1970 - Double(i) * 3600),
+                   "jpg": jpg.base64EncodedString()])
+        }
+        w.done([:])
+        linkLog("photosdemo: \(w.debugState())")
+        let picked = w.debugPickFirst() ?? "none"
+        linkLog("photosdemo: picked \(picked), claimed on arrival: \(w.claim(picked)), again: \(w.claim(picked))")
+        w.done(["need": true])
+        linkLog("photosdemo need: \(w.debugState())")
+        w.close()
+    }
+
+    /// Test hook: the Messages window with made-up conversations; nothing goes to the phone.
+    func messagesDemo() {
+        let w = MessagesWindowController(phoneName: "Demo", send: { m in linkLog("msgdemo would send \(m["t"] ?? "") \(m["thread"] ?? "")") }, onClosed: {})
+        w.showWindow(nil)
+        let now = Date().timeIntervalSince1970
+        w.gotThreads(["items": [["thread": 7, "addr": "+15550001", "name": "Demo One", "text": "See you at six", "date": now - 60, "unread": 2],
+                                ["thread": 9, "addr": "+15550002", "name": "", "text": "Line one\nline two", "date": now - 90_000, "unread": 0]]])
+        linkLog("msgdemo threads: \(w.debugState())")
+        w.debugSelect(0)
+        w.gotMessages(["thread": 7, "items": [["text": "Hi", "date": now - 7200, "out": false],
+                                              ["text": "Hello! A longer reply that should wrap onto more than one line in the bubble to check wrapping works", "date": now - 7100, "out": true],
+                                              ["text": "Failed one", "date": now - 100, "out": true, "failed": true],
+                                              ["text": "See you at six", "date": now - 60, "out": false]]])
+        linkLog("msgdemo conversation: \(w.debugState())")
+        w.gotMessages(["thread": 9, "items": [["text": "wrong thread", "date": now, "out": false]]])
+        linkLog("msgdemo stale answer ignored: \(w.debugState())")
+        w.debugType("ok")
+        linkLog("msgdemo sending: \(w.debugState())")
+        w.sent(ok: false, error: "No SIM")
+        linkLog("msgdemo failed: \(w.debugState())")
+        w.gotThreads(["need": true])
+        linkLog("msgdemo need: \(w.debugState())")
+        w.close()
     }
 
     // MARK: menu

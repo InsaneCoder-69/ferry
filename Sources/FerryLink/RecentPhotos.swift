@@ -8,6 +8,7 @@ final class RecentPhotosWindowController: NSWindowController, NSWindowDelegate {
     private let onClosed: () -> Void
     private let grid = NSStackView()
     private let status = NSTextField(labelWithString: "Loading…")
+    private let scroll = NSScrollView()
     private var row: NSStackView?
     private var count = 0
     private static let perRow = 4, cell: CGFloat = 150
@@ -29,10 +30,11 @@ final class RecentPhotosWindowController: NSWindowController, NSWindowDelegate {
         doc.addSubview(grid); grid.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([grid.topAnchor.constraint(equalTo: doc.topAnchor), grid.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
                                      grid.trailingAnchor.constraint(equalTo: doc.trailingAnchor), grid.bottomAnchor.constraint(equalTo: doc.bottomAnchor)])
-        let scroll = NSScrollView(); scroll.documentView = doc; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
+        scroll.documentView = doc; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
         status.textColor = .secondaryLabelColor
         let root = NSStackView(views: [scroll, status]); root.orientation = .vertical; root.spacing = 6
+        scroll.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         root.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 10, right: 0)
         w.contentView = root
         w.center()
@@ -96,6 +98,19 @@ final class RecentPhotosWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ n: Notification) { onClosed() }
+
+    /// Test hook: layout facts (the Mac may be locked, so no screenshot).
+    func debugState() -> String {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        let buttons = grid.arrangedSubviews.flatMap { ($0 as? NSStackView)?.arrangedSubviews ?? [] }.compactMap { $0 as? NSButton }
+        return "scroll=\(scroll.frame.integral) rows=\(grid.arrangedSubviews.count) photos=\(buttons.count) first=\(buttons.first?.frame.integral ?? .zero) status=\"\(status.stringValue)\""
+    }
+    /// Test hook: press the first photo as a click would.
+    func debugPickFirst() -> String? {
+        let b = grid.arrangedSubviews.compactMap { ($0 as? NSStackView)?.arrangedSubviews.first as? NSButton }.first
+        b?.performClick(nil)
+        return b?.identifier?.rawValue
+    }
 }
 
 private final class FlippedView: NSView { override var isFlipped: Bool { true } }
