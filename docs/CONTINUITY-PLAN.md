@@ -103,9 +103,14 @@ Verified on device this round: mirror over Wi-Fi 72–90 fps with no drops; came
 identical; Mac→phone text, picture (12/12 intact) and file clipboard; self-update 8 s with no tap and no leftover
 APK; link survives Mac sleep; transfer killed mid-way leaves no partial file; Quick Share picker no longer blocks.
 
-Not yet verified on device: phone→Mac clipboard (text, picture, file: needs a copy on the phone); pasting the Mac's
-picture into a phone app; calm notification while the Mac is away for hours; everything over the cable (the Mac
-sees no USB device until it is re-plugged); calls and SMS (need a number the owner agrees to).
+After a hand re-plug (same evening): cable link up again by itself; over the cable Phone Files 20 MB 11.7 MB/s up,
+24.1 MB/s down, identical; round trip 1.7–5.4 ms; camera 60 fps; mirror with HID control. Phone→Mac clipboard text
+(a real copy, 559 chars) and picture (Chrome "Copy image", PNG intact on the Mac clipboard) both verified. One cable
+drop right after plugging in was the owner switching Android's USB mode at that moment; it recovered by itself in 3 s.
+
+Not yet verified on device: pasting the Mac's picture into a phone app (standard clipboard URI grant); a phone file
+copied to the Mac clipboard; calm notification while the Mac is away for hours; cable recovery after a self-update
+while plugged in; calls and SMS (need a number the owner agrees to).
 
 Test-environment limit: ferry-uitest's drop checks fail here because a pasteboard written by that process reads
 back empty (also at 887d893); the harness (87) and MTP self-test (124) pass.
