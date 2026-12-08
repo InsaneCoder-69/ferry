@@ -1109,9 +1109,19 @@ public class FerryInput extends AccessibilityService {
     }
 
     /** Logs here and on the Mac (Ferry's log), so it can be read without a cable. */
-    static void log(String m) {
+    /** Lines logged while no link was up (or as one died): the Mac hears them at the next session, so a cable
+     *  session's last words are not lost. */
+    private static final java.util.ArrayDeque<String> held = new java.util.ArrayDeque<>();
+    static void log(String m) { log(m, false); }
+    static void log(String m, boolean dying) {
         Log.i(TAG, m);
         LinkService s = LinkService.instance;
-        if (s != null) s.send(LinkService.json("log").put2("m", m));
+        if (s != null && !dying && s.linkUp()) { s.send(LinkService.json("log").put2("m", m)); return; }
+        synchronized (held) { if (held.size() >= 20) held.poll(); held.add(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + m); }
+    }
+    static void flushHeld() {
+        LinkService s = LinkService.instance;
+        if (s == null) return;
+        synchronized (held) { while (!held.isEmpty()) s.send(LinkService.json("log").put2("m", "earlier (" + held.poll() + ")")); }
     }
 }
