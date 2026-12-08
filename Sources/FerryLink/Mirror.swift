@@ -117,10 +117,11 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         addButtons(win)
         hid.onAvailability = { [weak self] _ in self?.updateSubtitle() }
         hidTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self, !self.hid.available else { return }
-            self.hid.ensure()
+            guard let self else { return }
+            if !self.usbHidAllowed() { if self.hid.available { self.hid.stop() }; return }
+            if !self.hid.available { self.hid.ensure() }
         }
-        hid.ensure()
+        if usbHidAllowed() { hid.ensure() }
         updateSubtitle()
     }
     required init?(coder: NSCoder) { nil }
@@ -174,6 +175,9 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     private var lastAdbMove = Date.distantPast
     /// Wi-Fi control through the phone's accessibility service; used when there is no cable and no adb.
     var airControl = false { didSet { updateSubtitle() } }
+    /// USB touch/keyboard (AOA2 HID) is only a fallback for when the phone's control service is off: registering it
+    /// has wedged a phone's USB port (adb gone, cable link dropped), and the control service works on every Android.
+    var usbHidAllowed: () -> Bool = { false }
     /// The phone runs a Ferry without Wi-Fi control: say so instead of silently ignoring clicks.
     var phoneAppOld = false { didSet { updateSubtitle() } }
     private var useAir: Bool { direct == nil && !hid.available && airControl && fast == nil }

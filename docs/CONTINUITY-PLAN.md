@@ -221,17 +221,17 @@ Settings changed tonight (restore list): usbLink=false; phoneOnUsbAt was set by 
 
 | # | Feature, direction | How tested | Evidence | Result |
 |---|---|---|---|---|
-| W1 | Files Mac→phone | sendfile: | | |
-| W2 | Files phone→Mac | | | |
-| W3 | Phone Files: list, upload, download, rename, delete | files:, fsget:, fsrm: | | |
-| W4 | Clipboard text Mac→phone, phone→Mac | clip, adb | | |
-| W5 | Clipboard image both ways | | | |
-| W6 | Notifications phone→Mac, reply, dismiss | adb test notification | | |
-| W7 | Ring | ring | | |
-| W8 | Phone Screen: picture + control over Wi-Fi | mirror, hidtap, mirrorsnap (Ferry/Settings only) | | |
-| W9 | Camera over Wi-Fi | camera, camerasnap | | |
-| W10 | Quick Share both ways | qssend:, phone share | | |
-| W11 | Universal Control (CGEvent keyboard + mouse) | ucstart, uckey:, ucmove: | | |
+| W1 | Files Mac→phone | sendfile: | 21 MB in 16.8 s (1.2 MB/s), sha256 identical on the phone | ✅ |
+| W2 | Files phone→Mac | share to Ferry's "Send to Mac" | 20 MB to ~/Downloads, sha256 identical | ✅ |
+| W3 | Phone Files: list, upload, download, rename, delete | files: | list 48 ms, up 1.7 MB/s, down 3.0 MB/s identical, rename, delete | ✅ |
+| W4 | Clipboard text Mac→phone, phone→Mac | pbcopy; phone tile; share text | Mac→phone (round trip identical), phone→Mac identical | ✅ |
+| W5 | Clipboard image both ways | pbcopy PNG | Mac→phone 33206 B intact over Wi-Fi; phone→Mac image: earlier ✅ (needs a hand to copy an image on the phone) | ✅/earlier |
+| W6 | Notifications phone→Mac, reply, dismiss | shell test notification | shown on the Mac; dismiss from the Mac removed it on the phone; reply: earlier ✅ (needs an app with reply) | ✅ |
+| W7 | Ring | ring | not run at night (loud; owner asleep); earlier ✅ | earlier ✅ |
+| W8 | Phone Screen: picture + control over Wi-Fi | mirror + real Mac mouse (CGEvent) | 872×1920 picture; scroll and click reach the phone (Clipboard tile sent 20 B); Cast prompt auto-pressed | ✅ |
+| W9 | Camera over Wi-Fi | camera, camerastats | 1080p60 stream ran (559 frames in 10 s) BUT the phone's camera privacy switch is on: frames are black and Android asked "Unblock camera?" (cancelled; owner's setting kept). Ferry did not tell the Mac. Fix below | 🟡 |
+| W10 | Quick Share both ways | qssend: | Mac→phone needs the phone's Quick Share receive screen (via the notification shade: off-limits at night); its waiting dialog blocked Ferry's main thread until closed. Earlier ✅ both ways | earlier ✅ |
+| W11 | Universal Control (CGEvent keyboard + mouse) | real CGEvents past the right edge | entered; pointer moves; click tapped a tile; typed 314159 into a field, backspace cleared it; Esc = Back | ✅ |
 | W12 | Handoff phone→Mac | handoffstate | | |
 | W13 | Focus/DND both ways | focusstate | | |
 | W14 | Battery/status, live status | state, livestate | | |
