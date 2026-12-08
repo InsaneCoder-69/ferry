@@ -528,7 +528,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
             if s?.transportKind == "usb" {
                 self.wakePhone()      // UDP over the phone's Wi-Fi can be lost (power save): several tries
-                for d in [1.5, 3.5, 6.0, 10.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.wakePhone() } }
+                for i in 1...13 { let d = Double(i) * 1.5; DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.wakePhone() } }
             }
             self.fs.dropAll(); self.onFilesChanged?()
             if let a = self.activity { ProcessInfo.processInfo.endActivity(a); self.activity = nil }
@@ -1549,6 +1549,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "usbreset" { if Self.macLocked { linkLog("usb: test reset refused: Mac is locked") } else { hid.stopNow(); DispatchQueue.global().async { UsbAoa.leaveAccessoryMode() } } }
             else if c == "lockstate" { linkLog("test: mac locked \(Self.macLocked)") }
             else if c == "usbclose" { linkLog("usb: test: closing the cable session"); if overUsb { session?.close("test") } }
+            else if c == "usbdrop" {     // like the port dropping the phone: close, and don't reopen the cable for 20 s
+                linkLog("usb: test: dropping the cable session (no reopen for 20 s)"); usbNextTry = Date().addingTimeInterval(20)
+                if overUsb { session?.close("test drop") }
+            }
             else if c == "usbspike" { DispatchQueue.global().async { UsbAoa.spike() } }
             else if c == "rtt" { for i in 0..<10 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.2) { [weak self] in
                 self?.session?.send(["t": "echo", "ts": Int(Date().timeIntervalSince1970 * 1_000_000)]) } } }

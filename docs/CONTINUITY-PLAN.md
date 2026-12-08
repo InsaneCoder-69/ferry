@@ -221,7 +221,11 @@ Every open row and its blocker:
   session it sends its Wi-Fi wake to the phone (0, 1.5, 3.5, 6, 10 s); a phone whose cable session has heard nothing for 3 s
   ends it and moves to Wi-Fi. Seen once: the phone moved 15 s after the drop (only two wakes were sent then; now five).
   The interrupted 200 MB send finished over Wi-Fi on its own both times (95–105 s).
-- Open: 3.6 cable drops (cable data dead again since 23:28; needs a re-plug; the C-to-C cable test is still ask g).
+- 23:40 simulated drops (new test hook usbdrop: the Mac closes the cable and doesn't reopen for 20 s, so the phone's read
+  hangs as in a real drop): 5 wakes in 10 s gave Wi-Fi in 18, 2, 7 s; a wake every 1.5 s for 20 s gave 4, 7, 10, 14 s
+  (was 35–48 s). Each time the phone logged the nudge. The spread looks like the phone's Wi-Fi power save delaying UDP;
+  still 🟡. Idle cuts with a reopen: 2–3 s (the reopen frame ends the phone's session first).
+- Open: 3.6 cable drops (cable data dead again since 23:28, re-plugged 23:34; needs a re-plug; the C-to-C cable test is still ask g).
 
 ## 2c. Morning summary (2026-12-08, final 05:06)
 
