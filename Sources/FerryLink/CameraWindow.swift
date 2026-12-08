@@ -1,3 +1,4 @@
+import LinkCore
 import AppKit
 import AVFoundation
 import CoreMedia
@@ -238,6 +239,9 @@ final class CameraWindowController: NSWindowController, NSWindowDelegate {
             let size = (m["w"] as? Int).map { w in " · \(w)×\(m["h"] as? Int ?? 0)" } ?? ""
             window?.subtitle = name + size + (fps == 60 ? " · 60 fps" : "") + " · live"
             layout()
+        case "blocked":
+            window?.subtitle = "Blocked on the phone: its camera privacy switch is on. Unblock it there (Quick Settings → Camera access)."
+            linkLog("camera: blocked by the phone's privacy switch")
         case "paused":
             live = false; paused = true; bar.isHidden = true
             window?.subtitle = "Paused: " + (m["reason"] as? String ?? "the camera is busy") + ". It comes back by itself."
