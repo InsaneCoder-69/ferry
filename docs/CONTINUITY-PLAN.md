@@ -150,7 +150,35 @@ Instant Hotspot (it moves the Mac off home Wi-Fi); unlocking the phone with a re
 Not possible (⛔): Mac camera/mic for other apps (needs a paid signed driver), call audio, mirroring a locked phone,
 unlocking the Mac with the phone (macOS gives no app that), reading the phone's saved Wi-Fi passwords.
 
+## 2d. Wired Internet and the cable drops (2026-12-08, morning)
+
+New feature, Wired Internet: the phone shares its internet with the Mac over the USB cable, any Android, one tap.
+- Every Android tethers over USB as RNDIS, which macOS can't use. Ferry speaks RNDIS itself (IOUSBHost, user space),
+  leases an address from the phone (DHCP) and passes every frame both ways to a utun interface. A small root helper
+  (ferry-netd, installed once with the Mac password) creates the utun and makes it the Mac's route and DNS; it removes
+  them the moment Ferry's connection to it closes. Before the password box, Ferry says why it needs it.
+- Phone 0.4.40: one tap (phone tile, or the Mac menu) checks the real tethering state, taps realme's USB tethering
+  switch (which doesn't even call itself a switch: older builds hit Bluetooth tethering instead), and only presses Back
+  while Settings is in front. The Mac leaves the cable alone while tethering starts and runs.
+- Verified on the realme, 10:27: one tap → tethering on → RNDIS up → 10.122.116.36 via the phone, route and DNS on the
+  cable. 25 MB down at 1.97 / 1.36 MB/s and 8 MB up at 193 KB/s; the phone's Wi-Fi hotspot on the same mobile data did
+  1.03 MB/s down and 79 KB/s up, so the cable path isn't the limit. Stop/restart: back in 1 s, same address. Cable cut
+  (10:30): Wired Internet closed itself and the Mac went straight back to Wi-Fi, no stuck route or DNS.
+- Not yet seen: the password dialog's new text (the helper was already installed), Mac locked, phone asleep, a long run.
+
+Cable drops (the "USB bug"): after a re-plug the Mac's port shuts off the phone's USB data within minutes and keeps it
+off until the next re-plug (kernel: "AppleUSBHostPort::terminateDevice ... hardware port disabled", with
+kPortStatEOF2ViolationCount rising each time). Proved not to be Ferry or software on the Mac: it happens idle with
+Ferry, adb and every script stopped, on both of the Mac's USB-C ports (a fresh port went 0 → 1 errors within a
+minute). The macOS accessory setting was a wrong lead: it happens on "Always allow" too. The owner's cable is
+USB-A to C through an adapter/dock; a USB-C to C cable is on order to settle it. Ferry now: waits until the phone's USB
+has sat still for 6 s before switching modes (realme's System UI puts it in file mode ~4 s after every plug-in), and
+when the port loses the data with the cable in, says once (at most every 15 min) to re-plug and carries on over Wi-Fi.
+
 ## 3. Known issues to fix
+
+- 3.6 Cable data drops within minutes on the owner's A-to-C cable + adapter (see 2d). Retest on a USB-C to C cable
+  plugged straight in: 10 min idle, then 10 mode changes, then Wired Internet for an hour.
 
 - 3.5 Cable handshake race after wake/unlock: the Mac and the phone both retry at once (two readers on one
   accessory, "bad hello"); settles in ~5 min. Fix: one side retries, the other waits.
@@ -158,7 +186,8 @@ unlocking the Mac with the phone (macOS gives no app that), reading the phone's 
 - 3.1 ~~realme's install scan blocks Ferry's silent update~~ fixed (0.4.27–0.4.37): Ferry presses "Continue installation" on the scan itself and the new copy closes the "Installed" screen; 8 updates in a row over Wi-Fi and the cable with no tap (7 s each). 0.4.37: only the new copy may press Back (the old one could hit the scan screen before its button showed).
 - 3.2 Wi-Fi transfer speed is the network (2.4 GHz home Wi-Fi ≈ 1.5–2.3 MB/s); cable mode (0.1) fixes it.
 - 3.3 ~~Reconnect after the Mac app restarts can take up to ~25 s~~ fixed: UDP wake, ~1 s.
-- 3.4 ~~Cable drops overnight~~ cause found: while the Mac is locked, macOS turns off the USB port of any accessory
+- 3.4 Cable drops overnight. (2026-12-08: the "accessory lockout" explanation below turned out wrong or at most
+  partial; see 3.6.) Old note: while the Mac is locked, macOS turns off the USB port of any accessory
   that reconnects ("Allow accessories to connect" security). Ferry no longer re-plugs or switches USB modes while the
   Mac is locked (c6609be), so a steady cable stays up; Wi-Fi carries the link if the port is turned off. To keep the
   cable through the night: System Settings → Privacy & Security → Allow accessories to connect → Always (owner's choice).

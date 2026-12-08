@@ -65,6 +65,24 @@ final class UsbAoa {
 
     /// Non-Apple USB devices that speak AOA, with their serial numbers (phones in normal mode, not yet switched).
     /// Every USB device as "vid:pid serial [interface classes]" (diagnostics).
+    /// A USB-C port with a cable in (power/CC still up) whose USB data link has gone. After the phone re-connects in a
+    /// new USB mode, the Mac's controller sometimes shuts the port on a bus error (EOF2 violation) and doesn't bring it
+    /// back until the cable is re-plugged. Returns the port's name.
+    static func dataLostWithCableIn() -> String? {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOPortTransportStateUSB2"), &it) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(it) }
+        while case let t = IOIteratorNext(it), t != 0 {
+            defer { IOObjectRelease(t) }
+            if (prop(t, "Active") as Bool?) == true { continue }
+            var port: io_registry_entry_t = 0
+            guard IORegistryEntryGetParentEntry(t, kIOServicePlane, &port) == KERN_SUCCESS else { continue }
+            defer { IOObjectRelease(port) }
+            if (prop(port, "ConnectionActive") as Bool?) == true { return prop(port, "Description") ?? "USB-C" }
+        }
+        return nil
+    }
+
     static func describeAll() -> [String] {
         var it: io_iterator_t = 0, out: [String] = []
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return [] }
@@ -88,13 +106,16 @@ final class UsbAoa {
             let v: Int = prop(s, "idVendor") ?? 0, p: Int = prop(s, "idProduct") ?? 0
             if v == 0x05ac || (v == 0x18D1 && accessoryPIDs.contains(p)) { continue }
             // Only phones: an MTP/PTP or ADB interface (class 6, or vendor FF/42), never keyboards, disks, hubs.
-            var phone = false
+            // A phone sharing its internet over USB (RNDIS or NCM) is Wired Internet's: switching it to the accessory
+            // would turn its tethering off.
+            var phone = false, sharing = false
             for k in children(s) {
                 let c: Int = prop(k, "bInterfaceClass") ?? -1, sc: Int = prop(k, "bInterfaceSubClass") ?? -1
                 if c == 6 || (c == 0xFF && sc == 0x42) { phone = true }
+                if c == 0xE0 || (c == 2 && (sc == 2 || sc == 0x0D)) { sharing = true }
                 IOObjectRelease(k)
             }
-            if phone, let ser: String = prop(s, "USB Serial Number") { out.append(ser) }
+            if phone, !sharing, let ser: String = prop(s, "USB Serial Number") { out.append(ser) }
         }
         return out
     }

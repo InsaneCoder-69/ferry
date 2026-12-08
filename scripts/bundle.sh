@@ -8,12 +8,16 @@ VERSION="${VERSION:-1.0.0}"
 APP="build/$NAME.app"
 
 swift build -c release --product "$NAME"
+swift build -c release --product ferry-netd
 BIN="$(swift build -c release --product "$NAME" --show-bin-path)/$NAME"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN" "$APP/Contents/MacOS/$NAME"
 strip -x "$APP/Contents/MacOS/$NAME"
+# Wired Internet's root helper (installed by the app with the user's password, only when a phone shares over USB).
+cp "$(dirname "$BIN")/ferry-netd" "$APP/Contents/Helpers/ferry-netd"
+strip -x "$APP/Contents/Helpers/ferry-netd"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -85,8 +89,10 @@ rm -rf "$ICONSET"
 KC="$HOME/.ferry-signing/ferry-signing.keychain-db"
 if [ -f "$KC" ]; then
     security unlock-keychain -p "$(cat "$HOME/.ferry-signing/keychain-password")" "$KC"
+    codesign --force --sign "Ferry Self-Signed" --keychain "$KC" --options runtime --identifier dev.ferrylink.netd "$APP/Contents/Helpers/ferry-netd"
     codesign --force --sign "Ferry Self-Signed" --keychain "$KC" --options runtime "$APP"
 else
+    codesign --force --sign - --options runtime --identifier dev.ferrylink.netd "$APP/Contents/Helpers/ferry-netd"
     codesign --force --sign - --options runtime "$APP"
 fi
 codesign --verify --deep --strict "$APP"
