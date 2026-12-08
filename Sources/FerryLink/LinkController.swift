@@ -480,7 +480,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneInput = m["on"] as? Bool ?? false
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
             mirror?.airControl = phoneInput
-        case "log": linkLog("phone: \(m["m"] ?? "")")
+        case "log":
+            let line = m["m"] as? String ?? ""
+            linkLog("phone: \(line)")
+            if line.hasPrefix("update: failed") { retryPhoneUpdate() }
         case "handoff":
             // The page open in the phone's browser. Only the site is logged, never the address.
             if let u = (m["url"] as? String).flatMap(URL.init(string:)), ["http", "https"].contains(u.scheme?.lowercased() ?? "") {
@@ -650,6 +653,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
               let bundled = Int(txt.trimmingCharacters(in: .whitespacesAndNewlines)),
               FileManager.default.fileExists(atPath: apk.path) else { return }
         linkLog("phone app: version \(version), this Mac carries \(bundled)")
+        phoneVersionNow = version; bundledPhoneVersion = bundled
         guard version < bundled, updateSentFor != version else { return }
         updateSentFor = version
         sendUpdateWhenSettled(apk, tries: 0)
@@ -657,6 +661,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// Reinstalling restarts the phone app, so never in the middle of a Wi-Fi ↔ cable switch: wait until the link
     /// has stayed the same for 10 s.
+    private var updateWaitNoted = false
+    private var updateRetries = 0
+    private var phoneVersionNow = 0, bundledPhoneVersion = 0
+    /// The phone's installer refused the update (realme's verifier does this now and then, e.g. right after a big file
+    /// arrived): try again in a minute, up to 3 times per launch.
+    private func retryPhoneUpdate() {
+        guard updateRetries < 3, let apk = Bundle.main.resourceURL?.appendingPathComponent("Ferry.apk") else { return }
+        updateRetries += 1
+        linkLog("phone app: the phone refused the update; trying again in 60 s (\(updateRetries) of 3)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 50) { [weak self] in
+            guard let self, self.phoneVersionNow < self.bundledPhoneVersion else { return }   // updated meanwhile
+            self.sendUpdateWhenSettled(apk, tries: 0)
+        }
+    }
     private func sendUpdateWhenSettled(_ apk: URL, tries: Int) {
         let s = session
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
@@ -664,6 +682,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             guard let now = self.session, now === s, self.usbPending == nil, !self.usbBusy else {
                 return self.sendUpdateWhenSettled(apk, tries: tries + 1)
             }
+            // The phone app restarts to update: never in the middle of a transfer, a mirror or a camera session.
+            // Wait for them however long they take (these waits don't count as tries).
+            if TransferBoard.shared.isBusy || self.mirror != nil || self.camera != nil {
+                if tries == 0 || !self.updateWaitNoted { linkLog("phone app: update waits until transfers, mirror and camera are done"); self.updateWaitNoted = true }
+                return self.sendUpdateWhenSettled(apk, tries: tries)
+            }
+            self.updateWaitNoted = false
             linkLog("phone app: sending the update over \(now.transportKind)")
             if now.transportKind == "usb" { self.updateOverUsbAt = Date() }
             self.hub.note("Updating Ferry on \(self.phoneName)")
