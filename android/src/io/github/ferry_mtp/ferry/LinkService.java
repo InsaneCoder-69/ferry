@@ -183,12 +183,14 @@ public class LinkService extends Service implements Link.Listener {
                 // with no unplug between (Ferry leaving the link passes through "adb" only; a re-plug through unplugged).
                 if (last.contains("accessory") && b.getBoolean("mtp") && b.getBoolean("connected")) {
                     FerryInput.log("usb: File transfer picked on the phone");
+                    userPickedFiles = true;
                     send(json("usb_user_files"));
                 }
                 // And left file mode again without an unplug (picked "Charging only" etc.): done with files.
                 else if (last.contains("mtp") && !b.getBoolean("mtp") && !b.getBoolean("accessory") && b.getBoolean("connected")) {
-                    send(json("usb_user_files_off"));
+                    if (userPickedFiles) send(json("usb_user_files_off"));
                 }
+                if (!b.getBoolean("mtp") || !b.getBoolean("connected")) userPickedFiles = false;
                 last = now; usbMtp = b.getBoolean("mtp");
                 FerryInput.log("usb state: " + (now.isEmpty() ? "unplugged" : now));
             }
@@ -225,7 +227,7 @@ public class LinkService extends Service implements Link.Listener {
             }
         }, new IntentFilter("android.hardware.usb.action.USB_STATE"), RECEIVER_EXPORTED);
     }
-    private volatile boolean usbPlugged, usbStateOn, usbMtp;
+    private volatile boolean usbPlugged, usbStateOn, usbMtp, userPickedFiles;
     boolean inFileMode() { return usbMtp; }
     /** The phone's Wi-Fi IPv4 address, or "" when it has none (the Mac checks it shares that network before the fast lane). */
     private String wifiIp() {
@@ -377,6 +379,9 @@ public class LinkService extends Service implements Link.Listener {
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
                 .put2("input", FerryInput.on()).put2("files", FsServer.allowed()).put2("ver", appVersion()));
+        // The person's File transfer pick: the link it was first sent on often dies in the same instant (that pick is
+        // what ends the cable link), so every new session hears it again while the phone is still in file mode.
+        if (userPickedFiles && usbMtp) send(json("usb_user_files"));
         lastLevel = -1;                         // a new session always gets the current battery level
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
