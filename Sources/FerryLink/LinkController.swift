@@ -48,6 +48,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var incoming: [UInt32: (FileHandle, URL, Int64)] = [:]
     var lockTimer: Timer?
     var lockDryRun = false
+    var testFarUntil = Date.distantPast      // test hook blefar:<s>: Bluetooth reads "far" until then
     /// Notification key -> content already shown on the Mac. Kept across launches, or every restart re-banners everything.
     var shown: [String: String] = UserDefaults.standard.dictionary(forKey: "shownNotifs") as? [String: String] ?? [:] {
         didSet {
@@ -1061,6 +1062,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     @objc func toggleLock() {
         lockWhenAway.toggle(); rebuildMenu()
         if lockWhenAway, let s = session { startPresence(s) } else if !lockWhenAway { ble.stopTracking(); session?.send(["t": "presence_stop"]) }
+        if lockWhenAway { DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.checkBluetoothReady() } }
+    }
+    /// Lock When Phone Leaves needs Bluetooth: say plainly what to do when it isn't usable.
+    func checkBluetoothReady() {
+        guard lockWhenAway else { return }
+        let st = ble.state
+        if st == "poweredOn" { return }
+        linkLog("ble: not usable for Lock When Phone Leaves (state \(st))")
+        let body = st == "poweredOff" ? "Turn Bluetooth on (Control Center) so Ferry can tell when your phone walks away."
+            : "Allow Bluetooth for Ferry: answer macOS's question, or System Settings → Privacy & Security → Bluetooth → Ferry on."
+        post(id: "ble", title: "Lock When Phone Leaves needs Bluetooth", body: body)
     }
 
     // MARK: calls (control only: the call's audio stays on the phone)
@@ -1371,7 +1383,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     private func checkPresence() {
         guard lockWhenAway, session != nil, !sleeping else { farSince = nil; return }
-        switch ble.isNear() {
+        switch Date() < testFarUntil ? false : ble.isNear() {
         case false?:
             if farSince == nil { farSince = Date(); linkLog("ble: phone seems far, watching") }
             if Date().timeIntervalSince(farSince!) > 30, Date().timeIntervalSince(lastBleLock) > 300 {
@@ -1442,6 +1454,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "menu" { showMenu() }
             else if c == "lockdry" { lockDryRun = true; linkLog("lock dry run on") }
+            else if c == "lockon" { lockDryRun = true; if !lockWhenAway { toggleLock() }; linkLog("lock when away on (dry run)") }
+            else if c == "lockoff" { if lockWhenAway { toggleLock() }; linkLog("lock when away off") }
+            else if c.hasPrefix("blefar:"), let t = Double(c.dropFirst(7)) { testFarUntil = Date() + t; linkLog("test: Bluetooth reads far for \(Int(t)) s") }
             else if c == "mirror" { openMirror() }
             else if c == "camera" { openCamera() }
             else if c.hasPrefix("hubsnap:"), let v = (hub.window?.contentView as? NSScrollView)?.documentView ?? hub.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
@@ -1506,6 +1521,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c.hasPrefix("url:") { if let u = URL(string: String(c.dropFirst(4))) { open(url: u) } }
             else if c == "focusstate" { linkLog("test: phone focus \(phoneFocus)") }
             else if c == "focusitems" { linkLog("test: control center items: " + MacFocus.items().joined(separator: " | ") + " → focus \(MacFocus.isOn.map { $0 ? "on" : "off" } ?? "unknown")") }
+            else if c == "phoneapp" { session?.send(["t": "show_app"]) }
+            else if c.hasPrefix("akey:") { session?.send(["t": "in_key", "k": String(c.dropFirst(5))]) }
+            else if c.hasPrefix("atap:") {           // test: atap:x,y (0-1 of the phone screen), a tap over the control service
+                let v = c.dropFirst(5).split(separator: ",").compactMap { Double($0) }
+                if v.count == 2 { session?.send(["t": "in_touch", "a": 0, "x": v[0], "y": v[1]])
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.session?.send(["t": "in_touch", "a": 2, "x": v[0], "y": v[1]]) } }
+            }
+            else if c.hasPrefix("aswipe:") {         // test: aswipe:x,y0,y1 a vertical finger drag over the control service
+                let v = c.dropFirst(7).split(separator: ",").compactMap { Double($0) }
+                if v.count == 3 { session?.send(["t": "in_touch", "a": 0, "x": v[0], "y": v[1]])
+                    for i in 1...12 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.02 * Double(i)) { self.session?.send(["t": "in_touch", "a": 1, "x": v[0], "y": v[1] + (v[2] - v[1]) * Double(i) / 12]) } }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.session?.send(["t": "in_touch", "a": 2, "x": v[0], "y": v[2]]) } }
+            }
             else if c == "airdrag" {                 // test: a finger drag up the middle of the phone over the control service
                 session?.send(["t": "in_touch", "a": 0, "x": 0.5, "y": 0.75])
                 for i in 1...10 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.016 * Double(i)) { self.session?.send(["t": "in_touch", "a": 1, "x": 0.5, "y": 0.75 - 0.04 * Double(i)]) } }

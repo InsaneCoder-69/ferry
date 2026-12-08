@@ -611,6 +611,7 @@ public class LinkService extends Service implements Link.Listener {
                 else HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
+            case "show_app": main.post(() -> openFromBackground(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT), 105)); break;
             case "hotspot_stop": main.post(() -> {        // the Mac is done with the hotspot
                 if (!HotspotHelper.isHotspotOn(this)) { send(json("hotspot_state").put2("on", false)); return; }
                 if (!FerryInput.on()) { FerryInput.log("hotspot: control service off; turn the hotspot off on the phone"); return; }

@@ -239,10 +239,10 @@ Settings changed tonight (restore list): usbLink=false; phoneOnUsbAt was set by 
 | W16 | Phone app self-update over Wi-Fi | deploy | 0.4.68 and 0.4.69 each sent over Wi-Fi, installed and relinked in ~20 s | ✅ |
 | W17 | Hotspot (1.15), with a watchdog back to home Wi-Fi | hotspotjoin, hotspotleave | New: "Leave Phone Hotspot" (same button; phone turns its hotspot off, Mac returns home) and the phone's on/off reply now reaches the Mac (verified: leave → "phone reports it is off" in 0 s). Join blocked: macOS asks for the Mac password before Ferry may read the saved hotspot password (each new build); Ferry used to freeze behind that prompt, now reads it in the background. Needs the owner at the Mac | 🟡 owner |
 | W18 | Wi-Fi share (1.21) | wifishare | not run: macOS asks for the Mac password to read the Wi-Fi password, and it adds a network on the phone; owner item | 🟡 owner |
-| W19 | Control service off → hint → back on (0.9) | | | |
-| W20 | Lock when the phone leaves (1.20 / 0.6) | lockdry, blestats | | |
-| W21 | Phone main screen: every feature one tap away (phase 5) | | | |
-| W22 | Fresh install + pair from scratch | | | |
+| W19 | Control service off → hint → back on (0.9) | | not run: with the cable dead and no adb, nothing could turn the service back on, and every later phone test needs it. Owner item | 🟡 owner |
+| W20 | Lock when the phone leaves (1.20 / 0.6) | lockon (dry run), blefar:, blestats | Bluetooth stays "unknown": macOS's Bluetooth question for Ferry is waiting for the owner. New: 10 s after turning the option on, Ferry says plainly that it needs Bluetooth and where to allow it (verified). (A crash seen here came from my launcher, not Ferry: launched from a shell, macOS checks the shell's Bluetooth permission. Test launches now use `open`.) | 🟡 owner (allow Bluetooth) |
+| W21 | Phone main screen: every feature one tap away (phase 5) | phoneapp, atap:, aswipe:, mirrorsnap: (control service only; the Mac was locked) | Screen: status, then Clipboard, Files, This screen, Quick Share, Wired internet, Hotspot, Pair a Mac, all one tap. Finished the last setup step on the phone (battery: Allow background activity); "Needs you" went 8/9 → gone | ✅ |
+| W22 | Fresh install + pair from scratch | | not run: uninstalling would cut the only link (cable dead, no adb) and pairing needs taps on both sides. Owner item | 🟡 owner |
 | W23 | Overnight soak: link up, hourly 5 MB round trip | background | | |
 
 ## 2h. Cable re-test after the owner's re-plug (2026-12-08 23:13–23:35, phone 0.4.65–0.4.67)
