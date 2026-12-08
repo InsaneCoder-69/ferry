@@ -225,6 +225,7 @@ public class LinkService extends Service implements Link.Listener {
     /** The Mac (re)starting or waking sends a UDP "ferry-wake" here: connect at once instead of waiting out the backoff. */
     static final int WAKE_PORT = 47131;
     private long lastWake;
+    private volatile String wakeHost;
     private void startWakeListener() {
         Thread t = new Thread(() -> {
             try (java.net.DatagramSocket ds = new java.net.DatagramSocket(WAKE_PORT)) {
@@ -237,7 +238,9 @@ public class LinkService extends Service implements Link.Listener {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now - lastWake < 1000 || (link != null && !link.closed)) continue;
                     lastWake = now;
-                    Log.i(TAG, "wake from the Mac");
+                    // Connect back to whoever woke us: over Wired Internet the Mac is on the cable's network, not Wi-Fi.
+                    wakeHost = pk.getAddress() != null ? pk.getAddress().getHostAddress() : null;
+                    Log.i(TAG, "wake from the Mac at " + wakeHost);
                     backoff = 1000; macQuit = false;
                     worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop);
                 }
@@ -314,6 +317,8 @@ public class LinkService extends Service implements Link.Listener {
         if (!isPaired(this) || (link != null && !link.closed)) return;
         SharedPreferences p = prefs(this);
         String host = p.getString("host", null);
+        String woke = wakeHost; wakeHost = null;
+        if (woke != null && !woke.equals(host)) host = woke;        // one try at the address the wake came from
         Link l = new Link();
         try {
             // Retries while the Mac is away keep one calm line: no flicker between "Connecting…" and an error every few seconds.
@@ -517,6 +522,7 @@ public class LinkService extends Service implements Link.Listener {
             case "unlock": FerryInput.unlock(m.optString("code")); break;
             case "unlock_probe": FerryInput.probeUnlock(); break;
             case "echo": send(json("echo_reply").put2("ts", m.optLong("ts"))); break;
+            case "tether": { boolean on = m.optBoolean("on", true); main.post(() -> FerryInput.usbTether(this, on)); break; }
             case "input_setup": main.post(this::openInputSetup); break;
             case "mirror_stop": macWantsMirror = false; main.post(() -> { MirrorService.pause("closed on the Mac"); relockIfMacUnlocked("Mac closed the phone screen"); }); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }

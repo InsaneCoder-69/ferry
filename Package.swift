@@ -27,6 +27,9 @@ let package = Package(
         .target(name: "FerryUI", dependencies: ["FerryCore", "FerryLink", "MTPKit", "LinkCore"], linkerSettings: [.linkedFramework("AppKit")]),
         // App executable (bundled into Ferry.app by scripts/bundle.sh).
         .executableTarget(name: "Ferry", dependencies: ["FerryUI"]),
+        // Wired Internet's root helper (installed once with the user's password): makes the network interface Ferry
+        // feeds with the phone's USB tethering. Bundled at Ferry.app/Contents/Helpers/ferry-netd.
+        .executableTarget(name: "ferry-netd", linkerSettings: [.linkedFramework("Security"), .linkedFramework("SystemConfiguration")]),
 
         // Test-only code. Never linked into Ferry or mtpcli.
         .target(name: "FakePhone", dependencies: ["MTPKit", "FerryCore"]),

@@ -192,7 +192,7 @@ public class FerryInput extends AccessibilityService {
         if (instance == null) { log("hotspot: control service off, asking on the phone"); return; }
         if (c.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) log("hotspot: phone is locked, Settings opens after unlock");
         instance.switchPattern = java.util.regex.Pattern.compile("(?i).*hotspot.*");
-        instance.switchName = "hotspot"; instance.onlySwitch = false;
+        instance.switchName = "hotspot"; instance.onlySwitch = false; instance.switchWant = true; instance.tether = false;
         expectHotspotUntil = SystemClock.uptimeMillis() + 15_000;
         instance.hotspotSteps = 0;
     }
@@ -202,7 +202,7 @@ public class FerryInput extends AccessibilityService {
         FerryInput f = instance;
         if (f == null || android.provider.Settings.System.canWrite(c)) return;
         f.switchPattern = java.util.regex.Pattern.compile("(?i).*(modif|system setting|write).*");
-        f.switchName = "modify system settings"; f.onlySwitch = true;
+        f.switchName = "modify system settings"; f.onlySwitch = true; f.switchWant = true; f.tether = false;
         expectHotspotUntil = SystemClock.uptimeMillis() + 12_000;
         f.hotspotSteps = 1;
         LinkService s = LinkService.instance;
@@ -211,6 +211,45 @@ public class FerryInput extends AccessibilityService {
         if (s != null) s.openFromBackground(go, 0);
     }
 
+    /** USB tethering as the phone really has it (not what a Settings switch shows): the sticky USB_STATE broadcast. */
+    static int usbTetherState(android.content.Context c) {   // -1 no cable data, 0 off, 1 on
+        Intent st = c.registerReceiver(null, new android.content.IntentFilter("android.hardware.usb.action.USB_STATE"));
+        if (st == null || !st.getBooleanExtra("connected", false)) return -1;
+        return st.getBooleanExtra("rndis", false) || st.getBooleanExtra("ncm", false) ? 1 : 0;
+    }
+
+    static void reportTether(android.content.Context c, String why) {
+        int st = usbTetherState(c);
+        LinkService s = LinkService.instance;
+        log("usb tethering: now " + (st == 1 ? "on" : st == 0 ? "off" : "no USB data connection") + (why == null ? "" : " (" + why + ")"));
+        if (s != null) s.send(LinkService.json("tether_state").put2("on", st == 1).put2("cable", st >= 0).put2("why", why == null ? "" : why));
+    }
+
+    /** Wired Internet: Android lets no app switch USB tethering on, so Ferry does what a finger would, once. */
+    static boolean usbTether(android.content.Context c, boolean on) {
+        int st = usbTetherState(c);
+        if (st == -1 && on) { reportTether(c, "not plugged in"); return false; }
+        if ((st == 1) == on) { reportTether(c, "already " + (on ? "on" : "off")); return true; }
+        Intent go = new Intent("android.settings.TETHER_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (go.resolveActivity(c.getPackageManager()) == null) go = new Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        FerryInput f = instance;
+        if (f != null) {
+            // "USB tethering" on most phones; "USB modem", "USB internet sharing" on some.
+            f.switchPattern = java.util.regex.Pattern.compile("(?i)(.*usb.*(tether|modem|internet|shar).*)|(.*(tether|modem|internet|shar).*usb.*)");
+            f.switchName = "usb tethering"; f.onlySwitch = false; f.switchWant = on; f.tether = true;
+            f.hotspotSteps = 0;   // pages opened beyond the first: Back closes exactly the pages Ferry opened
+            expectHotspotUntil = SystemClock.uptimeMillis() + 12_000;
+        }
+        LinkService s = LinkService.instance;
+        // Tell the Mac first: the USB connection goes away for a moment while tethering starts.
+        if (s != null && on) s.send(LinkService.json("tether_state").put2("on", false).put2("cable", true).put2("why", "pending"));
+        if (s != null && !(c instanceof android.app.Activity)) s.openFromBackground(go, 0); else c.startActivity(go);
+        log("usb tethering: asked to turn " + (on ? "on" : "off") + (f == null ? " (control service off: the person taps the switch)" : ""));
+        return f != null;
+    }
+
+    private boolean tether;
+    private boolean switchWant = true;
     private int hotspotSteps;
     private java.util.regex.Pattern switchPattern = java.util.regex.Pattern.compile("(?i).*hotspot.*");
     private String switchName = "hotspot";
@@ -221,17 +260,30 @@ public class FerryInput extends AccessibilityService {
         if (root == null || !String.valueOf(root.getPackageName()).contains("settings")) return;
         java.util.regex.Pattern hs = switchPattern;
         // A switch on a row that matches: turn it on.
-        AccessibilityNodeInfo sw = find(root, n -> n.isCheckable() && rowMatches(n, hs));
-        if (sw == null && onlySwitch) sw = find(root, AccessibilityNodeInfo::isCheckable);
+        AccessibilityNodeInfo sw = switchFor(root, hs);
+        if (sw == null && onlySwitch) sw = find(root, FerryInput::switchLike);
         if (sw != null) {
-            if (!sw.isChecked()) {
+            // USB tethering: the phone's real state, not the switch's (some don't say whether they're on).
+            boolean isOn = tether ? usbTetherState(this) == 1 : switchOn(sw);
+            if (isOn != switchWant) {
                 AccessibilityNodeInfo c = sw; while (c != null && !c.isClickable()) c = c.getParent();
-                boolean ok = c != null && selfClick(c);
-                log(switchName + ": switched on in Settings: " + ok);
-            } else log(switchName + ": already on");
+                if (c != null && !c.isEnabled()) {
+                    log(switchName + ": the switch is greyed out (USB tethering needs the cable plugged in)");
+                    LinkService s = LinkService.instance;
+                    if (s != null) s.send(LinkService.json("tether_state").put2("on", false).put2("why", "not plugged in"));
+                } else {
+                    boolean ok = c != null && selfClick(c);
+                    log(switchName + ": switched " + (switchWant ? "on" : "off") + " in Settings: " + ok);
+                }
+            } else log(switchName + ": already " + (switchWant ? "on" : "off"));
             expectHotspotUntil = 0;
             int back = hotspotSteps + 1;
-            for (int i = 0; i < back; i++) h.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_BACK), 900 + i * 250L);
+            // Back only while Settings is in front: never close Ferry or whatever the person was in before.
+            for (int i = 0; i < back; i++) h.postDelayed(() -> {
+                AccessibilityNodeInfo r = getRootInActiveWindow();
+                if (r != null && String.valueOf(r.getPackageName()).contains("settings")) performGlobalAction(GLOBAL_ACTION_BACK);
+            }, 900 + i * 400L);
+            if (tether) { tether = false; h.postDelayed(() -> reportTether(this, null), 3000); }
             return;
         }
         // Otherwise open the hotspot page (e.g. Tethering → Personal hotspot).
@@ -241,14 +293,39 @@ public class FerryInput extends AccessibilityService {
         }
     };
 
-    /** n, or a row around it (up to 3 levels), mentions the pattern. */
-    private static boolean rowMatches(AccessibilityNodeInfo n, java.util.regex.Pattern p) {
-        AccessibilityNodeInfo c = n;
+    /** A switch, whatever the maker calls it (realme's USB tethering switch doesn't even say it's checkable). */
+    static boolean switchLike(AccessibilityNodeInfo n) {
+        String c = String.valueOf(n.getClassName());
+        return n.isCheckable() || c.endsWith("Switch") || c.contains("SwitchCompat") || c.endsWith("ToggleButton") || c.endsWith("CheckBox");
+    }
+    static boolean switchOn(AccessibilityNodeInfo n) {
+        if (n.isChecked()) return true;
+        CharSequence st = android.os.Build.VERSION.SDK_INT >= 30 ? n.getStateDescription() : null;
+        return "on".equalsIgnoreCase(String.valueOf(n.getText())) || (st != null && "on".equalsIgnoreCase(st.toString()));
+    }
+    private static boolean says(AccessibilityNodeInfo n, java.util.regex.Pattern p) {
+        return (n.getText() != null && p.matcher(n.getText()).matches())
+                || (n.getContentDescription() != null && p.matcher(n.getContentDescription()).matches());
+    }
+    /** The switch on the row whose title matches: the nearest box around the title that holds exactly one switch.
+     *  (Climbing further would reach a neighbouring row's switch, e.g. Bluetooth tethering under USB tethering.) */
+    private static AccessibilityNodeInfo switchFor(AccessibilityNodeInfo root, java.util.regex.Pattern p) {
+        AccessibilityNodeInfo own = find(root, n -> switchLike(n) && says(n, p));
+        if (own != null) return own;
+        AccessibilityNodeInfo title = find(root, n -> !switchLike(n) && says(n, p));
+        AccessibilityNodeInfo c = title == null ? null : title.getParent();
         for (int i = 0; i < 4 && c != null; i++, c = c.getParent()) {
-            if (find(c, x -> (x.getText() != null && p.matcher(x.getText()).matches())
-                    || (x.getContentDescription() != null && p.matcher(x.getContentDescription()).matches())) != null) return true;
+            java.util.List<AccessibilityNodeInfo> found = new java.util.ArrayList<>();
+            collect(c, found);
+            if (found.size() == 1) return found.get(0);
+            if (found.size() > 1) return null;
         }
-        return false;
+        return null;
+    }
+    private static void collect(AccessibilityNodeInfo n, java.util.List<AccessibilityNodeInfo> out) {
+        if (n == null || out.size() > 1) return;
+        if (switchLike(n)) { out.add(n); return; }
+        for (int i = 0; i < n.getChildCount(); i++) collect(n.getChild(i), out);
     }
 
     // ------------------------------------------------------------------ Ferry's own updates

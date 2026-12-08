@@ -134,7 +134,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var overUsb: Bool { session?.transportKind == "usb" && session?.isClosed == false }
 
     func startUsbWatch() {
-        usbTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.usbTick() }
+        usbTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.usbTick(); self?.checkAccessoryGate() }
         usbTick()
     }
 
@@ -150,6 +150,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     private func usbTick() {
         guard usbLinkOn, hasPairedPhone, !sleeping, !usbBusy, Date() > usbNextTry else { return }
+        // The phone is turning USB tethering on (its USB re-enumerates, briefly in other modes): switching the cable
+        // now would fight it. And while Wired Internet runs, the cable is the internet's, not the link's.
+        if Date() < tetherHoldUntil { return }
+        switch wired.state { case .on, .starting: return; default: break }
         let locked = Self.macLocked
         if locked != lockNoted { lockNoted = locked; linkLog("usb: Mac \(locked ? "locked: no cable switching until it is unlocked" : "unlocked")") }
         if !locked, let why = replugWhenUnlocked { replugWhenUnlocked = nil; return replugInSoftware(why) }
@@ -161,6 +165,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if overUsb {
             guard wantMtp else { return }
             linkLog("usb: Phone Files needs the phone's file mode: leaving the cable link")
+        }
+        // A phone that just appeared in its normal mode isn't settled: realme's System UI, for one, puts it back in file
+        // mode about 4 s after every plug-in, which would knock a fresh cable link straight off (and each extra
+        // re-connection is another chance for macOS to block the port). Switch only once it has sat still for 6 s.
+        if !locked, !wantMtp, !overUsb, UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) != true {
+            let sig = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }.sorted().joined(separator: ";")
+            if UsbAoa.candidates().isEmpty { normalModeSince = nil }
+            else {
+                // Restart the wait whenever the phone shows up as a different USB device (a mode change).
+                if normalModeSince == nil || sig != normalModeSig { normalModeSince = Date(); normalModeSig = sig }
+                if Date().timeIntervalSince(normalModeSince!) < 6 { return }
+                normalModeSince = nil
+            }
         }
         usbBusy = true
         let known = usbSerial, hint = phoneSaysUsb
@@ -191,6 +208,35 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 self.server.accept(UsbTransport(u))
             }
         }
+    }
+
+    /// When the phone was last on this Mac's USB (any mode): a blocked port with a charger only is not our business.
+    private var phoneOnUsbAt = Date.distantPast
+    private var gateNoted = false
+    private var normalModeSince: Date?
+    private var normalModeSig = ""
+    private var dataLostSince: Date?
+    /// The Mac's port dropped the phone's USB data with the cable still in (see UsbAoa.dataLostWithCableIn).
+    /// Nothing in software brings it back; the person re-plugs.
+    private func checkAccessoryGate() {
+        if !UsbAoa.candidates().isEmpty || UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true
+            || WiredInternet.phoneIsSharing() || overUsb { phoneOnUsbAt = Date() }
+        guard Date().timeIntervalSince(phoneOnUsbAt) < 600, let port = UsbAoa.dataLostWithCableIn() else {
+            if gateNoted { linkLog("usb: the phone's USB data is back") }
+            gateNoted = false; dataLostSince = nil; return
+        }
+        if dataLostSince == nil { dataLostSince = Date() }
+        guard !gateNoted, Date().timeIntervalSince(dataLostSince!) > 8 else { return }
+        gateNoted = true
+        linkLog("usb: the Mac's \(port) lost the phone's USB data with the cable still in; needs a re-plug")
+        let lastTold = UserDefaults.standard.double(forKey: "usbGateToldAt")
+        if Date().timeIntervalSince1970 - lastTold < 15 * 60 { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "usbGateToldAt")
+        let c = UNMutableNotificationContent()
+        c.title = "The phone's USB connection dropped"
+        c.body = "Unplug the cable from the Mac and plug it back in. Ferry keeps working over Wi-Fi meanwhile."
+        center.add(UNNotificationRequest(identifier: "usbgate", content: c, trigger: nil))
+        if isViewLoadedHub { hub.note(c.title) }
     }
 
     /// The cable session ended without opening (phone app not answering): back off a little each time.
@@ -233,6 +279,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var usbSeen: String?
     func wakePhone() {
         guard session == nil, let host = UserDefaults.standard.string(forKey: "phoneHost") else { return }
+        wake(host: host)
+        if case .on = wired.state, !wired.phoneAddress.isEmpty, wired.phoneAddress != host { wake(host: wired.phoneAddress) }
+    }
+    func wake(host: String) {
+        guard session == nil else { return }
         let c = NWConnection(host: NWEndpoint.Host(host), port: 47131, using: .udp)
         c.start(queue: .global())
         c.send(content: "ferry-wake".data(using: .utf8), completion: .contentProcessed { _ in c.cancel() })
@@ -251,6 +302,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self?.post(id: "paired", title: "Paired with \(name)", body: "Your phone will reconnect by itself from now on.")
         } }
         do { try server.start() } catch { linkLog("listen failed: \(error)") }
+        wired.onChange = { [weak self] in self?.rebuildMenu() }
+        wired.onUp = { [weak self] phoneIp in
+            // The cable now carries IP, not the accessory link: wake the phone on its cable address so the Ferry link
+            // comes back over the same wire (the phone connects to whoever woke it).
+            guard let self else { return }
+            for d in [0.2, 1.0, 3.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { self.wake(host: phoneIp) } }
+        }
+        wired.start()
         startUsbWatch()
         wakePhone()
         // The phone ignores a wake while it still holds the old session (a quick quit-and-reopen): say it again shortly.
@@ -380,6 +439,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     func handle(_ m: [String: Any]) {
         switch m["t"] as? String {
+        case "tether_state":
+            let on = m["on"] as? Bool ?? false, why = m["why"] as? String ?? ""
+            linkLog("wired: phone says USB tethering \(on ? "on" : "off")\(why.isEmpty ? "" : " (\(why))")")
+            if why == "pending" { tetherHoldUntil = Date().addingTimeInterval(30) }
+            else if on { tetherHoldUntil = Date().addingTimeInterval(15); if !wired.enabled { wired.enabled = true; rebuildMenu() } }
+            else {
+                tetherHoldUntil = .distantPast
+                if why == "not plugged in" { post(id: "wired", title: "Plug your phone into this Mac", body: "Wired Internet needs the phone connected with a USB cable that carries data.") }
+            }
         case "usb":
             phoneSaysUsb = m["connected"] as? Bool ?? false
             if phoneSaysUsb { usbTick() }
@@ -895,6 +963,29 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     // MARK: phone hotspot
 
+    // MARK: Wired Internet (the phone's USB tethering, translated by Ferry)
+
+    public let wired = WiredInternet()
+    var wiredMenuTitle: String {
+        switch wired.state {
+        case .on(let a): return "Wired Internet from Phone: on (\(a))"
+        case .starting: return "Wired Internet from Phone: connecting…"
+        case .needsHelper: return "Wired Internet from Phone: needs your password once…"
+        case .failed(let why): return "Wired Internet from Phone: \(why)"
+        case .off: return "Wired Internet from Phone"
+        }
+    }
+    @objc func toggleWired() {
+        if case .needsHelper = wired.state { wired.retry(); wired.installHelper(); return }
+        if case .failed = wired.state { wired.retry(); return }
+        wired.enabled.toggle(); rebuildMenu()
+        // Asking the phone to turn its USB tethering on (or off) is the phone app's one tap; over the link we can ask it.
+        if wired.enabled { tetherHoldUntil = Date().addingTimeInterval(30) }
+        session?.send(["t": "tether", "on": wired.enabled])
+    }
+    /// Until then the cable is left alone: the phone is switching USB tethering on.
+    var tetherHoldUntil = Date.distantPast
+
     /// Android won't let an app switch the hotspot on, so the phone is asked to (a notification, or its settings screen
     /// opened directly), and the Mac joins the network as soon as it appears. Hold ⌥ to re-enter the network details.
     @objc func joinHotspot() {
@@ -1162,6 +1253,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "windows" { linkLog("windows: " + NSApp.windows.map { "\($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title) visible=\($0.isVisible)" }.joined(separator: " | ")) }
             else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) && !($0.windowController is CameraWindowController) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
             else if c == "usbstate" { linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails) busy=\(usbBusy) nextTry=\(Int(usbNextTry.timeIntervalSinceNow))s candidates=\(UsbAoa.candidates()) all=\(UsbAoa.describeAll()) accessory=\(UsbAoa.findAccessoryInterface().map { IOObjectRelease($0); return true } ?? false)") }
+            else if c == "wiredstate" { linkLog("wired: state=\(wired.state) enabled=\(wired.enabled) in=\(wired.bytesIn) out=\(wired.bytesOut) sharing=\(WiredInternet.phoneIsSharing()) helper=\(NetHelper.installed)") }
+            else if c == "wiredoff" { wired.stop("test") }
+            else if c == "tetheron" { wired.enabled = true; tetherHoldUntil = Date().addingTimeInterval(30); session?.send(["t": "tether", "on": true]) }
+            else if c == "usbgate" { linkLog("usb: data lost with cable in: \(UsbAoa.dataLostWithCableIn() ?? "no")") }
             else if c == "camstate" { linkLog("camera: " + (camera?.debugState ?? "closed")) }
             else if c == "camerastats" { linkLog("camera stats: open=\(camera != nil) shown=\(camera?.framesShown ?? 0) size=\(camera?.streamSize ?? .zero) front=\(camera?.front ?? false) subtitle=\(camera?.window?.subtitle ?? "")") }
             else if c.hasPrefix("camerasnap:") { camera?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "camera_key"]) }
@@ -1435,6 +1530,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let hs = NSMenuItem(title: "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
         hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
         m.addItem(hs)
+        let wi = NSMenuItem(title: wiredMenuTitle, action: #selector(toggleWired), keyEquivalent: ""); wi.target = self
+        wi.state = wired.enabled ? .on : .off
+        wi.toolTip = "Uses your phone's internet over the USB cable, like wired Ethernet. On the phone: Ferry → Share internet with Mac (or turn on USB tethering)."
+        m.addItem(wi)
         let wc = NSMenuItem(title: adbCtl.isConnected ? "Control Phone over Wi-Fi ✓" : "Control Phone over Wi-Fi…", action: #selector(wifiControl), keyEquivalent: "")
         wc.target = self; m.addItem(wc)
         m.addItem(.separator())

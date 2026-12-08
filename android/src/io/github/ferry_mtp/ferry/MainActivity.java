@@ -77,8 +77,17 @@ public class MainActivity extends Activity {
                         tile("📡", "Quick Share", "Send to any device nearby", v -> startActivity(new Intent().setComponent(new ComponentName("com.google.android.gms",
                                 "com.google.android.gms.nearby.sharing.main.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))));
         col.addView(label("ON THIS PHONE"));
-        col.addView(row(tile("📶", "Hotspot", "Turn it on; the Mac joins", v -> startActivity(HotspotHelper.settingsIntent(this))),
-                        tile("🔗", "Pair a Mac", "Add or switch Mac", v -> pairBox.setVisibility(pairBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE))));
+        col.addView(row(tile("🔌", "Wired internet", "Share this phone's internet with the Mac over the USB cable", v -> {
+                            int st = FerryInput.usbTetherState(this);
+                            String say = st == -1 ? "Plug this phone into the Mac with a USB cable first."
+                                    : st == 1 ? "Wired internet is already on. The Mac is using this phone's internet."
+                                    : !FerryInput.on() ? "Turn on \"USB tethering\" here. Ferry on the Mac does the rest." : null;
+                            if (say != null) android.widget.Toast.makeText(this, say, android.widget.Toast.LENGTH_LONG).show();
+                            if (st == 0) FerryInput.usbTether(this, true);
+                        }),
+                        tile("📶", "Hotspot", "Turn it on; the Mac joins", v -> startActivity(HotspotHelper.settingsIntent(this)))));
+        col.addView(row(tile("🔗", "Pair a Mac", "Add or switch Mac", v -> pairBox.setVisibility(pairBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE)),
+                        new View(this)));
 
         pairBox = new LinearLayout(this); pairBox.setOrientation(LinearLayout.VERTICAL);
         pairBox.addView(label("On the Mac: Ferry → Pair a Phone. Then tap the Mac here and type the 6-digit code."));
