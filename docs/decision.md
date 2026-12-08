@@ -156,3 +156,4 @@ Status: **in force** · **planned** (agreed, not built) · **replaced** (kept fo
 - 2026-12-09: Phone message show_app opens Ferry's main screen from the Mac (used by tests; universal, via the overlay background-start path).
 - 2026-12-09: The Wi-Fi share result is kept for 60 s on the phone and resent at the next session: saving a network makes Android re-check Wi-Fi and drop the link for ~15 s.
 - 2026-12-09: Phone message open_settings opens a system Settings screen (android.settings.* actions only), used by tests to undo what they changed.
+- 2026-12-09: Settings switches (hotspot, USB tethering) are found by trying every row whose title matches, not only the first: page headers repeat the name and have no switch.
