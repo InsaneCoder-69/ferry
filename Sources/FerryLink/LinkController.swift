@@ -121,6 +121,44 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// Set by the app: true while the Phone Files window needs the phone's MTP mode (files over the link come later).
     public var filesNeedMtp: () -> Bool = { false }
+    /// Fast lane: a big file to the phone goes over the phone's file mode (MTP, ~40 MB/s) instead of the cable link
+    /// (~15 MB/s: Android's accessory driver reads 16 KB at a time). Meanwhile everything else runs over Wi-Fi; when
+    /// the copy ends the cable link comes back. Returns true when it took the file.
+    public var fastLaneSend: ((URL) -> Bool)?
+    public static let fastLaneMinBytes: Int64 = 300_000_000
+    /// While true the cable stays in the phone's file mode (set by the fast lane).
+    public var fastLane = false { didSet { if fastLane != oldValue { linkLog("fast lane: \(fastLane ? "on: big copy over the phone's file mode, the rest over Wi-Fi" : "off: back to the cable link")") } } }
+    public var canUseFastLane: Bool {
+        // A live mirror or camera stays on the cable: moving it mid-stream is the one switch a person would see.
+        overUsb && !Self.macLocked && !fastLane && mirror == nil && camera == nil
+    }
+    public func askPhoneForFileMode() { session?.send(["t": "usb_files"]) }
+    private var wifiAnswer: ((Bool) -> Void)?
+    /// Asks the phone whether it is on a Wi-Fi network this Mac is on too (so the rest can move there). Main queue.
+    public func phoneOnSameWifi(_ done: @escaping (Bool) -> Void) {
+        wifiAnswer = done
+        session?.send(["t": "wifi_q"])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, let cb = self.wifiAnswer else { return }
+            self.wifiAnswer = nil; linkLog("fast lane: the phone didn't say whether it's on Wi-Fi"); cb(false)
+        }
+    }
+    /// True when one of this Mac's IPv4 interfaces is on the same subnet as `ip`.
+    static func macSharesSubnet(with ip: String) -> Bool {
+        var a = in_addr(); guard inet_pton(AF_INET, ip, &a) == 1 else { return false }
+        var list: UnsafeMutablePointer<ifaddrs>?; guard getifaddrs(&list) == 0, let first = list else { return false }
+        defer { freeifaddrs(list) }
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let sa = p.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET), let nm = p.pointee.ifa_netmask,
+                  !String(cString: p.pointee.ifa_name).hasPrefix("utun") else { continue }
+            let mine = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+            let mask = nm.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+            if mine & mask == a.s_addr & mask, mine != a.s_addr, mask != 0 { return true }
+        }
+        return false
+    }
+    /// The plain cable/Wi-Fi link send, never the fast lane (its fallback).
+    public func sendOverLink(_ url: URL) { send(file: url, clip: false, lane: false) }
     var usbLinkOn: Bool { UserDefaults.standard.object(forKey: "usbLink") as? Bool ?? true }
     private var usbTimer: Timer?
     private var usbBusy = false
@@ -132,7 +170,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         get { UserDefaults.standard.string(forKey: "phoneUsbSerial") }
         set { UserDefaults.standard.set(newValue, forKey: "phoneUsbSerial") }
     }
-    var overUsb: Bool { session?.transportKind == "usb" && session?.isClosed == false }
+    public var overUsb: Bool { session?.transportKind == "usb" && session?.isClosed == false }
 
     func startUsbWatch() {
         usbTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.usbTick(); self?.checkAccessoryGate() }
@@ -162,10 +200,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if Date().timeIntervalSince(p.since) < 12 { return }
             usbPending = nil; usbFailed(); linkLog("usb: the phone did not answer on the cable"); return
         }
-        let wantMtp = filesNeedMtp()
+        let wantMtp = filesNeedMtp() || fastLane
         if overUsb {
             guard wantMtp else { return }
-            linkLog("usb: Phone Files needs the phone's file mode: leaving the cable link")
+            linkLog("usb: \(fastLane ? "fast lane" : "Phone Files") needs the phone's file mode: leaving the cable link")
         }
         // A phone that just appeared in its normal mode isn't settled: realme's System UI, for one, puts it back in file
         // mode about 4 s after every plug-in, which would knock a fresh cable link straight off (and each extra
@@ -480,6 +518,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneInput = m["on"] as? Bool ?? false
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
             mirror?.airControl = phoneInput
+        case "wifi_a":
+            let ip = (m["ip"] as? String ?? "").split(separator: "/").first.map(String.init) ?? ""
+            let ok = !ip.isEmpty && Self.macSharesSubnet(with: ip)
+            linkLog("fast lane: phone Wi-Fi \(ip.isEmpty ? "off" : "on") \(ok ? "(same network as this Mac)" : "(not on this Mac's network)")")
+            let cb = wifiAnswer; wifiAnswer = nil; cb?(ok)
         case "log":
             let line = m["m"] as? String ?? ""
             linkLog("phone: \(line)")
@@ -684,7 +727,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             // The phone app restarts to update: never in the middle of a transfer, a mirror or a camera session.
             // Wait for them however long they take (these waits don't count as tries).
-            if TransferBoard.shared.isBusy || self.mirror != nil || self.camera != nil {
+            if TransferBoard.shared.isBusy || self.fastLane || self.mirror != nil || self.camera != nil {
                 if tries == 0 || !self.updateWaitNoted { linkLog("phone app: update waits until transfers, mirror and camera are done"); self.updateWaitNoted = true }
                 return self.sendUpdateWhenSettled(apk, tries: tries)
             }
@@ -804,7 +847,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     func send(file url: URL) { send(file: url, clip: false) }
     /// clip: the phone puts the file on its clipboard instead of in Downloads.
-    func send(file url: URL, clip: Bool) {
+    func send(file url: URL, clip: Bool, lane useLane: Bool = true) {
+        if !clip, useLane, let lane = fastLaneSend, canUseFastLane,
+           let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
+           sz >= Self.fastLaneMinBytes, lane(url) { return }
         guard let s = session, let h = try? FileHandle(forReadingFrom: url) else { return }
         let id = UInt32.random(in: 1..<0x7000_0000)      // 0x7000_0000 and up belong to Phone Files (FsClient)
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? -1

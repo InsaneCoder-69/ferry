@@ -178,7 +178,7 @@ public class LinkService extends Service implements Link.Listener {
                     if (b.getBoolean(k)) t.append(k).append(' ');
                 String now = t.toString().trim();
                 if (now.equals(last)) return;
-                last = now;
+                last = now; usbMtp = b.getBoolean("mtp");
                 FerryInput.log("usb state: " + (now.isEmpty() ? "unplugged" : now));
             }
         }, new IntentFilter("android.hardware.usb.action.USB_STATE"));
@@ -214,7 +214,23 @@ public class LinkService extends Service implements Link.Listener {
             }
         }, new IntentFilter("android.hardware.usb.action.USB_STATE"), RECEIVER_EXPORTED);
     }
-    private volatile boolean usbPlugged, usbStateOn;
+    private volatile boolean usbPlugged, usbStateOn, usbMtp;
+    /** The phone's Wi-Fi IPv4 address, or "" when it has none (the Mac checks it shares that network before the fast lane). */
+    private String wifiIp() {
+        try {
+            android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                if (nc == null || !nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                android.net.LinkProperties lp = cm.getLinkProperties(n);
+                if (lp == null) continue;
+                for (android.net.LinkAddress a : lp.getLinkAddresses())
+                    if (a.getAddress() instanceof java.net.Inet4Address)
+                        return a.getAddress().getHostAddress() + "/" + a.getPrefixLength();
+            }
+        } catch (Exception e) { FerryInput.log("wifi: address check failed: " + e); }
+        return "";
+    }
     private void setUsbPlugged(boolean on) {
         if (on == usbPlugged) return;
         usbPlugged = on;
@@ -521,6 +537,10 @@ public class LinkService extends Service implements Link.Listener {
             case "in_text": FerryInput.text(m.optString("s")); break;
             case "unlock": FerryInput.unlock(m.optString("code")); break;
             case "unlock_probe": FerryInput.probeUnlock(); break;
+            case "wifi_q": send(json("wifi_a").put2("ip", wifiIp())); break;
+            case "usb_files":                     // fast lane: the Mac leaves the cable link; say if the phone won't show its files
+                main.postDelayed(() -> FerryInput.log("fast lane: phone usb " + (usbMtp ? "in file mode" : "not in file mode (USB set to charging only?)")), 8000);
+                break;
             case "echo": send(json("echo_reply").put2("ts", m.optLong("ts"))); break;
             case "tether": { boolean on = m.optBoolean("on", true); main.post(() -> FerryInput.usbTether(this, on)); break; }
             case "input_setup": main.post(this::openInputSetup); break;
