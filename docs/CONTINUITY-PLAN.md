@@ -212,6 +212,39 @@ Every open row and its blocker:
 - Snapshot note: in the offscreen hub snapshot the status pills and the "Needs you" title render blank (likely the snapshot
   method with vibrancy, not the live window); check on screen when the owner next opens the hub.
 
+## 2i. Overnight Wi-Fi run (owner asleep, 2026-12-08 23:50 → morning). Owner's OK: full use of Mac + phone, Wi-Fi only,
+no GitHub push, nothing private (WhatsApp, Instagram, chats, photos). Ferry's cable link is OFF for the night
+(`defaults write io.github.ferry-mtp.Ferry usbLink -bool false`; restore before the report). adb stays on the cable as a
+test helper only (adb over the network was refused: Wi-Fi Control stays an owner item). Mac won't lock (screen lock off).
+
+Settings changed tonight (restore list): usbLink=false; phoneOnUsbAt was set by hand at 23:10 (harmless).
+
+| # | Feature, direction | How tested | Evidence | Result |
+|---|---|---|---|---|
+| W1 | Files Mac→phone | sendfile: | | |
+| W2 | Files phone→Mac | | | |
+| W3 | Phone Files: list, upload, download, rename, delete | files:, fsget:, fsrm: | | |
+| W4 | Clipboard text Mac→phone, phone→Mac | clip, adb | | |
+| W5 | Clipboard image both ways | | | |
+| W6 | Notifications phone→Mac, reply, dismiss | adb test notification | | |
+| W7 | Ring | ring | | |
+| W8 | Phone Screen: picture + control over Wi-Fi | mirror, hidtap, mirrorsnap (Ferry/Settings only) | | |
+| W9 | Camera over Wi-Fi | camera, camerasnap | | |
+| W10 | Quick Share both ways | qssend:, phone share | | |
+| W11 | Universal Control (CGEvent keyboard + mouse) | ucstart, uckey:, ucmove: | | |
+| W12 | Handoff phone→Mac | handoffstate | | |
+| W13 | Focus/DND both ways | focusstate | | |
+| W14 | Battery/status, live status | state, livestate | | |
+| W15 | Reconnect: Mac app restart, phone app restart, Wi-Fi blip | | | |
+| W16 | Phone app self-update over Wi-Fi | | | |
+| W17 | Hotspot (1.15), with a watchdog back to home Wi-Fi | hotspotprompt | | |
+| W18 | Wi-Fi share (1.21) | wifishare | | |
+| W19 | Control service off → hint → back on (0.9) | | | |
+| W20 | Lock when the phone leaves (1.20 / 0.6) | lockdry, blestats | | |
+| W21 | Phone main screen: every feature one tap away (phase 5) | | | |
+| W22 | Fresh install + pair from scratch | | | |
+| W23 | Overnight soak: link up, hourly 5 MB round trip | background | | |
+
 ## 2h. Cable re-test after the owner's re-plug (2026-12-08 23:13–23:35, phone 0.4.65–0.4.67)
 
 - 3.11 fixed and seen (above). Phone 0.4.66 keeps lines it logs while no link is up (or as one dies) and sends them at
@@ -308,6 +341,9 @@ when the port loses the data with the cable in, says once (at most every 15 min)
   "nonce out of order" when the phone app restarted for its update). Old notes: seen once: "decrypt: authenticationFailure" on an established cable session (12-08 22:11:40), right after a cut
   during an upload when the Wi-Fi and cable sessions opened in the same second; the link recovered by itself. Not reproduced in
   16 more cuts. Next: run the cut loop for an hour once the cable is steady.
+- 3.11b 🟡 seen once, cause unknown: the first cut run after the fix (23:14) ended "file send gave up after 3 tries": the
+  phone's fresh cable session ended ~12 s after the relink with no port drop logged (its reason was lost: the
+  offline-log keeping came after). Not seen in the 12 runs since.
 - 3.11 ✅ fixed 23:30 (Mac + phone 0.4.67): 4 quiet restarts relinked in 1–5 s (one needed the clearing; ready 2 s after it);
   cut mid-send of 200 MB: 10 of 12 relinked in 1–5 s (was 22 s) and the re-send finished identical in size at 12–14 s; the other 2 runs
   were the Mac port dropping the phone's USB (3.6) right after the cut. Old notes:
