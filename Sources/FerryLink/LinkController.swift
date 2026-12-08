@@ -532,9 +532,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             mirror?.airControl = phoneInput
         case "wifi_a":
             let ip = (m["ip"] as? String ?? "").split(separator: "/").first.map(String.init) ?? ""
-            let ok = !ip.isEmpty && Self.macSharesSubnet(with: ip)
-            linkLog("fast lane: phone Wi-Fi \(ip.isEmpty ? "off" : "on") \(ok ? "(same network as this Mac)" : "(not on this Mac's network)")")
-            let cb = wifiAnswer; wifiAnswer = nil; cb?(ok)
+            let same = !ip.isEmpty && Self.macSharesSubnet(with: ip)
+            // Older phone apps don't say; they can't switch themselves.
+            let can = m["can"] as? Bool ?? false, why = m["why"] as? String ?? "phone app too old"
+            linkLog("fast lane: phone Wi-Fi \(ip.isEmpty ? "off" : "on") \(same ? "(same network as this Mac)" : "(not on this Mac's network)")"
+                    + (can ? ", phone can switch to file mode" : ", phone can't switch to file mode (\(why))"))
+            let cb = wifiAnswer; wifiAnswer = nil; cb?(same && can)
         case "log":
             let line = m["m"] as? String ?? ""
             linkLog("phone: \(line)")

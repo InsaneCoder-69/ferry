@@ -537,9 +537,14 @@ public class LinkService extends Service implements Link.Listener {
             case "in_text": FerryInput.text(m.optString("s")); break;
             case "unlock": FerryInput.unlock(m.optString("code")); break;
             case "unlock_probe": FerryInput.probeUnlock(); break;
-            case "wifi_q": send(json("wifi_a").put2("ip", wifiIp())); break;
-            case "usb_files":                     // fast lane: the Mac leaves the cable link; say if the phone won't show its files
-                main.postDelayed(() -> FerryInput.log("fast lane: phone usb " + (usbMtp ? "in file mode" : "not in file mode (USB set to charging only?)")), 8000);
+            case "wifi_q": {                      // fast lane preflight: same Wi-Fi? can the phone switch to file mode now?
+                String why = FerryInput.usbFilesBlocker(this);
+                send(json("wifi_a").put2("ip", wifiIp()).put2("can", why.isEmpty()).put2("why", why));
+                break;
+            }
+            case "usb_files":                     // fast lane: the Mac leaves the cable link; the phone picks File transfer
+                main.postDelayed(() -> { if (!usbMtp) FerryInput.pickUsbFiles(this); }, 1200);
+                main.postDelayed(() -> FerryInput.log("fast lane: phone usb " + (usbMtp ? "in file mode" : "not in file mode")), 9000);
                 break;
             case "echo": send(json("echo_reply").put2("ts", m.optLong("ts"))); break;
             case "tether": { boolean on = m.optBoolean("on", true); main.post(() -> FerryInput.usbTether(this, on)); break; }

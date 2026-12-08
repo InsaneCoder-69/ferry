@@ -119,3 +119,10 @@ Status: **in force** · **planned** (agreed, not built) · **replaced** (kept fo
 - First live run (0.4.45): after Ferry left the cable link the realme came back as charging + debugging (22d9:2769), not file mode; realme's 4 s auto-switch fires only on a real plug-in. The lane waited 30 s, fell back to Wi-Fi (4 MB/s), and the two mode changes cost the port (3.6, re-plug).
 - So: give up after 10 s, never try again on that phone until a try works, and send leftovers once the cable link is back.
 - Open: how the phone gets itself into file mode: Developer options "Default USB configuration = File transfer" (no taps, test first) or Ferry tapping File transfer in Settings (briefly visible on the phone). Break-even ≈ switch overhead × 23 MB; set the threshold from a measured run.
+- 2026-12-08 later runs:
+  - Root cause of the slow "fast" copy: Ferry's file browser stayed on the same phone over the link (Wi-Fi) when the USB file-mode phone appeared. Fixed: it moves to the better route when nothing is copying. Raw file mode on the realme: 38 MB/s up, 42 MB/s down.
+  - With the phone in file mode: 1 GB in 32 s end to end (copy 37 MB/s), vs 64-71 s on the cable link; cable link back 8 s after; hashes match; no drops on this re-plug.
+  - Getting the phone into file mode is the hard part, and must work on every Android (owner): "Default USB configuration" doesn't apply when the accessory mode ends (realme); realme posts no USB notification; Android's USB Preferences screen exists but is private to Settings (Permission Denial for apps).
+  - So the phone now tells the Mac up front whether it can switch (control service on, unlocked, screen on, USB Preferences open to apps). If not, Ferry never leaves the cable: plain link send, no wait, no drop. On phones where the screen is open to apps, Ferry taps "File transfer" (label read from Settings, any language) and goes Back.
+  - Phone progress notification redraws at most once a second (was ~3/s; System UI hit 82% CPU).
+  - Test files are deleted from both ends after every run, by exact name.
