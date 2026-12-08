@@ -46,7 +46,7 @@ Goals
 | Wired Internet password box says why the password is needed | 🔴 the new text not yet seen on screen |
 | One main screen where every feature is one click away, on the Mac and on the phone | 🟡 Mac hub (12-08 22:40): every feature a tile or switch (Photos, Wired Internet, Share Wi-Fi, Universal Control, Phone DND added), rows See and control / Send / Phone / Internet, scrolls on small screens; checked by an off-screen render. Phone (0.4.62): unfinished setup steps sit under the connection card. Not yet looked at by the owner |
 | Any manual step made obvious in the UI (owner's rule) | 🟡 Mac hub "Needs you" box: tap File transfer (size, 2× faster, 35 s fallback), re-plug the cable, turn on the phone's control service, allow All files access, each with why and a "Show on Phone" button where Ferry can start it; phone: "Needs you" setup steps at the top, plus Android 13+ "Allow restricted settings" spelled out (0.4.61). Rendered with demo text; owner to look |
-| Fast lane: big files to the phone over its file mode while the rest moves to Wi-Fi; the phone switches itself (or shows its own USB pop-up with a hint) | ✅ realme, fully automatic: 1 GB in 30 s (37 MB/s) vs 63 s, three times, hashes identical (0.4.55-0.4.58); ✅ the person's own File transfer / Charging only taps kept and undone correctly (0.4.58); 🟡 hint path (control service off) and other brands not run |
+| Fast lane: big files to the phone over its file mode while the rest moves to Wi-Fi; the phone switches itself (or shows its own USB pop-up with a hint) | ✅ realme, fully automatic: 1 GB in 30 s (37 MB/s) vs 63 s, three times, hashes identical (0.4.55-0.4.58); ✅ the person's own File transfer / Charging only taps kept and undone correctly (0.4.58); 🟡 hint path (control service off) and other brands not run; ✅ a send cut off by a link change is sent again by itself (200 MB cut at 4 s on the cable: half-file removed on the phone, re-sent, hash identical, 12-08 22:56); 🟡 the half-file sweep after a phone app crash (needs crashing the phone app, which can switch its control service off) |
 | Open source on GitHub, easy install, README with every feature | 🟡 repo public at 7f664fc; continuity work not pushed (owner's OK needed) |
 | Fresh-install test: delete both apps, reinstall, pair from scratch, test every feature | 🔴 not run (it unpairs the owner's phone; needs OK) |
 
@@ -263,6 +263,9 @@ when the port loses the data with the cable in, says once (at most every 15 min)
 - 3.9 🔴 open, seen once: "decrypt: authenticationFailure" on an established cable session (12-08 22:11:40), right after a cut
   during an upload when the Wi-Fi and cable sessions opened in the same second; the link recovered by itself. Not reproduced in
   16 more cuts. Next: run the cut loop for an hour once the cable is steady.
+- 3.11 🔴 open: when the cable session is cut in the middle of a send to the phone, the link is gone for ~22 s before Wi-Fi takes
+  over (idle cuts: 1–2 s). The send still finishes (see the fast lane row). Suspect: the phone sits in a blocked read of a
+  half-received frame until a timeout. Next: have the Mac's endStalePeer also run when it closes a cable session itself.
 - 3.10 ~~Universal Control's pointer stayed on the phone~~ fixed (phone 0.4.59, the owner confirmed it went): when the Mac app was
   killed while the pointer showed, the phone never heard "hide". Now the pointer goes with the link, and after 1 min idle.
 
