@@ -515,6 +515,19 @@ public class LinkService extends Service implements Link.Listener {
                 Log.i(TAG, "clip from Mac: " + text.length() + " chars");
                 break;
             case "ring": main.post(this::ring); break;
+            case "wifi_add": {                 // Wi-Fi password sharing from the Mac (never logged: it carries the password)
+                Intent go = new Intent(this, WifiAddActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra("ssid", m.optString("ssid")).putExtra("pass", m.optString("pass")).putExtra("sec", m.optString("sec"));
+                main.post(() -> {
+                    getSystemService(NotificationManager.class).notify(WIFI_ADD, new Notification.Builder(this, CH_EVENTS)
+                            .setSmallIcon(android.R.drawable.ic_menu_share)
+                            .setContentTitle(prefs(this).getString("macName", "Your Mac") + " shared Wi-Fi “" + m.optString("ssid") + "”")
+                            .setContentText("Tap to save it on this phone").setAutoCancel(true).setTimeoutAfter(120_000)
+                            .setContentIntent(PendingIntent.getActivity(this, 9, go, PendingIntent.FLAG_IMMUTABLE)).build());
+                    openFromBackground(go, WIFI_ADD);
+                });
+                break;
+            }
             case "call_answer": { boolean ok = CallMonitor.answer(this); send(json("call_result").put2("ok", ok)); break; }
             case "call_decline": { boolean ok = CallMonitor.decline(this); send(json("call_result").put2("ok", ok)); break; }
             case "call_dial": { boolean ok = CallMonitor.dial(this, m.optString("number")); send(json("call_result").put2("ok", ok)); break; }
@@ -784,6 +797,7 @@ public class LinkService extends Service implements Link.Listener {
         openFromBackground(go, CAMERA_ASK);
     }
     static final int CAMERA_ASK = 105;
+    static final int WIFI_ADD = 107;
 
     /** Opens an activity from the background when "Display over other apps" allows it; else the posted notification stays. */
     void openFromBackground(Intent ask, int notifId) {
