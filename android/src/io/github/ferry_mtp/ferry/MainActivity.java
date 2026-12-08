@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
         dp = getResources().getDisplayMetrics().density;
         night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        LinearLayout col = new LinearLayout(this);
+        LinearLayout col = new LinearLayout(this); this.col = col;
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(pad, pad * 2, pad, pad);
         TextView title = new TextView(this); title.setText("Ferry"); title.setTextSize(30); title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); col.addView(title);
@@ -182,8 +182,18 @@ public class MainActivity extends Activity {
         for (int i = 0; i < setup.getChildCount(); i++) if (!setup.getChildAt(i).isEnabled()) done++;
         int all = setup.getChildCount();
         boolean show = setupOpen || done < all;
-        setupHeader.setText((done == all ? "✅  Setup complete (" : "⚙️  Setup: ") + done + " of " + all + (done == all ? ")" : " done") + (show ? "   ▾" : "   ▸"));
+        setupHeader.setText((done == all ? "✅  Setup complete (" : "👉  Needs you: ") + done + " of " + all + (done == all ? ")" : " done") + (show ? "   ▾" : "   ▸"));
         setup.setVisibility(show ? View.VISIBLE : View.GONE);
+        // Owner's rule: a step only the person can do must be obvious. While any is left it sits right under the
+        // connection card; once all are done it moves to the bottom.
+        if (col != null && setupHeader.getParent() == col) {
+            int want = done < all ? 2 : col.getChildCount() - 2;
+            if (col.indexOfChild(setupHeader) != want) {
+                col.removeView(setupHeader); col.removeView(setup);
+                if (done < all) { col.addView(setupHeader, 2); col.addView(setup, 3); }
+                else { col.addView(setupHeader); col.addView(setup); }
+            }
+        }
     }
 
     private android.graphics.drawable.GradientDrawable rounded(int color) {
@@ -239,6 +249,7 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "Battery → Allow background activity, and turn on Auto launch", Toast.LENGTH_LONG).show();
     }
 
+    private LinearLayout col;
     private void step(boolean done, String text, View.OnClickListener grant) {
         Button b = button((done ? "✓  " : "○  ") + text, done ? null : grant);
         b.setEnabled(!done); setup.addView(b);
