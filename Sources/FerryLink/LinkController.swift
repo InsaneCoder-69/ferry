@@ -307,6 +307,24 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if isViewLoadedHub { hub.note(c.title) }
     }
 
+    /// What only the person can do right now, for the hub's "Needs you" box (owner's rule: a manual step must be obvious).
+    /// Each: what to do and why, and an optional button that starts it.
+    public var fastLaneAsk: String? { didSet { rebuildMenu() } }
+    var needsYou: [(text: String, button: String?, action: Selector?)] {
+        var a: [(String, String?, Selector?)] = []
+        if let f = fastLaneAsk { a.append((f, nil, nil)) }
+        if gateNoted { a.append(("The cable's data connection dropped. Unplug the cable from the Mac and plug it back in; Wi-Fi carries on meanwhile.", nil, nil)) }
+        if session != nil && !phoneInput {
+            a.append(("On the phone, turn on “Ferry: use from Mac”. Controlling the phone, Universal Control, Wi-Fi sharing and 2× faster big copies need it.", "Show on Phone", #selector(askPhoneInput)))
+        }
+        if session != nil && phoneFiles == false {
+            a.append(("On the phone, allow Ferry “All files access” so Phone Files can show its folders.", "Show on Phone", #selector(askPhoneFiles)))
+        }
+        return a
+    }
+    @objc func askPhoneInput() { session?.send(["t": "input_setup"]) }
+    @objc func askPhoneFiles() { askFilesPermission() }
+
     /// The cable session ended without opening (phone app not answering): back off a little each time.
     private func usbFailed() {
         usbFails += 1
@@ -398,7 +416,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         quickShare.onDone = { [weak self] id, files, text, error in self?.quickShareDone(id, files, text, error) }
         if quickShareOn { quickShare.start() }
         isViewLoadedHub = true
-        DispatchQueue.main.async { [weak self] in self?.showHub() }      // the one-screen hub greets every launch
+        // The one-screen hub greets a launch the person made. Not at login (Mac apps start quietly in the menu bar
+        // then), and not for test runs (FERRY_QUIET: tests must never put a window on the owner's screen).
+        let ev = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = ev?.eventID == kAEOpenApplication && ev?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        if !atLogin && ProcessInfo.processInfo.environment["FERRY_QUIET"] == nil {
+            DispatchQueue.main.async { [weak self] in self?.showHub() }
+        }
 
         center.delegate = self
         let reply = UNTextInputNotificationAction(identifier: "REPLY", title: "Reply", options: [], textInputButtonTitle: "Send", textInputPlaceholder: "Message")
@@ -529,6 +553,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             updatePhoneIfOld(version: (m["ver"] as? NSNumber)?.intValue ?? 0)
             mirror?.airControl = phoneInput
             mirror?.phoneAppOld = phoneAppOld
+            rebuildMenu()
         case "cameras":
             phoneCameras = m["list"] as? [[String: Any]] ?? []
             linkLog("phone cameras: " + phoneCameras.compactMap { $0["name"] as? String }.joined(separator: ", "))
@@ -546,6 +571,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneInput = m["on"] as? Bool ?? false
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
             mirror?.airControl = phoneInput
+            rebuildMenu()
         case "usb_user_files_off":
             if userChoseFiles { userChoseFiles = false; linkLog("usb: file mode ended on the phone; back to the cable link") }
         case "usb_user_files":
@@ -912,7 +938,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? -1
         s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size, "clip": clip])
         let tid = "out:\(id)"
-        TransferBoard.shared.start(tid, name: url.lastPathComponent, size: size, toPhone: true)
+        TransferBoard.shared.start(tid, name: url.lastPathComponent, size: size, toPhone: true,
+                                   quiet: url.path.hasPrefix(Bundle.main.bundlePath))      // the phone app update
         DispatchQueue.global(qos: .userInitiated).async {
             let sem = DispatchSemaphore(value: 4)        // at most 4 chunks (1 MiB) in flight
             let t0 = Date()
@@ -1372,9 +1399,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "lockdry" { lockDryRun = true; linkLog("lock dry run on") }
             else if c == "mirror" { openMirror() }
             else if c == "camera" { openCamera() }
-            else if c.hasPrefix("hubsnap:"), let v = hub.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
-                v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: String(c.dropFirst(8))))
+            else if c.hasPrefix("hubsnap:"), let v = (hub.window?.contentView as? NSScrollView)?.documentView ?? hub.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                hub.refresh()
+                v.cacheDisplay(in: v.bounds, to: rep)
+                // Paint the window background under it (a snapshot of a hidden window has none: white text vanished).
+                let img = NSImage(size: v.bounds.size)
+                img.lockFocus()
+                v.effectiveAppearance.performAsCurrentDrawingAppearance { NSColor.windowBackgroundColor.setFill() }
+                v.bounds.fill(); rep.draw(in: v.bounds); img.unlockFocus()
+                if let t = img.tiffRepresentation, let b = NSBitmapImageRep(data: t) {
+                    try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: String(c.dropFirst(8))))
+                }
             }
+            else if c.hasPrefix("needsdemo:") { let t = String(c.dropFirst(10)); fastLaneAsk = t.isEmpty ? nil : t }      // test: the hub's "Needs you" box
             else if c == "blestats" { linkLog("ble stats: state=\(ble.state) near=\(ble.isNear().map { "\($0)" } ?? "nil") lastSeen=\(ble.lastSeen.map { "\(Int(-$0.timeIntervalSinceNow))s ago" } ?? "never")") }
             else if c.hasPrefix("qssend:") { qsPicker.run(files: [URL(fileURLWithPath: String(c.dropFirst(7)))], text: nil, autoPick: true) }
             else if c.hasPrefix("qstext:") { qsPicker.run(files: [], text: String(c.dropFirst(7)), autoPick: true) }

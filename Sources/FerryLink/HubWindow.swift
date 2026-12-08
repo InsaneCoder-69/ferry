@@ -59,7 +59,8 @@ final class HubWindowController: NSWindowController {
     private let statusLine = NSTextField(labelWithString: "")
     private let chips = NSStackView()
     private var phoneTiles: [HubTile] = []
-    private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch()
+    private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch(), ucSwitch = NSSwitch(), dndSwitch = NSSwitch()
+    private let needsBox = NSStackView()
     private let lockDetail = NSTextField(labelWithString: "")
     private let activityStack = NSStackView()
     private var activity: [(Date, String)] = HubWindowController.loadActivity()
@@ -96,8 +97,8 @@ final class HubWindowController: NSWindowController {
         let see = section("See and control", [
             tile("Phone Screen", "Mirror it; mouse and keyboard work", "iphone.gen3", .systemBlue, #selector(LinkController.openMirror), phone: true),
             tile("Camera", "Use the phone as a webcam", "camera.fill", .systemBlue, #selector(LinkController.openCamera), phone: true),
-            tile("Wi-Fi Control", "Over Wi-Fi with USB debugging (advanced)", "wifi", .systemBlue, #selector(LinkController.wifiControl), phone: false),
-            tile("Phone Files", "Browse and copy, cable or Wi-Fi", "folder.fill", .systemBlue, #selector(LinkController.openFiles), phone: false)])
+            tile("Phone Files", "Browse and copy, cable or Wi-Fi", "folder.fill", .systemBlue, #selector(LinkController.openFiles), phone: false),
+            tile("Photos", "The phone's newest photos", "photo.on.rectangle", .systemBlue, #selector(LinkController.openRecentPhotos), phone: true)])
         let send = section("Send", [
             tile("Files", "Straight to the phone's Downloads", "doc.fill", .systemGreen, #selector(LinkController.sendFiles), phone: true),
             tile("Clipboard", "Send what you copied", "doc.on.clipboard.fill", .systemGreen, #selector(LinkController.sendClipboard), phone: true),
@@ -106,15 +107,23 @@ final class HubWindowController: NSWindowController {
         let phoneRow = section("Phone", [
             tile("Call", "The phone dials; talk on the phone", "phone.fill", .systemOrange, #selector(LinkController.dialNumber), phone: true),
             tile("Ring", "Find your phone", "bell.and.waves.left.and.right.fill", .systemOrange, #selector(LinkController.ring), phone: true),
-            tile("Hotspot", "Get online through the phone", "personalhotspot", .systemOrange, #selector(LinkController.joinHotspot), phone: false),
+            tile("Wi-Fi Control", "Over Wi-Fi with USB debugging (advanced)", "wifi", .systemOrange, #selector(LinkController.wifiControl), phone: false),
             tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemOrange, #selector(LinkController.pair), phone: false)])
+        let netRow = section("Internet", [
+            tile("Hotspot", "Get online through the phone", "personalhotspot", .systemPurple, #selector(LinkController.joinHotspot), phone: false),
+            tile("Wired Internet", "The phone's internet over the cable", "cable.connector", .systemPurple, #selector(LinkController.toggleWired), phone: false),
+            tile("Share Wi-Fi", "Save this Mac's Wi-Fi on the phone", "wifi.circle.fill", .systemPurple, #selector(LinkController.shareWifi), phone: true)])
 
         qsSwitch.target = link; qsSwitch.action = #selector(LinkController.toggleQuickShare)
         lockSwitch.target = link; lockSwitch.action = #selector(LinkController.toggleLock)
+        ucSwitch.target = link; ucSwitch.action = #selector(LinkController.toggleUniversal)
+        dndSwitch.target = link; dndSwitch.action = #selector(LinkController.togglePhoneFocus)
         lockDetail.font = .systemFont(ofSize: 11); lockDetail.textColor = .secondaryLabelColor
         let auto = section("Automatic", [
             switchRow(qsSwitch, "Receive with Quick Share", NSTextField(labelWithString: "Any Android phone on this Wi-Fi can send here; you accept each one")),
             switchRow(lockSwitch, "Lock this Mac when the phone leaves", lockDetail),
+            switchRow(ucSwitch, "Use the phone past the right edge", NSTextField(labelWithString: "Push the pointer off the right side of the screen to drive the phone (Universal Control)")),
+            switchRow(dndSwitch, "Phone Do Not Disturb", NSTextField(labelWithString: "Mirrors both ways: the phone's Do Not Disturb quiets Ferry's banners here")),
             switchRow(nil, "Always on while connected", NSTextField(labelWithString: "Notifications with reply · clipboard both ways · incoming calls · SMS codes"))],
             vertical: true)
 
@@ -147,23 +156,42 @@ final class HubWindowController: NSWindowController {
                 if TransferBoard.shared.isBusy == false { self?.transferRow.isHidden = true; self?.fitWindow() }
             }
         }
-        let stack = NSStackView(views: [top, transferRow, see, send, phoneRow, auto, recent, hint])
+        needsBox.orientation = .vertical; needsBox.alignment = .leading; needsBox.spacing = 8
+        needsBox.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        needsBox.wantsLayer = true; needsBox.layer?.cornerRadius = 10
+        needsBox.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.12).cgColor
+        needsBox.isHidden = true
+        let stack = NSStackView(views: [top, needsBox, transferRow, see, send, phoneRow, netRow, auto, recent, hint])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 38, left: 22, bottom: 18, right: 22)
         // Nothing in the window may be squeezed: when a row appears or the Recent list grows, the window grows instead.
         stack.setClippingResistancePriority(.required, for: .vertical)
         stack.setHuggingPriority(.required, for: .vertical)
-        win.contentView = stack
+        // In a scroll view: on a small screen the window stops at the screen's height and scrolls.
+        let doc = FlippedView(); doc.translatesAutoresizingMaskIntoConstraints = false
+        stack.translatesAutoresizingMaskIntoConstraints = false; doc.addSubview(stack)
+        scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
+        scroll.documentView = doc
+        NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo: doc.topAnchor), stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+                                     stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor), stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+                                     doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)])
+        self.stack = stack
+        win.contentView = scroll
         refresh()
         fitWindow()
         win.center()
     }
 
     /// Sizes the window to its content, keeping its top edge where it is.
+    private let scroll = NSScrollView()
+    private var stack: NSStackView?
+    private final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
     private func fitWindow() {
-        guard let win = window, let v = win.contentView else { return }
+        guard let win = window, let v = stack else { return }
         v.layoutSubtreeIfNeeded()
-        let h = v.fittingSize.height
+        let screenH = (win.screen ?? NSScreen.main)?.visibleFrame.height ?? 900
+        let h = min(v.fittingSize.height, screenH - 60)
         guard h > 0 else { return }
         let old = win.frame
         var f = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: win.contentRect(forFrameRect: old).width, height: h))
@@ -232,6 +260,25 @@ final class HubWindowController: NSWindowController {
         phoneTiles.forEach { $0.isEnabled = on }
         qsSwitch.state = link.quickShareOn ? .on : .off
         lockSwitch.state = link.lockWhenAway ? .on : .off
+        ucSwitch.state = UniversalControl.enabled ? .on : .off
+        dndSwitch.state = link.phoneFocus ? .on : .off; dndSwitch.isEnabled = on
+        // "Needs you": every step only the person can do, with why and a button where Ferry can start it.
+        needsBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let asks = link.needsYou
+        needsBox.isHidden = asks.isEmpty
+        if !asks.isEmpty {
+            let title = NSTextField(labelWithString: "NEEDS YOU"); title.font = .systemFont(ofSize: 11, weight: .semibold); title.textColor = .systemOrange
+            needsBox.addArrangedSubview(title)
+            for a in asks {
+                let icon = NSImageView(image: NSImage(systemSymbolName: "hand.tap.fill", accessibilityDescription: nil)!); icon.contentTintColor = .systemOrange
+                let t = NSTextField(wrappingLabelWithString: a.text); t.font = .systemFont(ofSize: 13)
+                t.preferredMaxLayoutWidth = 440; t.widthAnchor.constraint(lessThanOrEqualToConstant: 440).isActive = true
+                var row: [NSView] = [icon, t]
+                if let b = a.button, let sel = a.action { let btn = NSButton(title: b, target: link, action: sel); btn.bezelStyle = .rounded; row.append(btn) }
+                let r = NSStackView(views: row); r.spacing = 10; r.alignment = .centerY
+                needsBox.addArrangedSubview(r)
+            }
+        }
         lockDetail.stringValue = !link.lockWhenAway ? "Uses Bluetooth distance, or the link dropping for 30 s"
             : "Bluetooth: " + ["poweredOn": "watching distance", "unauthorized": "not allowed (System Settings → Privacy → Bluetooth)",
                                "poweredOff": "off, using the Wi-Fi link"][link.ble.state, default: "starting"]

@@ -42,6 +42,9 @@ final class FastLane {
             let size = self.queue.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
             self.link.askPhoneForFileMode(size: size)
             self.link.fastLane = true
+            if !self.link.phoneTapsFileMode {        // the person has to tap: say so here too, not only on the phone
+                self.link.fastLaneAsk = String(format: "On the phone, tap “File transfer” in the USB pop-up: %.1f GB goes 2× faster. Nothing else stops; if you don't, it goes the normal way in 35 s.", Double(size) / 1e9)
+            }
             self.waitForFileMode(since: Date())
         }
         return true
@@ -50,6 +53,7 @@ final class FastLane {
     private func waitForFileMode(since: Date) {
         // Ready on the USB file-mode phone itself, not the same phone over the link (that copy would go over Wi-Fi).
         if let id = combined.usbPhoneID, controller.phoneID == id, case .ready = controller.state, !controller.storages.isEmpty {
+            if link.fastLaneAsk != nil { link.fastLaneAsk = nil }
             return findDownload()
         }
         // The phone leaves the cable link within a second or two; file mode, when it comes, follows in ~4 s more.
@@ -128,6 +132,7 @@ final class FastLane {
 
     /// Ends the fast lane: the cable goes back to the link; leftovers go over the link.
     private func finish(fallBack: Bool) {
+        if link.fastLaneAsk != nil { link.fastLaneAsk = nil }
         link.fastLane = false
         if fallBack || !later.isEmpty { self.fallBack() } else { running = false; queue = [] }
     }
