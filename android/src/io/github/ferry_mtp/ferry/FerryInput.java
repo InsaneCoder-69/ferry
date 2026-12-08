@@ -49,14 +49,19 @@ public class FerryInput extends AccessibilityService {
         } catch (RuntimeException e) { return false; }
     }
 
+    private String wifiSkipLogged = "";
     private void pressWifiSave() {
         if (SystemClock.uptimeMillis() > expectWifiSaveUntil || wifiSaveSsid.isEmpty()) return;
         if (!LinkService.prefs(this).getBoolean("autoSaveWifi", true)) return;
         String save = settingsText(this, "save", "Save").trim();
         for (AccessibilityWindowInfo w : getWindows()) {
             AccessibilityNodeInfo root = w.getRoot();
-            if (root == null || !wifiSettingsPackage(String.valueOf(root.getPackageName()))) continue;
-            if (!mentions(root, wifiSaveSsid)) continue;
+            if (root == null || !mentions(root, wifiSaveSsid)) continue;
+            String pkg = String.valueOf(root.getPackageName());
+            if (!wifiSettingsPackage(pkg)) {
+                if (!pkg.equals(wifiSkipLogged)) { wifiSkipLogged = pkg; log("wifi share: not tapping in " + pkg + " (not the Settings screen)"); }
+                continue;
+            }
             AccessibilityNodeInfo b = key(root, save);
             if (b == null && !save.equalsIgnoreCase("Save")) b = key(root, "Save");
             if (b != null && b.isEnabled()) {

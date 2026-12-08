@@ -184,6 +184,34 @@ phone (1.6), camera taken by another app (1.8: opening the camera app is off-lim
 presence (1.20, 0.6: walking away; may show a Bluetooth permission prompt), Universal Control with the real keyboard, the
 Wired Internet password box (shows only on a fresh helper install), Recent Photos and Messages first open (private).
 
+## 2g. Late run (2026-12-08 22:50–23:15, phone 0.4.63–0.4.65)
+
+Verified: the "re-plug the cable" note now comes back after a Ferry restart while the port is still dead (log line and the
+hub's "Needs you" box, offscreen snapshot). It did not before: the "last seen on the cable" time was saved only once a
+minute *compared with the previous 2 s tick*, so it stopped being saved after the first minute (fixed). Phone self-updated
+over Wi-Fi twice more (0.4.64, 0.4.65, ~20 s, no tap).
+Built, not seen (counted as not done):
+- 3.11 cable cut mid-send: a cable session with no hello in 1.5 s clears the phone's stuck session at once (logs
+  "usb: no hello yet…" and "usb: clearing sent in full" / "stopped after N KB"). Needs the cable back. Test order: 3–5 quiet
+  restarts first (a slow normal connect also gets the zeros; check it is not slower), then 200 MB send + cut; pass = relink
+  in ~4–5 s (was 22 s). If "clearing" logs and the hello still takes ~10 s, the stuck-read theory is wrong (look at the phone).
+- Wi-Fi share (1.21): the phone taps Save only in the app that handles "add Wi-Fi network" (com.android.settings or what the
+  phone resolves); logs the package once when it skips one. Not run live (adds a network to the owner's phone).
+- No window at login (needs a real login), phone "Needs you" reorder (seen only in code and the build).
+Every open row and its blocker:
+- Cable down since 22:57 (port lost data, cable still in; 3.6): 3.11, 3.9, fast-lane resend / half-file sweep, hint path
+  for "tap File transfer", Wired Internet long run. Owner: re-plug (ideally on the C-to-C cable, ask g).
+- Owner asks (a)–(h) in 2f; plus 1.1 control feel, 1.6 Quick Share accept, 1.8 camera taken by another app, 1.20 / 0.6
+  walk-away, Universal Control with the real keyboard, Wired Internet password box, Messages and Recent Photos first open.
+- 1.11 phone mic: owner ask: installing an audio plug-in needs the Mac password; proof = the plug-in loads and shows as an
+  input in Sound settings.
+- 0.7 other brands, 0.8 battery killers on other brands: need another phone (ask f).
+- 0.9 control service recovery: the hint path needs the service off for a minute (ask c).
+- 1.12 calls, 1.14 SMS send: need a number the owner agrees to (ask d). 1.15 hotspot: ask a. 1.3 unlock: ask e.
+- Fresh install: ask b. GitHub: ask h.
+- Snapshot note: in the offscreen hub snapshot the status pills and the "Needs you" title render blank (likely the snapshot
+  method with vibrancy, not the live window); check on screen when the owner next opens the hub.
+
 ## 2c. Morning summary (2026-12-08, final 05:06)
 
 Built and verified on the realme tonight (Mac 2.8 MB, phone app 107 KB, 0.4.37):

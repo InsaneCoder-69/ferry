@@ -280,7 +280,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// When the phone was last on this Mac's USB (any mode): a blocked port with a charger only is not our business.
     /// Kept across launches: after a restart with the port still dead, the "re-plug" note must still show.
     private var phoneOnUsbAt = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "phoneOnUsbAt")) {
-        didSet { if phoneOnUsbAt.timeIntervalSince(oldValue) > 60 { UserDefaults.standard.set(phoneOnUsbAt.timeIntervalSince1970, forKey: "phoneOnUsbAt") } }
+        didSet {    // saved at most once a minute (compared with the last saved time, not the last tick's)
+            if phoneOnUsbAt.timeIntervalSince1970 - UserDefaults.standard.double(forKey: "phoneOnUsbAt") > 60 {
+                UserDefaults.standard.set(phoneOnUsbAt.timeIntervalSince1970, forKey: "phoneOnUsbAt")
+            }
+        }
     }
     private var gateNoted = false
     private var normalModeSince: Date?
