@@ -864,12 +864,13 @@ public class LinkService extends Service implements Link.Listener {
 
     /** The Mac asked for control but the control service is off: open its switch (and say so in a notification). */
     private void openInputSetup() {
-        Intent go = accessibilityPage(this);
+        boolean restricted = restrictedSettings(this);
+        Intent go = restricted ? appInfo(this) : accessibilityPage(this);
         boolean wasOn = prefs(this).getBoolean("inputWasOn", false);
         getSystemService(NotificationManager.class).notify(INPUT_ASK, new Notification.Builder(this, CH_EVENTS)
                 .setSmallIcon(android.R.drawable.ic_menu_slideshow)
                 .setContentTitle(wasOn ? "Turn Ferry's Mac control back on" : "Use this phone from your Mac")
-                .setStyle(new Notification.BigTextStyle().bigText(wasOn
+                .setStyle(new Notification.BigTextStyle().bigText(restricted ? RESTRICTED_HINT + ": Accessibility → Ferry: use from Mac." : wasOn
                         ? "Android switched it off because Ferry was force-stopped. Turn on \"Ferry: use from Mac\". "
                           + "Tip: lock Ferry in Recent apps so clearing them doesn't stop it."
                         : "One time: turn on \"Ferry: use from Mac\"."))
@@ -879,6 +880,29 @@ public class LinkService extends Service implements Link.Listener {
         openFromBackground(go, INPUT_ASK);
     }
     static final int INPUT_ASK = 106;
+
+    /**
+     * Android 13+ greys out Accessibility, notification access and SMS for an app installed from a file (not a store)
+     * until the person allows "restricted settings" in its App info (⋮ menu). True while that's still needed.
+     */
+    static boolean restrictedSettings(Context c) {
+        try {
+            android.app.AppOpsManager ao = c.getSystemService(android.app.AppOpsManager.class);
+            int mode = ao.unsafeCheckOpNoThrow("android:access_restricted_settings", android.os.Process.myUid(), c.getPackageName());
+            return mode != android.app.AppOpsManager.MODE_ALLOWED;
+        } catch (Exception e) {
+            try {
+                int src = c.getPackageManager().getInstallSourceInfo(c.getPackageName()).getPackageSource();
+                return src == android.content.pm.PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE
+                        || src == android.content.pm.PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE;
+            } catch (Exception e2) { return false; }
+        }
+    }
+    static final String RESTRICTED_HINT = "First allow it: App info → ⋮ (top right) → Allow restricted settings, then come back";
+    static Intent appInfo(Context c) {
+        return new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + c.getPackageName()))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
 
     /** Accessibility settings scrolled to Ferry's switch, highlighted (the per-app page is for system apps only). */
     static Intent accessibilityPage(Context c) {

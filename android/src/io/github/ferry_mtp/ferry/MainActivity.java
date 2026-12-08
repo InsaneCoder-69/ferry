@@ -157,9 +157,15 @@ public class MainActivity extends Activity {
         PowerManager pm = getSystemService(PowerManager.class);
         boolean listener = getSystemService(android.app.NotificationManager.class)
                 .isNotificationListenerAccessGranted(new ComponentName(this, NotifListener.class));
-        step(FerryInput.on(), "Use this phone from the Mac over Wi-Fi (Accessibility → Ferry: use from Mac)", v ->
-                openInputSwitch());
-        step(listener, "Mirror notifications to the Mac", v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+        // Installed from a file on Android 13+: these three switches stay grey until restricted settings are allowed.
+        boolean restricted = LinkService.restrictedSettings(this);
+        String r = restricted ? "\n" + LinkService.RESTRICTED_HINT + "." : "";
+        View.OnClickListener allow = v -> { startActivity(LinkService.appInfo(this));
+            Toast.makeText(this, "Tap ⋮ at the top right → Allow restricted settings", Toast.LENGTH_LONG).show(); };
+        step(FerryInput.on(), "Use this phone from the Mac (Accessibility → Ferry: use from Mac)" + (FerryInput.on() ? "" : r),
+                restricted && !FerryInput.on() ? allow : v -> openInputSwitch());
+        step(listener, "Mirror notifications to the Mac" + (listener ? "" : r), restricted && !listener ? allow
+                : v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())));
         step(pm.isIgnoringBatteryOptimizations(getPackageName()), "Stay connected in the background", v ->
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
