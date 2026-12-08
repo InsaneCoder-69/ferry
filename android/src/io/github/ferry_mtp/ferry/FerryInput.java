@@ -712,6 +712,7 @@ public class FerryInput extends AccessibilityService {
     // ------------------------------------------------------------------ Universal Control: the Mac's pointer on the phone
 
     private android.view.View pointerView;
+    private final Runnable hidePointer = () -> onPointer(0, 0, 0);
 
     /** on: 1 show/move the pointer at x,y (0...1 of the screen as shown), 0 hide it, 2 just report the screen size. */
     static void pointer(int on, double x, double y) {
@@ -724,10 +725,12 @@ public class FerryInput extends AccessibilityService {
         android.view.WindowManager wm = getSystemService(android.view.WindowManager.class);
         Point p = new Point();
         getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
+        h.removeCallbacks(hidePointer);
         if (on == 0) {
             if (pointerView != null) { try { wm.removeView(pointerView); } catch (Exception ignored) { } pointerView = null; }
             return;
         }
+        if (on == 1) h.postDelayed(hidePointer, 60_000);     // no Mac movement for a minute: hide it (comes back on the next move)
         if (on == 2 || pointerView == null) {
             LinkService s = LinkService.instance;
             if (s != null) s.send(LinkService.json("uc_state").put2("ok", true).put2("w", p.x).put2("h", p.y));
