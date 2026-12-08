@@ -146,13 +146,50 @@ public final class Session {
             guard let self, !self.closed else { return }
             guard let d else { return self.close(err ?? "short header") }
             let n = d.withUnsafeBytes { Int(UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self))) }
-            guard n > 0, n <= 2 << 20 else { return self.close("bad length \(n)") }
+            guard n > 0, n <= 2 << 20 else {
+                // On the cable, before the handshake, this is the tail of the phone's cut-off session (misaligned):
+                // look for the phone's fresh hello behind it instead of giving up.
+                if self.conn.kind == "usb", self.tx == nil, !self.resyncing { return self.resync(d, done) }
+                return self.close("bad length \(n)")
+            }
             self.conn.receive(exactly: n) { b, err in
                 guard let b else { return self.close(err ?? "short body") }
                 self.lastRx = Date()
                 done(b)
             }
         }
+    }
+
+    private var resyncing = false
+    /// Reads byte by byte until a plausible JSON frame starts (4-byte length 16…8192, then `{"`): the encrypted
+    /// leftovers before it almost never look like that. Gives up after 4 MB.
+    private func resync(_ start: Data, _ done: @escaping (Data) -> Void) {
+        resyncing = true
+        linkLog("usb: leftover bytes from the phone's previous session; looking for its hello")
+        var win = [UInt8](start), skipped = 0
+        func step() {
+            if win.count >= 6 {
+                let n = Int(win[0]) << 24 | Int(win[1]) << 16 | Int(win[2]) << 8 | Int(win[3])
+                if (16...8192).contains(n), win[4] == 0x7B, win[5] == 0x22 {
+                    resyncing = false
+                    linkLog("usb: found the phone's hello after \(skipped) leftover bytes")
+                    return conn.receive(exactly: n - 2) { [weak self] b, err in
+                        guard let self, !self.closed else { return }
+                        guard let b else { return self.close(err ?? "short body") }
+                        self.lastRx = Date(); done(Data([0x7B, 0x22]) + b)
+                    }
+                }
+                win.removeFirst(); skipped += 1
+                if skipped > 4 << 20 { return close("bad length (no hello in 4 MB)") }
+            }
+            conn.receive(exactly: 1) { [weak self] b, err in
+                guard let self, !self.closed else { return }
+                guard let b else { return self.close(err ?? "short header") }
+                win.append(contentsOf: b)
+                self.server.queue.async(execute: step)      // the cable answers from its buffer at once: no deep recursion
+            }
+        }
+        step()
     }
 
     func writeFrame(_ body: Data, done: (() -> Void)? = nil) {

@@ -395,6 +395,7 @@ public class LinkService extends Service implements Link.Listener {
         l.close();
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
         link = null; macWantsMirror = false;
+        FerryInput.pointer(0, 0, 0);        // the Mac's pointer never outlives the link (Mac app killed mid Universal Control)
         dropPartialFiles();
         fs.reset();
         setStatus("Disconnected from " + l.macName);

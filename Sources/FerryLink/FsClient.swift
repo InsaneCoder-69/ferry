@@ -10,7 +10,8 @@ public final class FsClient {
     private var next: UInt32 = 0x7000_0000
     private final class Wait { let sem = DispatchSemaphore(value: 0); var answer: [String: Any]?; var data = Data() }
     private var waits: [Int: Wait] = [:]
-    weak var session: Session?
+    weak var session: Session? { didSet { if session != nil { lastLive = Date() } } }
+    private var lastLive = Date.distantPast
     public var isAlive: Bool { session?.isClosed == false }
 
     private func newReq() -> Int {
@@ -25,7 +26,7 @@ public final class FsClient {
     }
 
     private func collect(_ m: [String: Any], timeout: TimeInterval) throws -> ([String: Any], Data) {
-        guard var s = session, !s.isClosed else { throw Failure(description: "The phone is not connected") }
+        guard var s = liveSession() else { throw Failure(description: "The phone is not connected") }
         let req = newReq(), w = Wait()
         lock.lock(); waits[req] = w; lock.unlock()
         var o = m; o["req"] = req
@@ -37,7 +38,12 @@ public final class FsClient {
         var r = DispatchTimeoutResult.timedOut
         while Date() < deadline {
             r = w.sem.wait(timeout: .now() + min(0.5, max(0.01, deadline.timeIntervalSinceNow)))
-            if r == .success { break }
+            // The phone answers "link gone" (on the new session) when the old one died while it streamed: ask again.
+            if r == .success, repeatable, w.answer?["err"] as? String == "link gone", let n = liveSession() {
+                w.answer = nil; w.data = Data(); s = n; n.send(o); continue
+            }
+            if r == .success, w.answer != nil || !repeatable { break }
+            r = .timedOut                     // woken by the old session closing: wait for the next one
             if repeatable, let n = session, n !== s, !n.isClosed {
                 s = n; w.data = Data(); n.send(o)
             }
@@ -58,11 +64,56 @@ public final class FsClient {
         return d
     }
 
-    /// Writes `data` at `offset` (trunc cuts the file there first, which also creates it).
+    /// Writes `data` at `offset` (trunc cuts the file there first, which also creates it). A write at a fixed offset
+    /// is safe to repeat, so when the link moves (Wi-Fi ↔ cable) mid-write the whole piece is sent again on the new
+    /// session instead of failing after the timeouts (seen 2026-12-08: an upload died 66 s after the cable came in).
     public func write(_ path: String, offset: UInt64, data: Data, trunc: Bool, mtime: Date? = nil) throws {
-        guard let s = session, !s.isClosed else { throw Failure(description: "The phone is not connected") }
+        var tries = 0
+        while true {
+            guard let s = liveSession() else { throw Failure(description: "The phone is not connected") }
+            do { try write(on: s, path, offset: offset, data: data, trunc: trunc, mtime: mtime); return }
+            catch let e as Moved { tries += 1; if tries > 3 { throw Failure(description: "The connection kept changing: \(e)") } }
+        }
+    }
+
+    private struct Moved: Error {}
+    /// The open session; if the link is between sessions (cable pulled or cut, Wi-Fi coming back), waits up to 15 s.
+    private func liveSession() -> Session? {
+        if let s = session, !s.isClosed { lastLive = Date(); return s }
+        guard Date().timeIntervalSince(lastLive) < 30 else { return nil }      // not just a hand-over: fail at once
+        let deadline = Date().addingTimeInterval(15)
+        while true {
+            if let s = session, !s.isClosed { lastLive = Date(); return s }
+            if Date() >= deadline { return nil }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+    }
+    /// Waits for `sem` while `s` stays the link's session; throws Moved as soon as another session takes over.
+    private func wait(_ sem: DispatchSemaphore, on s: Session, timeout: TimeInterval) throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if sem.wait(timeout: .now() + min(0.5, max(0.01, deadline.timeIntervalSinceNow))) == .success { return true }
+            if let n = session, n !== s, !n.isClosed { throw Moved() }
+            if s.isClosed { if nextSession(after: s) { throw Moved() }; return false }
+        }
+        return false
+    }
+
+    /// True when another session has taken over from `s`, waiting up to 15 s for one if `s` closed (cable pulled:
+    /// Wi-Fi takes a few seconds to come back).
+    private func nextSession(after s: Session) -> Bool {
+        let deadline = Date().addingTimeInterval(s.isClosed ? 15 : 0)
+        repeat {
+            if let n = session, n !== s, !n.isClosed { return true }
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while true
+    }
+
+    private func write(on s: Session, _ path: String, offset: UInt64, data: Data, trunc: Bool, mtime: Date?) throws {
         let open = newReq()
         lock.lock(); let w0 = Wait(); waits[open] = w0; lock.unlock()
+        defer { lock.lock(); waits[open] = nil; lock.unlock() }
         s.send(["t": "fs_w", "req": open, "path": path, "off": offset, "trunc": trunc])
         // Chunks follow at once (the phone handles everything in order); back-pressure by waiting for each hand-off.
         var o = 0
@@ -71,15 +122,24 @@ public final class FsClient {
             let piece = data.subdata(in: o..<min(o + step, data.count))
             let sent = DispatchSemaphore(value: 0)
             s.sendChunk(UInt32(open), piece) { sent.signal() }
-            if sent.wait(timeout: .now() + 30) != .success { break }
+            if try !wait(sent, on: s, timeout: 30) { break }
             o += piece.count
         }
-        var end: [String: Any] = ["t": "fs_wend", "id": open]
+        let opened = try wait(w0.sem, on: s, timeout: 30)
+        if w0.answer == nil, nextSession(after: s) { throw Moved() }       // the old session closed under us
+        guard opened, w0.answer?["ok"] as? Bool == true else {
+            throw Failure(description: w0.answer?["err"] as? String ?? "The phone did not open the file")
+        }
+        let req = newReq(), w = Wait()
+        lock.lock(); waits[req] = w; lock.unlock()
+        defer { lock.lock(); waits[req] = nil; lock.unlock() }
+        var end: [String: Any] = ["t": "fs_wend", "id": open, "req": req]
         if let mtime { end["mtime"] = Int64(mtime.timeIntervalSince1970 * 1000) }
-        let ok = w0.sem.wait(timeout: .now() + 30)
-        lock.lock(); waits[open] = nil; lock.unlock()
-        guard ok == .success, w0.answer?["ok"] as? Bool == true else { throw Failure(description: w0.answer?["err"] as? String ?? "The phone did not open the file") }
-        try call(end, timeout: 60)
+        s.send(end)
+        let done = try wait(w.sem, on: s, timeout: 60)
+        if w.answer == nil, nextSession(after: s) { throw Moved() }
+        guard done, let a = w.answer else { throw Failure(description: "The phone did not answer") }
+        guard a["ok"] as? Bool == true else { throw Failure(description: a["err"] as? String ?? "failed") }
     }
 
     // From the link (network queue).
