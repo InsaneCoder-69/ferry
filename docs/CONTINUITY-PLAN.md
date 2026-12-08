@@ -179,6 +179,8 @@ when the port loses the data with the cable in, says once (at most every 15 min)
 
 - 3.6 Cable data drops within minutes on the owner's A-to-C cable + adapter (see 2d). Retest on a USB-C to C cable
   plugged straight in: 10 min idle, then 10 mode changes, then Wired Internet for an hour.
+  Tried 10:53: a 1 s USB keepalive (GET_STATUS every second, ~/Ferry-backups/usb-keepalive) did not help: the port
+  dropped after 187 checks (~3 min), eof2 kept rising. So it isn't idle power-down either; the cable stays the suspect.
 
 - 3.5 Cable handshake race after wake/unlock: the Mac and the phone both retry at once (two readers on one
   accessory, "bad hello"); settles in ~5 min. Fix: one side retries, the other waits.

@@ -221,13 +221,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private func checkAccessoryGate() {
         if !UsbAoa.candidates().isEmpty || UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true
             || WiredInternet.phoneIsSharing() || overUsb { phoneOnUsbAt = Date() }
-        guard Date().timeIntervalSince(phoneOnUsbAt) < 600, let port = UsbAoa.dataLostWithCableIn() else {
-            if gateNoted { linkLog("usb: the phone's USB data is back") }
-            gateNoted = false; dataLostSince = nil; return
+        guard let port = UsbAoa.dataLostWithCableIn() else {
+            if gateNoted { linkLog("usb: the phone's USB data is back"); gateNoted = false; rebuildMenu() }
+            dataLostSince = nil; return
         }
+        guard gateNoted || Date().timeIntervalSince(phoneOnUsbAt) < 600 else { return }
         if dataLostSince == nil { dataLostSince = Date() }
         guard !gateNoted, Date().timeIntervalSince(dataLostSince!) > 8 else { return }
-        gateNoted = true
+        gateNoted = true; rebuildMenu()
         linkLog("usb: the Mac's \(port) lost the phone's USB data with the cable still in; needs a re-plug")
         let lastTold = UserDefaults.standard.double(forKey: "usbGateToldAt")
         if Date().timeIntervalSince1970 - lastTold < 15 * 60 { return }
@@ -972,13 +973,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case .starting: return "Wired Internet from Phone: connecting…"
         case .needsHelper: return "Wired Internet from Phone: needs your password once…"
         case .failed(let why): return "Wired Internet from Phone: \(why)"
-        case .off: return "Wired Internet from Phone"
+        case .off:
+            if !wired.enabled { return "Wired Internet from Phone: off" }
+            if gateNoted { return "Wired Internet from Phone: not connected (USB cable dropped: re-plug it)" }
+            return "Wired Internet from Phone: not connected (click to turn on)"
         }
     }
     @objc func toggleWired() {
         if case .needsHelper = wired.state { wired.retry(); wired.installHelper(); return }
         if case .failed = wired.state { wired.retry(); return }
-        wired.enabled.toggle(); rebuildMenu()
+        // The checkmark means "running", so a click on anything but a running connection turns it on (and asks the
+        // phone again); only a click on a running one turns it off.
+        switch wired.state { case .on, .starting: wired.enabled = false; wired.stop("turned off from the menu")
+                             default: wired.enabled = true }
+        rebuildMenu()
         // Asking the phone to turn its USB tethering on (or off) is the phone app's one tap; over the link we can ask it.
         if wired.enabled { tetherHoldUntil = Date().addingTimeInterval(30) }
         session?.send(["t": "tether", "on": wired.enabled])
@@ -1531,7 +1539,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
         m.addItem(hs)
         let wi = NSMenuItem(title: wiredMenuTitle, action: #selector(toggleWired), keyEquivalent: ""); wi.target = self
-        wi.state = wired.enabled ? .on : .off
+        if case .on = wired.state { wi.state = .on } else { wi.state = .off }
         wi.toolTip = "Uses your phone's internet over the USB cable, like wired Ethernet. On the phone: Ferry → Share internet with Mac (or turn on USB tethering)."
         m.addItem(wi)
         let wc = NSMenuItem(title: adbCtl.isConnected ? "Control Phone over Wi-Fi ✓" : "Control Phone over Wi-Fi…", action: #selector(wifiControl), keyEquivalent: "")
