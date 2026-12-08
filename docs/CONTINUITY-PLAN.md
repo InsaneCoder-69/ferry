@@ -44,7 +44,8 @@ Goals
 | Notch island: native-feeling, not jumpy, text not cut, instant hover response | ✅ (Dec 5 fixes) |
 | Wired Internet: phone's internet over the cable, any Android, one tap, lossless RNDIS translator | ✅ verified 10:27 (2d) |
 | Wired Internet password box says why the password is needed | 🔴 the new text not yet seen on screen |
-| One main screen where every feature is one click away, on the Mac and on the phone | 🟡 hub built; phase 5 polish |
+| One main screen where every feature is one click away, on the Mac and on the phone | 🟡 Mac hub (12-08 22:40): every feature a tile or switch (Photos, Wired Internet, Share Wi-Fi, Universal Control, Phone DND added), rows See and control / Send / Phone / Internet, scrolls on small screens; checked by an off-screen render. Phone (0.4.62): unfinished setup steps sit under the connection card. Not yet looked at by the owner |
+| Any manual step made obvious in the UI (owner's rule) | 🟡 Mac hub "Needs you" box: tap File transfer (size, 2× faster, 35 s fallback), re-plug the cable, turn on the phone's control service, allow All files access, each with why and a "Show on Phone" button where Ferry can start it; phone: "Needs you" setup steps at the top, plus Android 13+ "Allow restricted settings" spelled out (0.4.61). Rendered with demo text; owner to look |
 | Fast lane: big files to the phone over its file mode while the rest moves to Wi-Fi; the phone switches itself (or shows its own USB pop-up with a hint) | ✅ realme, fully automatic: 1 GB in 30 s (37 MB/s) vs 63 s, three times, hashes identical (0.4.55-0.4.58); ✅ the person's own File transfer / Charging only taps kept and undone correctly (0.4.58); 🟡 hint path (control service off) and other brands not run |
 | Open source on GitHub, easy install, README with every feature | 🟡 repo public at 7f664fc; continuity work not pushed (owner's OK needed) |
 | Fresh-install test: delete both apps, reinstall, pair from scratch, test every feature | 🔴 not run (it unpairs the owner's phone; needs OK) |
@@ -164,6 +165,22 @@ back empty (also at 887d893); the harness (87) and MTP self-test (124) pass.
 
 Open:
 - (none from this round; see "Not yet verified" above)
+
+## 2f. Evening run (2026-12-08 22:05–22:45, phone 0.4.59–0.4.62)
+
+Verified: Phone Files over Wi-Fi with no cable (1.23); Phone Files across cable ↔ Wi-Fi hand-overs (3.8); phone app self-updates
+over Wi-Fi four times (0.4.59–0.4.62, 19–20 s each, no tap).
+Built, waiting on the owner: Wi-Fi sharing (1.21), restricted-settings guidance (0.9), hub "Needs you" (phase 5).
+Mistakes caught and fixed: a stuck Universal Control pointer on the phone after a test killed the Mac app (3.10); every test
+restart put Ferry's window on the owner's screen (now FERRY_QUIET and never at login); one folder listing reached a log (deleted).
+
+Waiting on the owner (asked 22:05): (a) hotspot test, (b) fresh install, (c) control service off for the hint path,
+(d) a phone number for calls/SMS (1.12, 1.14), (e) typing the PIN for 1.3, (f) another brand (0.7), (g) re-plug on the C-to-C
+cable (3.6, 3.9, fast-lane resend / half-file sweep, the new cable resync, Wired Internet long run), (h) pushing to GitHub.
+Also theirs: Wi-Fi share live test (adds a network to the phone), mirroring control feel (1.1), Quick Share accept on the
+phone (1.6), camera taken by another app (1.8: opening the camera app is off-limits for me), walk-away lock and Bluetooth
+presence (1.20, 0.6: walking away; may show a Bluetooth permission prompt), Universal Control with the real keyboard, the
+Wired Internet password box (shows only on a fresh helper install), Recent Photos and Messages first open (private).
 
 ## 2c. Morning summary (2026-12-08, final 05:06)
 
