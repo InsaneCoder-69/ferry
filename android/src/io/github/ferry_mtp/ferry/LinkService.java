@@ -539,13 +539,23 @@ public class LinkService extends Service implements Link.Listener {
             case "unlock_probe": FerryInput.probeUnlock(); break;
             case "wifi_q": {                      // fast lane preflight: same Wi-Fi? can the phone switch to file mode now?
                 String why = FerryInput.usbFilesBlocker(this);
-                send(json("wifi_a").put2("ip", wifiIp()).put2("can", why.isEmpty()).put2("why", why));
+                send(json("wifi_a").put2("ip", wifiIp()).put2("can", why.isEmpty()).put2("why", why).put2("auto", FerryInput.canTapUsbFiles()));
                 break;
             }
             case "usb_files":                     // fast lane: the Mac leaves the cable link; the phone picks File transfer
-                main.postDelayed(() -> { if (!usbMtp) FerryInput.pickUsbFiles(this); }, 1200);
-                main.postDelayed(() -> FerryInput.log("fast lane: phone usb " + (usbMtp ? "in file mode" : "not in file mode")), 9000);
+            {
+                long size = m.optLong("size");
+                // The system posts its USB notification a moment after the data mode ends: look for it a few times.
+                final int[] tries = {0};
+                Runnable open = new Runnable() { @Override public void run() {
+                    if (usbMtp || FerryInput.pickUsbFiles(LinkService.this, size)) return;
+                    if (++tries[0] < 6) main.postDelayed(this, 800);
+                    else FerryInput.log("fast lane: the phone's USB choice never showed up");
+                }};
+                main.postDelayed(open, 1200);
+                main.postDelayed(() -> FerryInput.log("fast lane: phone usb " + (usbMtp ? "in file mode" : "not in file mode")), 12000);
                 break;
+            }
             case "echo": send(json("echo_reply").put2("ts", m.optLong("ts"))); break;
             case "tether": { boolean on = m.optBoolean("on", true); main.post(() -> FerryInput.usbTether(this, on)); break; }
             case "input_setup": main.post(this::openInputSetup); break;

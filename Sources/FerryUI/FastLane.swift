@@ -25,9 +25,10 @@ final class FastLane {
     /// Set after a try where the phone didn't come up in file mode: every try costs two USB mode changes (each a
     /// chance for a weak cable to drop), so a phone that can't do it isn't asked again until one works.
     private static let failedKey = "fastLaneFailed"
+    /// Expires after a day, so one bad try (phone busy, a slow System UI) doesn't switch the lane off for good.
     static var failedBefore: Bool {
-        get { UserDefaults.standard.bool(forKey: failedKey) }
-        set { UserDefaults.standard.set(newValue, forKey: failedKey) }
+        get { (UserDefaults.standard.object(forKey: failedKey) as? Date).map { Date().timeIntervalSince($0) < 86_400 } ?? false }
+        set { if newValue { UserDefaults.standard.set(Date(), forKey: failedKey) } else { UserDefaults.standard.removeObject(forKey: failedKey) } }
     }
 
     /// Main queue. True: the fast lane took the file (it may still hand it to the link later).
@@ -38,7 +39,8 @@ final class FastLane {
         link.phoneOnSameWifi { [weak self] ok in
             guard let self else { return }
             if !ok { linkLog("fast lane: not used this time; sending over the cable link"); return self.fallBack() }
-            self.link.askPhoneForFileMode()
+            let size = self.queue.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
+            self.link.askPhoneForFileMode(size: size)
             self.link.fastLane = true
             self.waitForFileMode(since: Date())
         }
@@ -51,9 +53,15 @@ final class FastLane {
             return findDownload()
         }
         // The phone leaves the cable link within a second or two; file mode, when it comes, follows in ~4 s more.
-        if Date().timeIntervalSince(since) > 15 {
-            linkLog("fast lane: the phone didn't come up in file mode within 15 s; not trying again on this phone; sending over the link instead")
-            Self.failedBefore = true
+        // Ferry's own tap takes a few seconds; a person reading the hint gets longer.
+        let auto = link.phoneTapsFileMode, limit: TimeInterval = auto ? 15 : 25
+        if Date().timeIntervalSince(since) > limit {
+            if auto {
+                linkLog("fast lane: the phone didn't come up in file mode within \(Int(limit)) s; not trying again on this phone; sending over the link instead")
+                Self.failedBefore = true
+            } else {
+                linkLog("fast lane: File transfer wasn't tapped; sending over the link instead")
+            }
             return finish(fallBack: true)
         }
         if case .locked = controller.state, Date().timeIntervalSince(since) > 5 {
