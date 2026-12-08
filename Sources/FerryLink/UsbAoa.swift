@@ -273,7 +273,10 @@ final class UsbTransport: LinkTransport {
     func endStalePeer() {
         writer.async { [self] in
             let z = Data(count: 16384)
-            for _ in 0..<129 { do { try usb.write(z, timeout: 3) } catch { return } }
+            for i in 0..<129 {
+                do { try usb.write(z, timeout: 3) } catch { linkLog("usb: clearing stopped after \(i * 16) KB: \(error.localizedDescription)"); return }
+            }
+            linkLog("usb: clearing sent in full")
         }
     }
 
