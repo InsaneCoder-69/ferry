@@ -103,6 +103,7 @@ public class LinkService extends Service implements Link.Listener {
         android.hardware.usb.UsbAccessory[] list = getSystemService(android.hardware.usb.UsbManager.class).getAccessoryList();
         FerryInput.log("usb: retry " + usbRetries + ", accessory " + (list != null && list.length > 0 ? "attached" : "gone"));
         checkUsbAccessory();
+        worker.post(this::dropOrphanedDownloads);
     }
 
     synchronized void startUsb(android.hardware.usb.UsbAccessory a) {
@@ -178,6 +179,12 @@ public class LinkService extends Service implements Link.Listener {
                     if (b.getBoolean(k)) t.append(k).append(' ');
                 String now = t.toString().trim();
                 if (now.equals(last)) return;
+                // The person picked File transfer on the phone: straight from the cable link (accessory) to file mode,
+                // with no unplug between (Ferry leaving the link passes through "adb" only; a re-plug through unplugged).
+                if (last.contains("accessory") && b.getBoolean("mtp") && b.getBoolean("connected")) {
+                    FerryInput.log("usb: File transfer picked on the phone");
+                    send(json("usb_user_files"));
+                }
                 last = now; usbMtp = b.getBoolean("mtp");
                 FerryInput.log("usb state: " + (now.isEmpty() ? "unplugged" : now));
             }
@@ -215,6 +222,7 @@ public class LinkService extends Service implements Link.Listener {
         }, new IntentFilter("android.hardware.usb.action.USB_STATE"), RECEIVER_EXPORTED);
     }
     private volatile boolean usbPlugged, usbStateOn, usbMtp;
+    boolean inFileMode() { return usbMtp; }
     /** The phone's Wi-Fi IPv4 address, or "" when it has none (the Mac checks it shares that network before the fast lane). */
     private String wifiIp() {
         try {
@@ -631,6 +639,23 @@ public class LinkService extends Service implements Link.Listener {
             incomingSize.put(id, new long[]{size, 0});
             progress(id, name, 0, size, false);
         } catch (Exception e) { Log.w(TAG, "can't save " + name, e); }
+    }
+
+    /** Half-files Ferry left in Downloads when its process died mid-transfer (none are open at start-up). */
+    private void dropOrphanedDownloads() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        android.os.Bundle q = new android.os.Bundle();
+        q.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY);
+        q.putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, MediaStore.MediaColumns.OWNER_PACKAGE_NAME + "=?");
+        q.putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[]{getPackageName()});
+        try (android.database.Cursor c = getContentResolver().query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                new String[]{MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME}, q, null)) {
+            while (c != null && c.moveToNext()) {
+                Uri u = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0));
+                getContentResolver().delete(u, null, null);
+                FerryInput.log("files: removed an unfinished download from before: " + c.getString(1));
+            }
+        } catch (Exception e) { Log.w(TAG, "orphan sweep failed", e); }
     }
 
     /** A transfer cut off by a disconnect leaves no pending half-file behind. */

@@ -54,7 +54,8 @@ final class FastLane {
         }
         // The phone leaves the cable link within a second or two; file mode, when it comes, follows in ~4 s more.
         // Ferry's own tap takes a few seconds; a person reading the hint gets longer.
-        let auto = link.phoneTapsFileMode, limit: TimeInterval = auto ? 15 : 25
+        // The phone's USB notification can take ~8 s to appear after the link ends; a person reading the hint, longer.
+        let auto = link.phoneTapsFileMode, limit: TimeInterval = auto ? 30 : 35
         if Date().timeIntervalSince(since) > limit {
             if auto {
                 linkLog("fast lane: the phone didn't come up in file mode within \(Int(limit)) s; not trying again on this phone; sending over the link instead")
@@ -77,6 +78,7 @@ final class FastLane {
         let root = FolderRef(storage: st.id, handle: MTPSession.root)
         controller.list(root) { [weak self] r in
             guard let self else { return }
+            if case .failure(let e) = r { linkLog("fast lane: couldn't list the phone's storage: \(e)") }
             guard case .success(let items) = r,
                   let dl = items.first(where: { $0.isFolder && $0.name.caseInsensitiveCompare("Download") == .orderedSame }) else {
                 linkLog("fast lane: no Download folder on the phone; sending over the link instead")
@@ -85,7 +87,10 @@ final class FastLane {
             let folder = FolderRef(storage: st.id, handle: dl.handle)
             self.controller.list(folder) { [weak self] r in
                 guard let self else { return }
-                guard case .success(let have) = r else { return self.finish(fallBack: true) }
+                guard case .success(let have) = r else {
+                    linkLog("fast lane: couldn't read the phone's Download folder (it left file mode?); sending over the link instead")
+                    return self.finish(fallBack: true)
+                }
                 // A name already in Download goes over the link, which picks a free name: the lane never touches
                 // a file that was there before, so a partial it leaves behind is always its own.
                 let taken = Set(have.map { $0.name.lowercased() })
