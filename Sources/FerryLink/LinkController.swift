@@ -993,6 +993,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                        send: { [weak self] msg in self?.session?.send(msg) },
                                        onClosed: { [weak self] in self?.mirror = nil })
         mirror = m
+        m.usbHidAllowed = { [weak self] in guard let self else { return false }; return self.usbLinkOn && !self.phoneInput }
         m.airControl = phoneInput
         m.phoneAppOld = phoneAppOld
         if let l = phoneLock { m.lockState(l) }
