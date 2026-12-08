@@ -45,6 +45,7 @@ Goals
 | Wired Internet: phone's internet over the cable, any Android, one tap, lossless RNDIS translator | ✅ verified 10:27 (2d) |
 | Wired Internet password box says why the password is needed | 🔴 the new text not yet seen on screen |
 | One main screen where every feature is one click away, on the Mac and on the phone | 🟡 hub built; phase 5 polish |
+| Later: "Fast file transfer" toggle: one tap opens Android's USB menu (File transfer), big copies at ~40–44 MB/s, the UI says exactly what to tap (see docs/decision.md §2) | 🔴 planned |
 | Open source on GitHub, easy install, README with every feature | 🟡 repo public at 7f664fc; continuity work not pushed (owner's OK needed) |
 | Fresh-install test: delete both apps, reinstall, pair from scratch, test every feature | 🔴 not run (it unpairs the owner's phone; needs OK) |
 
