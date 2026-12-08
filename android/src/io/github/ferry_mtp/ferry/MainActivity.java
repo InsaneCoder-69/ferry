@@ -85,7 +85,7 @@ public class MainActivity extends Activity {
                             if (say != null) android.widget.Toast.makeText(this, say, android.widget.Toast.LENGTH_LONG).show();
                             if (st == 0) FerryInput.usbTether(this, true);
                         }),
-                        tile("📶", "Hotspot", "Turn it on; the Mac joins", v -> startActivity(HotspotHelper.settingsIntent(this)))));
+                        tile("📶", "Hotspot", "Turn it on here, or one click on the Mac (Join Phone Hotspot)", v -> startActivity(HotspotHelper.settingsIntent(this)))));
         col.addView(row(tile("🔗", "Pair a Mac", "Add or switch Mac", v -> pairBox.setVisibility(pairBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE)),
                         new View(this)));
 
@@ -170,7 +170,7 @@ public class MainActivity extends Activity {
         step(pm.isIgnoringBatteryOptimizations(getPackageName()), "Stay connected in the background", v ->
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
         if (oemKiller() != null) step(LinkService.prefs(this).getBoolean("oemAutostartDone", false),
-                "Let Ferry run by itself (" + oemKiller() + ": turn on Auto launch, and set battery use to Allow background)", v -> openAutostart());
+                "Let Ferry run by itself (" + oemKiller() + " phones stop apps in the background: allow Ferry in the screen that opens)", v -> openAutostart());
         step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing and the camera directly", v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
         step(has(Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS), "Text messages: codes to the Mac, send texts from it", v ->
@@ -246,7 +246,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }   // not on this phone, or not exported
         }
         startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
-        Toast.makeText(this, "Battery → Allow background activity, and turn on Auto launch", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "Battery usage → Allow background activity (and Auto launch, if your phone lists it)", Toast.LENGTH_LONG).show();
     }
 
     private LinearLayout col;
