@@ -1,0 +1,111 @@
+import Foundation
+import FerryCore
+import FerryLink
+import LinkCore
+import MTPKit
+
+/// Big files to the phone over the phone's own file mode (MTP, ~40 MB/s on USB 2.0) instead of the cable link
+/// (~15 MB/s). While the copy runs the phone is in file mode, so the link moves to Wi-Fi by itself; when the copy
+/// ends, the Mac switches the cable back and the link returns to it. Anything that doesn't line up (phone not on
+/// this Mac's Wi-Fi, file mode doesn't come up, the copy fails) falls back to the plain link send.
+final class FastLane {
+    private let link: LinkController
+    private let controller: PhoneController
+    private let combined: CombinedProvider
+    private var queue: [URL] = []
+    private var running = false
+
+    init(link: LinkController, controller: PhoneController, combined: CombinedProvider) {
+        self.link = link; self.controller = controller; self.combined = combined
+    }
+
+    /// Set after a try where the phone didn't come up in file mode: every try costs two USB mode changes (each a
+    /// chance for a weak cable to drop), so a phone that can't do it isn't asked again until one works.
+    private static let failedKey = "fastLaneFailed"
+    static var failedBefore: Bool {
+        get { UserDefaults.standard.bool(forKey: failedKey) }
+        set { UserDefaults.standard.set(newValue, forKey: failedKey) }
+    }
+
+    /// Main queue. True: the fast lane took the file (it may still hand it to the link later).
+    func send(_ url: URL) -> Bool {
+        if running { queue.append(url); return true }
+        guard !controller.hasActiveTransfers, !Self.failedBefore else { return false }
+        running = true; queue = [url]
+        link.phoneOnSameWifi { [weak self] ok in
+            guard let self else { return }
+            if !ok { linkLog("fast lane: not used (the rest couldn't move to Wi-Fi); sending over the cable link"); return self.fallBack() }
+            self.link.askPhoneForFileMode()
+            self.link.fastLane = true
+            self.waitForFileMode(since: Date())
+        }
+        return true
+    }
+
+    private func waitForFileMode(since: Date) {
+        if combined.usbPhonePresent, case .ready = controller.state, !controller.storages.isEmpty { return findDownload() }
+        // The phone leaves the cable link within a second or two; file mode, when it comes, follows in ~4 s more.
+        if Date().timeIntervalSince(since) > 10 {
+            linkLog("fast lane: the phone didn't come up in file mode within 10 s; not trying again on this phone; sending over the link instead")
+            Self.failedBefore = true
+            return finish(fallBack: true)
+        }
+        if case .locked = controller.state, Date().timeIntervalSince(since) > 5 {
+            // Android shows no files over USB until the phone is unlocked.
+            linkLog("fast lane: the phone is locked (no files over USB until it's unlocked); sending over the link instead")
+            return finish(fallBack: true)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.waitForFileMode(since: since) }
+    }
+
+    private func findDownload() {
+        guard let st = controller.storages.first else { return finish(fallBack: true) }
+        let root = FolderRef(storage: st.id, handle: MTPSession.root)
+        controller.list(root) { [weak self] r in
+            guard let self else { return }
+            guard case .success(let items) = r,
+                  let dl = items.first(where: { $0.isFolder && $0.name.caseInsensitiveCompare("Download") == .orderedSame }) else {
+                linkLog("fast lane: no Download folder on the phone; sending over the link instead")
+                return self.finish(fallBack: true)
+            }
+            self.copy(into: FolderRef(storage: st.id, handle: dl.handle))
+        }
+    }
+
+    private func copy(into folder: FolderRef) {
+        let urls = queue; queue = []
+        let t0 = Date()
+        let size = urls.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
+        let items = controller.upload(urls, to: folder)
+        func poll() {
+            // Progress shows through the controller's own transfer bar and island.
+            guard items.allSatisfy({ $0.isFinished }) else {
+                return DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
+            }
+            let failed = zip(urls, items).filter { if case .done = $0.1.status { return false }; return true }.map { $0.0 }
+            let dt = Date().timeIntervalSince(t0)
+            linkLog(String(format: "fast lane: %d of %d file(s), %.1f MB in %.1f s (%.1f MB/s)", urls.count - failed.count, urls.count,
+                           Double(size) / 1e6, dt, Double(size) / 1e6 / max(dt, 0.001)))
+            for (u, t) in zip(urls, items) { if case .done = t.status { linkLog("file sent: \(u.lastPathComponent) over the fast lane") } }
+            if failed.isEmpty { Self.failedBefore = false }
+            queue = failed + queue
+            finish(fallBack: !queue.isEmpty)
+        }
+        poll()
+    }
+
+    /// Ends the fast lane: the cable goes back to the link; leftovers go over the link.
+    private func finish(fallBack: Bool) {
+        link.fastLane = false
+        if fallBack { self.fallBack() } else { running = false; queue = [] }
+    }
+
+    /// Leftovers go over the link once the cable link is back (it's ~4x Wi-Fi), or after 20 s over whatever is up.
+    private func fallBack(since: Date = Date()) {
+        if !link.overUsb, Date().timeIntervalSince(since) < 20 {
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.fallBack(since: since) }
+        }
+        let urls = queue; queue = []; running = false
+        for u in urls { link.sendOverLink(u) }
+    }
+}

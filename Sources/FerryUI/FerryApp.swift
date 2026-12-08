@@ -104,6 +104,7 @@ public func makeMainMenu() -> NSMenu {
 /// The app delegate. Tests can pass their own phone source; the app uses USB.
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     public private(set) var controller: PhoneController!
+    private var fastLane: FastLane?
     public private(set) var wc: MainWindowController!
     private let makeProvider: () -> PhoneProvider
     private let env: [String: String]
@@ -164,6 +165,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 l.onFilesChanged = { [weak self] in combined.notify(); self?.controller.devicesChanged() }
                 l.filesTestHook = { [weak self] arg in self?.filesTest(arg) }
+                fastLane = FastLane(link: l, controller: controller, combined: combined)
+                l.fastLaneSend = { [weak self] url in self?.fastLane?.send(url) ?? false }
             }
             // Phone transfers (Ferry link and Quick Share) in the notch, like USB copies, whenever Ferry isn't in front.
             linkIsland.shouldShow = { !NSApp.isActive }
