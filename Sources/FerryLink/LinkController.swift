@@ -525,6 +525,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 self.replugInSoftware("the phone app restarted after its update")     // was ~40 s of failed tries first
             }
             self.session = nil; self.battery = ""
+            // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
+            if s?.transportKind == "usb" {
+                self.wakePhone()      // UDP over the phone's Wi-Fi can be lost (power save): several tries
+                for d in [1.5, 3.5, 6.0, 10.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.wakePhone() } }
+            }
             self.fs.dropAll(); self.onFilesChanged?()
             if let a = self.activity { ProcessInfo.processInfo.endActivity(a); self.activity = nil }
             self.mirror?.phoneGone(); self.camera?.phoneGone()

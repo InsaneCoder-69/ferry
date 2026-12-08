@@ -268,7 +268,14 @@ public class LinkService extends Service implements Link.Listener {
                     String msg = new String(pk.getData(), 0, pk.getLength(), java.nio.charset.StandardCharsets.UTF_8);
                     if (!msg.startsWith("ferry-wake") || !isPaired(this)) continue;
                     long now = android.os.SystemClock.elapsedRealtime();
-                    if (now - lastWake < 1000 || (link != null && !link.closed)) continue;
+                    Link cur = link;
+                    // The Mac only sends a wake when it has no session. A cable session that has heard nothing for 3 s
+                    // is then a dead one (the Mac's port dropped it): end it now rather than after 35 s of silence.
+                    if (cur != null && !cur.closed && cur.overUsb && now - cur.lastRx > 3000) {
+                        FerryInput.log("usb: the Mac has no session but the cable link is silent; ending it", true);
+                        cur.close(); continue;      // its thread starts Wi-Fi and retries the cable
+                    }
+                    if (now - lastWake < 1000 || (cur != null && !cur.closed)) continue;
                     lastWake = now;
                     // Connect back to whoever woke us: over Wired Internet the Mac is on the cable's network, not Wi-Fi.
                     wakeHost = pk.getAddress() != null ? pk.getAddress().getHostAddress() : null;
@@ -392,7 +399,8 @@ public class LinkService extends Service implements Link.Listener {
         sendLock();
         if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
         main.post(this::startCalls);
-        try { l.run(this); } catch (Exception e) { FerryInput.log("session ended (" + (l.overUsb ? "usb" : "wifi") + "): " + e); }
+        FerryInput.flushHeld();
+        try { l.run(this); } catch (Exception e) { FerryInput.log("session ended (" + (l.overUsb ? "usb" : "wifi") + "): " + e, true); }
         l.close();
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
         link = null; macWantsMirror = false;
@@ -428,6 +436,8 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     /** Thread-safe, never blocks the caller. */
+    boolean linkUp() { Link l = link; return l != null && !l.closed; }
+
     void send(JSONX m) {
         Link l = link;
         if (l == null || l.closed) return;

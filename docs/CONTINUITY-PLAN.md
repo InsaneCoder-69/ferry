@@ -212,6 +212,17 @@ Every open row and its blocker:
 - Snapshot note: in the offscreen hub snapshot the status pills and the "Needs you" title render blank (likely the snapshot
   method with vibrancy, not the live window); check on screen when the owner next opens the hub.
 
+## 2h. Cable re-test after the owner's re-plug (2026-12-08 23:13–23:35, phone 0.4.65–0.4.67)
+
+- 3.11 fixed and seen (above). Phone 0.4.66 keeps lines it logs while no link is up (or as one dies) and sends them at
+  the next session ("earlier (…)"), which showed the phone's own reason for each cable end.
+- New: the Mac's port dropped the phone's USB data twice (3.6), both times ~12 s after a test cut, mid-send. The phone then
+  held the dead cable session for 48 s (its 35 s silence timer). Fix (Mac + phone 0.4.67): when the Mac loses a cable
+  session it sends its Wi-Fi wake to the phone (0, 1.5, 3.5, 6, 10 s); a phone whose cable session has heard nothing for 3 s
+  ends it and moves to Wi-Fi. Seen once: the phone moved 15 s after the drop (only two wakes were sent then; now five).
+  The interrupted 200 MB send finished over Wi-Fi on its own both times (95–105 s).
+- Open: 3.6 cable drops (cable data dead again since 23:28; needs a re-plug; the C-to-C cable test is still ask g).
+
 ## 2c. Morning summary (2026-12-08, final 05:06)
 
 Built and verified on the realme tonight (Mac 2.8 MB, phone app 107 KB, 0.4.37):
@@ -288,10 +299,15 @@ when the port loses the data with the cable in, says once (at most every 15 min)
   the phone's cut-off session (found the hello after 114 688 and 179 712 leftover bytes) instead of failing "bad length" and
   sitting ~20 s on Wi-Fi: the download cut finished in 9.9 s (was 27 s). Phone 0.4.63 also closes a write handle left by the old
   session when the write is re-sent.
-- 3.9 🔴 open, seen once: "decrypt: authenticationFailure" on an established cable session (12-08 22:11:40), right after a cut
+- 3.9 🟡 not seen again: 12 cut-mid-send runs and 4 restarts gave no decrypt error on an established session (the only
+  decrypt errors were the phone's stuck old session failing on the clearing zeros, which is the intent, and one
+  "nonce out of order" when the phone app restarted for its update). Old notes: seen once: "decrypt: authenticationFailure" on an established cable session (12-08 22:11:40), right after a cut
   during an upload when the Wi-Fi and cable sessions opened in the same second; the link recovered by itself. Not reproduced in
   16 more cuts. Next: run the cut loop for an hour once the cable is steady.
-- 3.11 🔴 open: when the cable session is cut in the middle of a send to the phone, the link is gone for ~22 s before Wi-Fi takes
+- 3.11 ✅ fixed 23:30 (Mac + phone 0.4.67): 4 quiet restarts relinked in 1–5 s (one needed the clearing; ready 2 s after it);
+  cut mid-send of 200 MB: 10 of 12 relinked in 1–5 s (was 22 s) and the re-send finished identical in size at 12–14 s; the other 2 runs
+  were the Mac port dropping the phone's USB (3.6) right after the cut. Old notes:
+  open: when the cable session is cut in the middle of a send to the phone, the link is gone for ~22 s before Wi-Fi takes
   over (idle cuts: 1–2 s). The send still finishes (see the fast lane row). Suspect: the phone sits in a blocked read of a
   half-received frame until a timeout. Next: have the Mac's endStalePeer also run when it closes a cable session itself.
   23:00 fix built, not yet seen on the cable: a new cable session that hears nothing from the phone within 1.5 s now
