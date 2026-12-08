@@ -263,6 +263,17 @@ final class UsbTransport: LinkTransport {
         want = (n, cb); serve()
     }
 
+    /// The phone's old session can be stuck halfway through a frame (the Mac app died mid-transfer), where it takes our
+    /// zero-length "reopened" frame as part of that frame's body and waits forever. Zeros longer than the largest frame
+    /// finish whatever it is reading; the result fails its authentication, so that session ends and the phone opens the
+    /// cable afresh (a burst of zero frames to a fresh reader costs one repeated hello).
+    func endStalePeer() {
+        writer.async { [self] in
+            let z = Data(count: 16384)
+            for _ in 0..<129 { do { try usb.write(z, timeout: 3) } catch { return } }
+        }
+    }
+
     func send(_ d: Data, done: @escaping (String?) -> Void) {
         writer.async { [self] in
             do {

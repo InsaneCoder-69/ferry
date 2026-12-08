@@ -80,12 +80,17 @@ final class Link {
                 .toString().getBytes(StandardCharsets.UTF_8);
         byte[] first;
         int restarts = 0;
+        long sentAt = 0;
         while (true) {
-            writeFrame(helloBytes);
+            // A burst of zero frames (the Mac clearing a stale session) is one reopen: re-send at most every 300 ms.
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - sentAt >= 300) {
+                if (++restarts > 8) throw new IOException("the Mac keeps reopening the cable");
+                writeFrame(helloBytes); sentAt = now;
+            }
             if (sock != null) sock.setSoTimeout(8000);
             first = readFrame();
             if (first != REOPENED) break;
-            if (++restarts > 5) throw new IOException("the Mac keeps reopening the cable");
         }
         JSONObject r = new JSONObject(new String(first, StandardCharsets.UTF_8));
         if (r.has("err")) throw new Exception(r.getString("err"));
