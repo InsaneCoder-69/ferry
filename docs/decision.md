@@ -154,3 +154,5 @@ Status: **in force** · **planned** (agreed, not built) · **replaced** (kept fo
 - 2026-12-09: The saved hotspot password is read off the main thread: macOS can ask for the Mac password first, and Ferry froze behind that prompt.
 - 2026-12-09: Lock When Phone Leaves tells the person when Bluetooth isn't usable (off or not allowed), 10 s after it's turned on, with where to fix it.
 - 2026-12-09: Phone message show_app opens Ferry's main screen from the Mac (used by tests; universal, via the overlay background-start path).
+- 2026-12-09: The Wi-Fi share result is kept for 60 s on the phone and resent at the next session: saving a network makes Android re-check Wi-Fi and drop the link for ~15 s.
+- 2026-12-09: Phone message open_settings opens a system Settings screen (android.settings.* actions only), used by tests to undo what they changed.
