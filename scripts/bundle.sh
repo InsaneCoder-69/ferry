@@ -63,7 +63,11 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 
 # The phone app, so the Mac can bring an older phone up to date over the link (it installs itself silently).
-if [ -f android/build/Ferry.apk ]; then
+# Rebuild it when its sources are newer, so the version label below always matches the APK it ships with.
+if [ -x android/build.sh ] && { [ ! -f android/build/Ferry.apk ] || [ -n "$(find android/AndroidManifest.xml android/src android/res -newer android/build/Ferry.apk -type f 2>/dev/null | head -1)" ]; }; then
+    (cd android && ./build.sh >/dev/null 2>&1) || { echo "warning: the phone app didn't build; the bundle ships without it" >&2; NO_APK=1; }
+fi
+if [ -z "${NO_APK:-}" ] && [ -f android/build/Ferry.apk ]; then
     cp android/build/Ferry.apk "$APP/Contents/Resources/Ferry.apk"
     sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' android/AndroidManifest.xml | head -1 > "$APP/Contents/Resources/phone-version.txt"
 fi

@@ -99,6 +99,8 @@ public class LinkService extends Service implements Link.Listener {
     private void retryUsb() {
         Link u = usbLink;
         if (u != null && !u.closed) { usbRetries = 0; return; }
+        // In File transfer the old accessory entry lingers but can't be opened; the next mode change brings it back.
+        if (usbMtp) { usbRetries = 0; return; }
         if (++usbRetries > 20) { usbRetries = 0; return; }
         android.hardware.usb.UsbAccessory[] list = getSystemService(android.hardware.usb.UsbManager.class).getAccessoryList();
         FerryInput.log("usb: retry " + usbRetries + ", accessory " + (list != null && list.length > 0 ? "attached" : "gone"));
