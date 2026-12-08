@@ -45,7 +45,7 @@ Goals
 | Wired Internet: phone's internet over the cable, any Android, one tap, lossless RNDIS translator | ✅ verified 10:27 (2d) |
 | Wired Internet password box says why the password is needed | 🔴 the new text not yet seen on screen |
 | One main screen where every feature is one click away, on the Mac and on the phone | 🟡 hub built; phase 5 polish |
-| Later: "Fast file transfer" toggle: one tap opens Android's USB menu (File transfer), big copies at ~40–44 MB/s, the UI says exactly what to tap (see docs/decision.md §2) | 🔴 planned |
+| Fast lane: big files to the phone over its file mode while the rest moves to Wi-Fi; the phone switches itself or shows its own USB pop-up with a hint (decision.md, fast lane) | 🟡 1 GB in 32 s (37 MB/s) proven with the phone in File transfer; self-switch via the shade on realme built (0.4.50), live test waits for the Mac to be unlocked |
 | Open source on GitHub, easy install, README with every feature | 🟡 repo public at 7f664fc; continuity work not pushed (owner's OK needed) |
 | Fresh-install test: delete both apps, reinstall, pair from scratch, test every feature | 🔴 not run (it unpairs the owner's phone; needs OK) |
 
