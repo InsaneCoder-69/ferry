@@ -19,14 +19,16 @@ public final class TransferBoard {
     private var items: [String: Item] = [:]
     private var order: [String] = []
     private var batchStart = Date(), batchBytes: Int64 = 0, finishedBytes: Int64 = 0
-    private var okFiles = 0, failed = 0, batchToPhone = true
+    private var okFiles = 0, failed = 0, batchToPhone = true, batchQuiet = true
     private var lastPush = Date.distantPast, pending = false
 
     public var isBusy: Bool { q.sync { !items.isEmpty } }
 
-    func start(_ id: String, name: String, size: Int64, toPhone: Bool) {
+    /// quiet: Ferry's own file (the phone app update): progress shows, but no "Sent 1 file" line when it ends.
+    func start(_ id: String, name: String, size: Int64, toPhone: Bool, quiet: Bool = false) {
         q.async {
-            if self.items.isEmpty { self.batchStart = Date(); self.okFiles = 0; self.failed = 0; self.finishedBytes = 0; self.batchToPhone = toPhone }
+            if self.items.isEmpty { self.batchStart = Date(); self.okFiles = 0; self.failed = 0; self.finishedBytes = 0; self.batchToPhone = toPhone; self.batchQuiet = true }
+            if !quiet { self.batchQuiet = false }
             self.items[id] = Item(name: name, size: max(size, 0), done: 0, toPhone: toPhone)
             self.order.append(id)
             self.push(force: true)
@@ -102,6 +104,7 @@ public final class TransferBoard {
 
     private func finishBatch() {
         let n = okFiles, f = failed, toPhone = batchToPhone
+        if batchQuiet && f == 0 { return }
         let what = n == 1 ? "1 file" : "\(n) files"
         let title = f > 0 ? (n > 0 ? "\(what) done, \(f) failed" : (f == 1 ? "Transfer failed" : "\(f) transfers failed"))
                           : (toPhone ? "Sent \(what) to the phone" : "Received \(what) from the phone")
