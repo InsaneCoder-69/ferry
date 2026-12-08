@@ -85,6 +85,8 @@ Status: **in force** · **planned** (agreed, not built) · **replaced** (kept fo
 | 12-06 | No paid $99 Apple Developer account; unnotarized app with Gatekeeper "Open Anyway" is fine | Owner: many open-source apps do this | Owner | in force |
 | 12-06 | The Mac carries the phone APK and updates an older phone silently | Users shouldn't sideload by hand | Claude | in force |
 | 12-08 | On realme, Ferry presses through the install "security scan" and closes the "Installed" screen itself | realme blocked silent updates | Claude | in force |
+| 12-08 | realme's install guard (com.oplus.stdsp, the "security scan / Continue installation" screen) removed from the owner's phone for users 0 and 10 (`pm uninstall -k --user`). Restore: `adb shell cmd package install-existing com.oplus.stdsp`. Google Play Protect and Android's installer stay. After the removal Android asked once to confirm an update (Ferry pressed it); the next update was fully silent. Ferry's code for the realme screens stays for other users, but can no longer be tested on this phone | Owner asked; it refused one update | Owner | in force |
+| 12-08 | Phone updates wait until transfers, mirroring and the camera are done; a refused install is retried after a minute, up to 3 times | An update cut a 500 MB send in half; realme refused one install | Claude | in force (0.4.44) |
 | 12-06 | Ask before pushing to GitHub or changing the release | Owner | Owner | in force (nothing pushed since 7f664fc) |
 | 12-06 | Before deleting or reinstalling, commit everything; bundle backups in ~/Ferry-backups | Nothing lost | Owner | in force |
 
