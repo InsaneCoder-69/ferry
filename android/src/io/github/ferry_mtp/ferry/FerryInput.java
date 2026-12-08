@@ -40,13 +40,22 @@ public class FerryInput extends AccessibilityService {
         FerryInput f = instance; if (f != null) f.h.postDelayed(f.wifiSave, 800);
     }
     private final Runnable wifiSave = this::pressWifiSave;
+    /** Only the system screen that shows "Add this network?" (whatever app the phone maker uses for it) gets the tap. */
+    private boolean wifiSettingsPackage(String pkg) {
+        if (pkg.equals("com.android.settings")) return true;
+        try {
+            android.content.pm.ResolveInfo r = getPackageManager().resolveActivity(new Intent("android.settings.WIFI_ADD_NETWORKS"), 0);
+            return r != null && r.activityInfo != null && pkg.equals(r.activityInfo.packageName);
+        } catch (RuntimeException e) { return false; }
+    }
+
     private void pressWifiSave() {
         if (SystemClock.uptimeMillis() > expectWifiSaveUntil || wifiSaveSsid.isEmpty()) return;
         if (!LinkService.prefs(this).getBoolean("autoSaveWifi", true)) return;
         String save = settingsText(this, "save", "Save").trim();
         for (AccessibilityWindowInfo w : getWindows()) {
             AccessibilityNodeInfo root = w.getRoot();
-            if (root == null || String.valueOf(root.getPackageName()).equals(getPackageName())) continue;
+            if (root == null || !wifiSettingsPackage(String.valueOf(root.getPackageName()))) continue;
             if (!mentions(root, wifiSaveSsid)) continue;
             AccessibilityNodeInfo b = key(root, save);
             if (b == null && !save.equalsIgnoreCase("Save")) b = key(root, "Save");

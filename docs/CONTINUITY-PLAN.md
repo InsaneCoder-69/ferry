@@ -266,6 +266,9 @@ when the port loses the data with the cable in, says once (at most every 15 min)
 - 3.11 🔴 open: when the cable session is cut in the middle of a send to the phone, the link is gone for ~22 s before Wi-Fi takes
   over (idle cuts: 1–2 s). The send still finishes (see the fast lane row). Suspect: the phone sits in a blocked read of a
   half-received frame until a timeout. Next: have the Mac's endStalePeer also run when it closes a cable session itself.
+  23:00 fix built, not yet seen on the cable: a new cable session that hears nothing from the phone within 1.5 s now
+  sends the zeros that end the phone's stuck session (it was waiting for the 10 s handshake timeout plus a retry).
+  The cable's data line dropped at 22:57 (3.6), so the re-test waits for a re-plug. Harness 87/87, selftest 124/124.
 - 3.10 ~~Universal Control's pointer stayed on the phone~~ fixed (phone 0.4.59, the owner confirmed it went): when the Mac app was
   killed while the pointer showed, the phone never heard "hide". Now the pointer goes with the link, and after 1 min idle.
 

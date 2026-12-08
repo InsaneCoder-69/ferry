@@ -115,6 +115,7 @@ public final class Session {
     var lastRx = Date()
     var timer: DispatchSourceTimer?
     var closed = false
+    private var heardAny = false
     /// Keeps the session alive from accept until close (nothing else owns it during the handshake).
     private var retainSelf: Session?
     public private(set) var peerId = ""
@@ -136,6 +137,14 @@ public final class Session {
         server.queue.asyncAfter(deadline: .now() + 10) { [weak self] in
             if let self, self.tx == nil { self.close("handshake timeout") }
         }
+        // On the cable the phone sends its hello the moment it opens. Silence means its old session is still stuck
+        // reading half a frame (the cable was cut mid-transfer): clear it now instead of waiting out the timeouts.
+        if conn.kind == "usb" {
+            server.queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, !self.closed, self.tx == nil, !self.heardAny, self.staleSkipped == 0, !self.resyncing else { return }
+                linkLog("usb: no hello yet; clearing the phone's stuck session"); self.conn.endStalePeer()
+            }
+        }
         readFrame { [weak self] body in self?.handshake1(body) }
     }
 
@@ -145,6 +154,7 @@ public final class Session {
         conn.receive(exactly: 4) { [weak self] d, err in
             guard let self, !self.closed else { return }
             guard let d else { return self.close(err ?? "short header") }
+            self.heardAny = true
             let n = d.withUnsafeBytes { Int(UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self))) }
             guard n > 0, n <= 2 << 20 else {
                 // On the cable, before the handshake, this is the tail of the phone's cut-off session (misaligned):
