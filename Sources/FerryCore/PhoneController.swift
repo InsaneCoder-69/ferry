@@ -25,6 +25,8 @@ public final class PhoneController {
     // MARK: main-thread state
     public private(set) var state: PhoneState = .searching
     public private(set) var phoneName = ""
+    /// The connected phone's descriptor id (0 when none): tells which route to the phone is in use.
+    public private(set) var phoneID: UInt64 = 0
     public private(set) var storages: [Storage] = []
     public private(set) var transfers: [Transfer] = []
     /// When confined, browsing starts in one folder and never goes above it (used for testing on a personal phone).
@@ -79,13 +81,24 @@ public final class PhoneController {
     }
 
     /// Re-checks for phones now (also the "Try Again" button).
-    public func devicesChanged() { worker.async { self.checkDevices() } }
+    public func devicesChanged() {
+        // Read on main, where transfers live; from elsewhere assume busy (never drop a copy for a route change).
+        let busy = Thread.isMainThread ? hasActiveTransfers : true
+        worker.async { self.checkDevices(busy: busy) }
+    }
 
     // MARK: - Connection (worker)
 
-    private func checkDevices() {
+    private func checkDevices(busy: Bool = true) {
         if let p = phone {
-            if p.isPresent(), session != nil { return }
+            if p.isPresent(), session != nil {
+                // A better route to the phone appeared (the provider lists its best first, e.g. the phone's own
+                // file mode on USB ahead of the same phone over the link): move to it while nothing is copying.
+                guard !busy, let best = provider.phones().first, best.id != p.id else { return }
+                log("moving to a better connection: \(best.name)")
+                lost()
+                return connect(best)
+            }
             if !p.isPresent() { lost() }
         }
         guard let p = provider.phones().first else { publish(.searching); return }
@@ -148,6 +161,7 @@ public final class PhoneController {
             onMain {
                 self.storages = list
                 self.phoneName = p.name
+                self.phoneID = p.id
                 self.confinedFolder = confined?.0
                 self.confinedName = confined?.1
                 self.setState(.ready(p.name))
@@ -189,6 +203,7 @@ public final class PhoneController {
         onMain {
             for t in self.transfers where !t.isFinished { t.cancel() }
             self.storages = []
+            self.phoneID = 0
             self.setState(.searching)
         }
     }
