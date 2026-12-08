@@ -1,0 +1,113 @@
+# Ferry: decision log
+
+Every decision made on Ferry so far, in one place: what was decided, why, when, and by whom (Owner = the
+project owner; Claude = proposed by Claude and kept). Compiled 2026-12-08 from all nine Ferry chats (Dec 5–8), the
+commit history and docs/CONTINUITY-PLAN.md. Newest decisions go at the bottom of each section.
+
+Status: **in force** · **planned** (agreed, not built) · **replaced** (kept for history).
+
+## 1. Product and scope
+
+| Date | Decision | Why | By | Status |
+|---|---|---|---|---|
+| 12-05 | Ferry starts as a tiny native Apple Silicon Android File Transfer app (MTP), open source | Free alternative to heavy paid apps (OpenMTP and the like); any Android | Owner | in force |
+| 12-05 | Size budget: Mac app 3–5 MB (max ~6), cheap on RAM | "really really tiny", runs on the cheapest Macs | Owner | in force (Mac 3.1 MB) |
+| 12-05 | Published on GitHub, easy to download, install and find | Every Mac user with an Android should get it free | Owner | in force (public at 7f664fc) |
+| 12-06 | Extend Ferry into "Ferry link": a 100% replica of iPhone ↔ Mac Continuity; after pairing, never touch the phone | The owner's product goal | Owner | in force |
+| 12-06 | Size budget raised: up to ~5 MB on each side (Mac and Android), Android ≤ 7–8 MB | Room for the continuity features | Owner | in force (phone 107 KB) |
+| 12-06 | Work in phases: 1 build, 2 test as a real user, 3 fix all bugs in one pass, 4 rigorous real-world tests (top priority), 5 UI/UX | Ship something solid, not a demo | Owner | in force |
+| 12-06 | Every feature built, tested and used both ways (Mac → phone and phone → Mac), like a real user | "zero bugs end to end" | Owner | in force |
+| 12-06 | Claude tests things itself instead of waiting for the owner to find small bugs | Owner shouldn't be the tester | Owner | in force |
+| 12-07 | Keep a verified / not-verified ledger instead of claiming "zero bugs" | Honest status; see CONTINUITY-PLAN 2b–2d | Claude | in force |
+| 12-08 | New feature: Wired Internet (the phone's internet over the USB cable, every Android, one tap, no adb) | Owner's request: no hotspot needed | Owner | in force (verified 10:27) |
+| 12-08 | All the owner's goals and bug reports tracked in one table (CONTINUITY-PLAN 0b) | Nothing the owner asked for gets lost | Owner | in force |
+| 12-08 | All decisions tracked in this file | Easier to track | Owner | in force |
+
+## 2. Users, connections and transports
+
+| Date | Decision | Why | By | Status |
+|---|---|---|---|---|
+| 12-06 | Real users have Wi-Fi only: no USB debugging, no adb, maybe Bluetooth. adb is Claude's test channel only | "nobody's gonna use ADB" | Owner | in force |
+| 12-06 | Mirroring/control first built on scrcpy over adb (3ea71f5), then rebuilt on the phone's accessibility service so it works over Wi-Fi with no adb (d238b85) | adb isn't available to real users | Owner → Claude | adb path **replaced** as the default; kept as an option |
+| 12-07 | **Cable first**: when the paired phone is on the Mac's USB, every feature runs over the cable; otherwise Wi-Fi, switching automatically mid-session | Owner: "each and every feature should work wired way" | Owner | in force |
+| 12-07 | The cable link uses Android Open Accessory (AOA), not adb or MTP: same encrypted session as Wi-Fi, no USB debugging | Works on any phone with no developer settings; carries every feature | Claude | in force |
+| 12-07 | Phone Files runs over the link (cable or Wi-Fi) through a link-backed MTP phone, instead of needing the phone's file mode | Files work while the cable link runs and over Wi-Fi | Claude | in force |
+| 12-07 | UDP wake packet + Bonjour for instant reconnect (~1 s) | Reconnect used to take 20–25 s | Claude | in force |
+| 12-08 | **Why the link doesn't use the 40–44 MB/s file mode (MTP):** the phone's USB is in one mode at a time. In file mode the Mac sees only files; notifications, clipboard, mirror, camera and the rest need the accessory mode. Switching modes makes the phone disconnect and reconnect on USB, and each reconnect has dropped the cable on the current A-to-C cable + dock | One mode at a time; switches are risky on this cable | Claude | in force |
+| 12-08 | Cable speed: the Mac reads a whole frame per USB read (phone → Mac 21 → ~30 MB/s). Mac → phone stays ~15 MB/s: Android's accessory driver gives at most 16 KB per read (tested: bigger buffers and chunks change nothing) | Measured, 200 MB each way, checksums identical | Claude | in force |
+| 12-08 | **Planned (later):** a "Fast file transfer" toggle. Tapping it brings up Android's USB menu (File transfer / Android Auto) so big copies run at file-mode speed (~40–44 MB/s); the UI tells the user plainly what to tap and what pauses meanwhile (the cable link moves to Wi-Fi), and switches back when done | Owner: unlock the fast channel with one tap and a clear UI | Owner | planned |
+| 12-08 | Planned: send big files to the phone over file mode automatically when the cable is in | Same speed gain without asking | Claude | planned (after the C-to-C cable) |
+
+## 3. Cable reliability
+
+| Date | Decision | Why | By | Status |
+|---|---|---|---|---|
+| 12-07 | Cable recovery: a "reopened" marker (zero-length frame), phone retries, software re-plug, Wi-Fi always replaces a stale cable session | The cable can stall; Wi-Fi must cover | Claude | in force |
+| 12-08 | Ferry never makes the phone re-appear on USB while the Mac is locked (c6609be) | First theory: macOS locks out reconnecting accessories while locked | Claude | in force (theory later found partial) |
+| 12-08 | Mac waits until the phone's USB has been still for 6 s before switching modes | realme's System UI forces file mode ~4 s after every plug-in | Claude | in force |
+| 12-08 | When the port drops data with the cable in, Ferry says once (at most every 15 min) to re-plug and carries on over Wi-Fi | No software can bring the port back | Claude | in force |
+| 12-08 | Cable drops treated as hardware (A-to-C cable + dock) until a USB-C to C cable proves otherwise. A 1 s USB keepalive was tried and didn't help | Drops happen idle with Ferry and every script stopped, on both ports | Claude | in force; retest on C-to-C (plan 3.6) |
+| 12-08 | macOS "Allow accessories to connect" was a wrong lead; never change it on the owner's behalf | It happens on "Always allow" too; it's the owner's security setting | Claude | in force |
+| 12-08 | Handshake: the phone re-sends the same hello when the Mac reopens the cable; the Mac skips repeated hellos and leftover frames; the Mac flushes a phone session stuck mid-frame | Fixed ~5 min flapping after wake (3.5) and 35 s recovery after a crash mid-transfer | Claude | in force (0.4.41–0.4.42) |
+| 12-08 | Temporary keepalive for this Mac + this phone is not part of Ferry | Owner: "just a temporary solution until my C2C cable arrives" | Owner | in force |
+
+## 4. Wired Internet
+
+| Date | Decision | Why | By | Status |
+|---|---|---|---|---|
+| 12-08 | Design: a user-space translator from RNDIS (every Android's USB tethering) to a macOS utun, lossless, no kernel driver | Owner's own design; works on every Android | Owner | in force |
+| 12-08 | A small root helper (ferry-netd) creates the utun and sets the route/DNS; installed once with the Mac password; serves only the signed Ferry app; removes route and DNS the moment Ferry disconnects | macOS needs root for routes; safety | Claude | in force |
+| 12-08 | The password box must say why: permission to share the phone's internet with the Mac over the cable. The claim "nobody else can do this" is left out | Owner wants the reason shown; the claim can't be verified | Owner / Claude | built; the new text not yet seen on screen |
+| 12-08 | Phone side: one tap checks the real tethering state and taps the right switch; Back only while Settings is in front | Old build hit Bluetooth tethering and quit the app | Claude | in force (0.4.40) |
+| 12-08 | Menu checkmark means "running"; the title says why it's off | It said "working" when it wasn't | Claude | in force |
+
+## 5. Features
+
+| Date | Decision | Why | By | Status |
+|---|---|---|---|---|
+| 12-06 | Mirroring: no screen-cast prompt, ever: Ferry's accessibility service presses "Cast" itself | Owner: the prompt "is stressing me out" | Owner | in force |
+| 12-06 | Mirroring targets: ≥ 60 fps, low latency (5–10 ms asked; ~60 ms acceptable for video), touch exactly like a real finger | Owner | Owner | in force (72–90 fps measured) |
+| 12-06 | Locked phone: the PIN is typed on the Mac, the phone screen stays dark, relocks after. Mirroring a locked phone itself is impossible (Android stops capture) | Owner's phone-in-another-room use case | Owner / platform | in force |
+| 12-06 | The phone gets its brightness back the moment a real finger touches it | Don't leave the owner with a dark phone | Claude | in force |
+| 12-06 | Hotspot must turn on by itself and the Mac joins | Owner: "no auto working" | Owner | built, not run end to end |
+| 12-06 | Camera: every control (lens, front/back, zoom, focus, exposure, torch, quality), cable or Wi-Fi | Owner: "it sucks" without them | Owner | in force |
+| 12-06 | Transfer progress on the phone, in the Ferry window and in the notch island | Owner | Owner | in force |
+| 12-06 | No repeated notifications, even after reconnects or restarts | Owner's bug report | Owner | in force |
+| 12-06 | Universal Clipboard: reverse-engineer the owner's ClipRelay idea and do better; skip password-manager and sensitive clips; 256 KB text cap, 20 MB file cap | Owner suggestion; privacy | Owner / Claude | in force |
+| 12-08 | Universal Control: push the pointer past the right edge onto the phone | Continuity parity | Claude | in force |
+| 12-08 | Messages and Recent Photos: built, but the owner opens them first (Claude never reads them) | Privacy | Owner / Claude | in force |
+| 12-08 | Not possible on this platform (⛔): Mac camera/mic for other apps (needs a paid signed driver), call audio, unlocking the Mac with the phone, reading saved Wi-Fi passwords | Platform walls | Claude | in force |
+
+## 6. Updates, distribution and signing
+
+| Date | Decision | Why | By | Status |
+|---|---|---|---|---|
+| 12-06 | No paid $99 Apple Developer account; unnotarized app with Gatekeeper "Open Anyway" is fine | Owner: many open-source apps do this | Owner | in force |
+| 12-06 | The Mac carries the phone APK and updates an older phone silently | Users shouldn't sideload by hand | Claude | in force |
+| 12-08 | On realme, Ferry presses through the install "security scan" and closes the "Installed" screen itself | realme blocked silent updates | Claude | in force |
+| 12-06 | Ask before pushing to GitHub or changing the release | Owner | Owner | in force (nothing pushed since 7f664fc) |
+| 12-06 | Before deleting or reinstalling, commit everything; bundle backups in ~/Ferry-backups | Nothing lost | Owner | in force |
+
+## 7. UI
+
+| Date | Decision | Why | By | Status |
+|---|---|---|---|---|
+| 12-05 | Notch "Dynamic Island" for transfers, following Apple's Live Activities guidance: not jumpy, nothing cut off, instant hover response | Owner's review | Owner | in force |
+| 12-05 | The storage bar is a read-only indicator, not a slider | Owner's bug report | Owner | in force |
+| 12-06 | One main screen on Mac and phone: every feature one tap away | Owner | Owner | in force; phase 5 polish later |
+| 12-06 | ⌃⌥F opens Ferry's menu from anywhere | The menu bar hides in full-screen apps | Claude | in force |
+| 12-08 | UI must be mature enough to tell the user exactly what to do (e.g. which USB option to pick) | Owner | Owner | in force for new UI |
+
+## 8. How we work
+
+| Date | Decision | Why | By | Status |
+|---|---|---|---|---|
+| 12-06 | Subagents only Haiku, few and reused; keep usage lean | One Opus fan-out used 50% of a 5-hour limit | Owner | in force |
+| 12-06 | Answer in English | Owner | Owner | in force |
+| 12-06 | Be stubborn; no "limitations" talk, find a way | Owner | Owner | in force |
+| 12-07 | Privacy on the owner's devices: never open or screenshot Photos, WhatsApp, Instagram, the camera roll or the notification shade; don't keep notification text or file listings; no calls or SMS without a number the owner agrees to; never type the owner's PIN or passwords | Owner | Owner | in force |
+| 12-07 | Don't change security settings (macOS or phone) without the owner's OK | Owner | Owner | in force |
+| 12-07 | Tests must not pop crash dialogs or windows on the owner's screen | ferry-uitest crashed visibly once | Owner | in force |
+| 12-08 | When the owner is busy, work headless (logs, adb, test hooks); don't take over the screen | Owner watching YouTube | Owner | in force |
+| 12-08 | Phone stays awake while plugged in (stay_on_while_plugged_in = 7) until the goal is reached, then back to 0 | Owner | Owner | in force (still 7) |
+| 12-08 | Never quit Ferry normally during USB tests (quit resets USB); use kill -9 | Test hygiene | Claude | in force |
