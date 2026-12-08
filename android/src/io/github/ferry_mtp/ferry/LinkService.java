@@ -400,6 +400,8 @@ public class LinkService extends Service implements Link.Listener {
         if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
         main.post(this::startCalls);
         FerryInput.flushHeld();
+        if (pendingWifiResult != null && SystemClock.uptimeMillis() - pendingWifiResultAt < 60_000) send(pendingWifiResult);
+        pendingWifiResult = null;
         try { l.run(this); } catch (Exception e) { FerryInput.log("session ended (" + (l.overUsb ? "usb" : "wifi") + "): " + e, true); }
         l.close();
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
@@ -611,6 +613,11 @@ public class LinkService extends Service implements Link.Listener {
                 else HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
+            case "open_settings": {                     // a system Settings screen, by its android.settings.* action only
+                String a = m.optString("action", "");
+                if (a.startsWith("android.settings.")) main.post(() -> openFromBackground(new Intent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), 106));
+                break;
+            }
             case "show_app": main.post(() -> openFromBackground(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT), 105)); break;
             case "hotspot_stop": main.post(() -> {        // the Mac is done with the hotspot
                 if (!HotspotHelper.isHotspotOn(this)) { send(json("hotspot_state").put2("on", false)); return; }
@@ -818,6 +825,9 @@ public class LinkService extends Service implements Link.Listener {
     static final int WIFI_ADD = 107;
 
     /** Opens an activity from the background when "Display over other apps" allows it; else the posted notification stays. */
+    static volatile JSONX pendingWifiResult;   // see WifiAddActivity.report
+    static volatile long pendingWifiResultAt;
+
     void openFromBackground(Intent ask, int notifId) {
         if (!android.provider.Settings.canDrawOverlays(this)) { Log.i(TAG, "consent via the notification (no overlay permission)"); return; }
         // Since Android 15 the overlay exemption from background-start limits needs a visible overlay window,

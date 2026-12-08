@@ -48,6 +48,10 @@ public class WifiAddActivity extends Activity {
     private static void report(boolean ok, String why) {
         FerryInput.log("wifi share: " + why);
         LinkService s = LinkService.instance;
-        if (s != null) s.send(LinkService.json("wifi_add_result").put2("ok", ok).put2("why", why));
+        // Saving a network can make Android re-check Wi-Fi and drop the link for a few seconds, so the result is also
+        // kept for a minute and sent again when the next session opens.
+        LinkService.pendingWifiResult = LinkService.json("wifi_add_result").put2("ok", ok).put2("why", why);
+        LinkService.pendingWifiResultAt = android.os.SystemClock.uptimeMillis();
+        if (s != null) s.send(LinkService.pendingWifiResult);
     }
 }

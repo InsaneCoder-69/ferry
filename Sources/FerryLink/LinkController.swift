@@ -1522,6 +1522,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "focusstate" { linkLog("test: phone focus \(phoneFocus)") }
             else if c == "focusitems" { linkLog("test: control center items: " + MacFocus.items().joined(separator: " | ") + " → focus \(MacFocus.isOn.map { $0 ? "on" : "off" } ?? "unknown")") }
             else if c == "phoneapp" { session?.send(["t": "show_app"]) }
+            else if c.hasPrefix("phonesettings:") { session?.send(["t": "open_settings", "action": String(c.dropFirst(14))]) }
             else if c.hasPrefix("akey:") { session?.send(["t": "in_key", "k": String(c.dropFirst(5))]) }
             else if c.hasPrefix("atap:") {           // test: atap:x,y (0-1 of the phone screen), a tap over the control service
                 let v = c.dropFirst(5).split(separator: ",").compactMap { Double($0) }
