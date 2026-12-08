@@ -26,7 +26,7 @@ import java.util.concurrent.Executors;
  */
 final class FsServer {
     private static final String TAG = "FerryFs";
-    static final int CHUNK = 256 * 1024;
+    static final int CHUNK = 1024 * 1024;
     private final LinkService link;
     private final ExecutorService ops = Executors.newSingleThreadExecutor();
     private final Map<Integer, RandomAccessFile> writes = new HashMap<>();

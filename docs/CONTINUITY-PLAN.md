@@ -236,6 +236,13 @@ when the port loses the data with the cable in, says once (at most every 15 min)
   Also verified: 60 MB and 200 MB to the phone over the cable, 15–15.8 MB/s, checksums identical.
 
 - 3.1 ~~realme's install scan blocks Ferry's silent update~~ fixed (0.4.27–0.4.37): Ferry presses "Continue installation" on the scan itself and the new copy closes the "Installed" screen; 8 updates in a row over Wi-Fi and the cable with no tap (7 s each). 0.4.37: only the new copy may press Back (the old one could hit the scan screen before its button showed).
+- 3.7 Cable link speed (2026-12-08 19:05, 0.4.43). Phone → Mac 21 → 26–32 MB/s: the Mac now reads a whole frame per USB
+  read (was 64 KB pieces). Mac → phone stays ~15 MB/s: Android's accessory driver (f_accessory, this kernel 6.1)
+  gives the phone at most 16 KB per read, one read at a time; a bigger read buffer and 1 MB chunks were tried and
+  change nothing. The phone's file mode (MTP) does 40–44 MB/s because its kernel driver moves big blocks itself.
+  Next step to 40 MB/s to the phone: send big files over file mode (MTP) when on the cable. Not built yet: each switch
+  re-enumerates the phone, which drops the cable on the current A-to-C cable (3.6); build it with the C-to-C cable.
+  All runs 200 MB each way, SHA-256 identical.
 - 3.2 Wi-Fi transfer speed is the network (2.4 GHz home Wi-Fi ≈ 1.5–2.3 MB/s); cable mode (0.1) fixes it.
 - 3.3 ~~Reconnect after the Mac app restarts can take up to ~25 s~~ fixed: UDP wake, ~1 s.
 - 3.4 Cable drops overnight. (2026-12-08: the "accessory lockout" explanation below turned out wrong or at most
