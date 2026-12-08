@@ -711,6 +711,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if incomingPhoto.remove(id) != nil { photos?.received(f.1); return }
             post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
         case "mirror_state": mirror?.phoneState(m)
+        case "hotspot_state":
+            let on = m["on"] as? Bool ?? false
+            linkLog("hotspot: phone reports it is \(on ? "on" : "off")")
+            if !on, hotspotJoin == nil { post(id: "hotspot", title: "Phone hotspot is off", body: "This Mac stays on its usual Wi-Fi.") }
         case "camera_state": camera?.phoneState(m)
         case "call": callState(m); if m["state"] as? String == "ringing", isViewLoadedHub { hub.note("Incoming call: " + ((m["name"] as? String) ?? (m["number"] as? String) ?? "unknown")) }
         case "wifi_add_result":
@@ -1194,25 +1198,53 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     @objc func joinHotspot() {
-        var creds = HotspotJoin.saved()
-        if creds == nil || NSEvent.modifierFlags.contains(.option) {
+        if hotspotGateway != nil || onPhoneHotspot { return leaveHotspot() }      // the same tile/menu item leaves it again
+        let ask = NSEvent.modifierFlags.contains(.option)
+        // macOS may ask for the Mac's password before Ferry can read the saved hotspot password: read it off the
+        // main thread so Ferry never freezes behind that prompt.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let saved = HotspotJoin.saved()
+            DispatchQueue.main.async { self.joinHotspotWith(saved: saved, ask: ask) }
+        }
+    }
+    func joinHotspotWith(saved: (ssid: String, password: String)?, ask: Bool) {
+        var creds = saved
+        if creds == nil, UserDefaults.standard.string(forKey: HotspotJoin.defaultsKey) != nil, !ask {
+            linkLog("hotspot: the saved password couldn't be read (macOS keychain prompt refused or not answered)")
+        }
+        if creds == nil || ask {
             NSApp.activate(ignoringOtherApps: true)
             guard let (ssid, pw) = HotspotJoin.askCredentials(defaultSSID: creds?.ssid ?? phoneName), !ssid.isEmpty else { return }
             HotspotJoin.save(ssid: ssid, password: pw)
             creds = (ssid, pw)
         }
         guard let (ssid, pw) = creds else { return }
-        if let i = HotspotJoin.wifiInterface(), HotspotJoin.currentSSID(interface: i) == ssid {
-            return post(id: "hotspot", title: "Already on \(ssid)", body: "This Mac is using your phone's hotspot.")
-        }
         session?.send(["t": "hotspot_prompt"])
         post(id: "hotspot", title: "Turn on your phone's hotspot", body: "Ferry joins \(ssid) as soon as it appears (up to 2 minutes).")
         let j = HotspotJoin()
         hotspotJoin = j
         j.join(ssid: ssid, password: pw, timeout: 120, log: { linkLog("hotspot: " + $0) }) { [weak self] ok, msg in
             self?.hotspotJoin = nil
+            if ok { self?.hotspotGateway = HotspotJoin.defaultGateway() }
             self?.post(id: "hotspot", title: ok ? "Connected to \(ssid)" : "Couldn't join \(ssid)", body: msg)
         }
+    }
+
+    /// The Mac is on the phone's hotspot right now.
+    var onPhoneHotspot: Bool {
+        guard let want = UserDefaults.standard.string(forKey: "hotspotSSID"), !want.isEmpty, let i = HotspotJoin.wifiInterface() else { return false }
+        if HotspotJoin.currentSSID(interface: i) == want { return true }
+        // Recent macOS hides Wi-Fi names, so also: this Mac's router is the phone (or the router it had right after joining).
+        guard let gw = HotspotJoin.defaultGateway() else { return false }
+        return gw == session?.peerHost || gw == hotspotGateway
+    }
+    var hotspotGateway: String?
+    /// Done with the hotspot: the phone turns it off (saves its battery and data) and the Mac goes back to its usual Wi-Fi.
+    @objc func leaveHotspot() {
+        hotspotJoin = nil; hotspotGateway = nil
+        session?.send(["t": "hotspot_stop"])
+        linkLog("hotspot: asked the phone to turn its hotspot off")
+        post(id: "hotspot", title: "Leaving the phone's hotspot", body: "The phone turns it off; this Mac goes back to its usual Wi-Fi.")
     }
 
     // MARK: Wi-Fi control (adb)
@@ -1506,6 +1538,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 let v = c.dropFirst(7).split(separator: ",").compactMap { Double($0) }
                 if v.count == 2 { m.testAdbTap(v[0], v[1]) }
             }
+            else if c == "hotspotjoin" { joinHotspot() }
+            else if c == "hotspoton" { linkLog("hotspot test: on=\(onPhoneHotspot) gw=\(HotspotJoin.defaultGateway() ?? "nil") peer=\(session?.peerHost ?? "nil")") }
+            else if c == "hotspotleave" { leaveHotspot() }
             else if c == "hotspotprompt" { session?.send(["t": "hotspot_prompt"]) }
             else if c == "hotspotssid" { let i = HotspotJoin.wifiInterface(); linkLog("hotspot test: if=\(i ?? "nil") ssid=\(i.flatMap { HotspotJoin.currentSSID(interface: $0) } ?? "nil")") }
             else if c == "qsaccept" || c == "qsdecline", let id = lastQuickShare { quickShare.respond(id, accept: c == "qsaccept") }
@@ -1774,7 +1809,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let ws = NSMenuItem(title: "Share This Mac's Wi-Fi with Phone", action: session != nil ? #selector(shareWifi) : nil, keyEquivalent: ""); ws.target = self
         ws.toolTip = "Saves the Wi-Fi network this Mac is on (name and password) on your phone, so it joins by itself."
         m.addItem(ws)
-        let hs = NSMenuItem(title: "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
+        let hs = NSMenuItem(title: hotspotGateway != nil ? "Leave Phone Hotspot" : "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
         hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
         m.addItem(hs)
         let wi = NSMenuItem(title: wiredMenuTitle, action: #selector(toggleWired), keyEquivalent: ""); wi.target = self

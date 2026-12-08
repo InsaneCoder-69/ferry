@@ -9,7 +9,7 @@ import Security
 /// never a shell string. This file logs nothing itself: callers pass a log closure.
 final class HotspotJoin {
 
-    private static let defaultsKey = "hotspotSSID"
+    static let defaultsKey = "hotspotSSID"
     private static let keychainService = "io.github.ferry-mtp.hotspot"
     private static let networksetupPath = "/usr/sbin/networksetup"
 
@@ -99,6 +99,19 @@ final class HotspotJoin {
                 let device = text.dropFirst("Device:".count).trimmingCharacters(in: .whitespaces)
                 return device.isEmpty ? nil : device
             }
+        }
+        return nil
+    }
+
+    /// This Mac's default router address (from `route -n get default`), or nil.
+    static func defaultGateway() -> String? {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/sbin/route"); p.arguments = ["-n", "get", "default"]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
+        for line in out.components(separatedBy: .newlines) {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("gateway:") { let g = t.dropFirst(8).trimmingCharacters(in: .whitespaces); return g.isEmpty ? nil : g }
         }
         return nil
     }

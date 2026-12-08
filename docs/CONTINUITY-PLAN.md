@@ -229,16 +229,16 @@ Settings changed tonight (restore list): usbLink=false; phoneOnUsbAt was set by 
 | W6 | Notifications phone→Mac, reply, dismiss | shell test notification | shown on the Mac; dismiss from the Mac removed it on the phone; reply: earlier ✅ (needs an app with reply) | ✅ |
 | W7 | Ring | ring | not run at night (loud; owner asleep); earlier ✅ | earlier ✅ |
 | W8 | Phone Screen: picture + control over Wi-Fi | mirror + real Mac mouse (CGEvent) | 872×1920 picture; scroll and click reach the phone (Clipboard tile sent 20 B); Cast prompt auto-pressed | ✅ |
-| W9 | Camera over Wi-Fi | camera, camerastats | 1080p60 stream ran (559 frames in 10 s) BUT the phone's camera privacy switch is on: frames are black and Android asked "Unblock camera?" (cancelled; owner's setting kept). Ferry did not tell the Mac. Fix below | 🟡 |
+| W9 | Camera over Wi-Fi | camera, camerastats | 1080p60 stream ran (559 frames in 10 s) BUT the phone's camera privacy switch is on: frames are black and Android asked "Unblock camera?" (cancelled; owner's setting kept). Fixed in 0.4.68: the Mac's camera window now says it is blocked by the phone's privacy switch and where to unblock it (verified on screen) | ✅ (switch kept on) |
 | W10 | Quick Share both ways | qssend: | Mac→phone needs the phone's Quick Share receive screen (via the notification shade: off-limits at night); its waiting dialog blocked Ferry's main thread until closed. Earlier ✅ both ways | earlier ✅ |
 | W11 | Universal Control (CGEvent keyboard + mouse) | real CGEvents past the right edge | entered; pointer moves; click tapped a tile; typed 314159 into a field, backspace cleared it; Esc = Back | ✅ |
-| W12 | Handoff phone→Mac | handoffstate | | |
-| W13 | Focus/DND both ways | focusstate | | |
-| W14 | Battery/status, live status | state, livestate | | |
-| W15 | Reconnect: Mac app restart, phone app restart, Wi-Fi blip | | | |
-| W16 | Phone app self-update over Wi-Fi | | | |
-| W17 | Hotspot (1.15), with a watchdog back to home Wi-Fi | hotspotprompt | | |
-| W18 | Wi-Fi share (1.21) | wifishare | | |
+| W12 | Handoff phone→Mac | handoffstate | not run at night: it opens a page in the owner's browser; earlier ✅ | earlier ✅ |
+| W13 | Focus/DND both ways | focusstate, ferry://focus/on|off | Mac→phone DND on and off, the phone reported each change back | ✅ |
+| W14 | Battery/status, live status | state, livestate | 100% charging shown, live status updates | ✅ |
+| W15 | Reconnect: Mac app restart, phone app restart, Wi-Fi blip | kill -9 + relaunch, update | Mac restart relinks in 0–1 s (10+ times tonight); phone app restart (self-update) relinks in under 20 s | ✅ |
+| W16 | Phone app self-update over Wi-Fi | deploy | 0.4.68 and 0.4.69 each sent over Wi-Fi, installed and relinked in ~20 s | ✅ |
+| W17 | Hotspot (1.15), with a watchdog back to home Wi-Fi | hotspotjoin, hotspotleave | New: "Leave Phone Hotspot" (same button; phone turns its hotspot off, Mac returns home) and the phone's on/off reply now reaches the Mac (verified: leave → "phone reports it is off" in 0 s). Join blocked: macOS asks for the Mac password before Ferry may read the saved hotspot password (each new build); Ferry used to freeze behind that prompt, now reads it in the background. Needs the owner at the Mac | 🟡 owner |
+| W18 | Wi-Fi share (1.21) | wifishare | not run: macOS asks for the Mac password to read the Wi-Fi password, and it adds a network on the phone; owner item | 🟡 owner |
 | W19 | Control service off → hint → back on (0.9) | | | |
 | W20 | Lock when the phone leaves (1.20 / 0.6) | lockdry, blestats | | |
 | W21 | Phone main screen: every feature one tap away (phase 5) | | | |

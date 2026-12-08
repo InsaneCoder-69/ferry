@@ -391,6 +391,12 @@ public class CameraService extends Service {
 
     static void stop(String why) { CameraService c = instance; if (c != null) { c.reason = why; c.stopSelf(); } }
 
+    /** The privacy switch blocks the camera: the picture is black until the person unblocks it on the phone. */
+    static void privacyBlocked() {
+        CameraService c = instance;
+        if (c != null) c.send(LinkService.json("camera_state").put2("state", "blocked"));
+    }
+
     private void send(LinkService.JSONX m) { LinkService s = LinkService.instance; if (s != null) s.send(m); }
 
     @Override public void onDestroy() {

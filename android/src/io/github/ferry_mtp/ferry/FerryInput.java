@@ -130,6 +130,7 @@ public class FerryInput extends AccessibilityService {
             }
         }
         if (getPackageName().equals(String.valueOf(e.getPackageName()))) return;
+        if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && CameraService.instance != null) cameraPrivacyCheck(e);
         if (looksLikeCopy(e)) pullClipSoon();
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
         if (now < expectHotspotUntil) { h.removeCallbacks(hotspot); h.postDelayed(hotspot, 250); }
@@ -433,11 +434,12 @@ public class FerryInput extends AccessibilityService {
     // ------------------------------------------------------------------ hotspot from the Mac
 
     /** Android lets no app switch the hotspot on, so Ferry does what a finger would: Settings → hotspot → on. */
-    static void hotspotOn(android.content.Context c) {
+    static void hotspotOn(android.content.Context c) { hotspotSet(c, true); }
+    static void hotspotSet(android.content.Context c, boolean on) {
         if (instance == null) { log("hotspot: control service off, asking on the phone"); return; }
         if (c.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) log("hotspot: phone is locked, Settings opens after unlock");
         instance.switchPattern = java.util.regex.Pattern.compile("(?i).*hotspot.*");
-        instance.switchName = "hotspot"; instance.onlySwitch = false; instance.switchWant = true; instance.tether = false;
+        instance.switchName = "hotspot"; instance.onlySwitch = false; instance.switchWant = on; instance.tether = false;
         expectHotspotUntil = SystemClock.uptimeMillis() + 15_000;
         instance.hotspotSteps = 0;
     }
@@ -808,6 +810,35 @@ public class FerryInput extends AccessibilityService {
 
     // ------------------------------------------------------------------ buttons and typing
 
+    private long privacyToldAt;
+    /** AOSP shows SensorUseStartedActivity ("Unblock camera?") when an app uses a camera the privacy switch blocks;
+     *  the app then gets black frames. Matched by class name (all Android 12+) or, failing that, a System UI window that
+     *  mentions the camera while ours is starting. */
+    private void cameraPrivacyCheck(AccessibilityEvent e) {
+        String cls = String.valueOf(e.getClassName()), pkg = String.valueOf(e.getPackageName());
+        boolean match = cls.contains("SensorUseStarted") || cls.contains("SensorPrivacy");
+        if (!match && pkg.contains("systemui")) {
+            log("camera: System UI window while the camera runs: " + cls);
+            for (CharSequence c : e.getText()) if (c != null && c.toString().toLowerCase(java.util.Locale.ROOT).contains("camera")) { match = true; break; }
+        }
+        if (!match) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - privacyToldAt < 10_000) return;
+        privacyToldAt = now;
+        log("camera: the phone's camera privacy switch blocks the camera (" + cls + ")");
+        CameraService.privacyBlocked();
+    }
+
+    private long noFieldAt;
+    /** Typing from the Mac with no text box selected on the phone: say so once, instead of dropping keys silently. */
+    private void noField() {
+        long now = SystemClock.uptimeMillis();
+        if (now - noFieldAt < 4000) return;
+        noFieldAt = now;
+        android.widget.Toast.makeText(this, "Click a text box on the phone first", android.widget.Toast.LENGTH_SHORT).show();
+        log("input: typing with no text box selected (hint shown)");
+    }
+
     static void key(String k) {
         FerryInput f = instance;
         if (f != null) f.h.post(() -> f.onKey(k));
@@ -824,7 +855,7 @@ public class FerryInput extends AccessibilityService {
             default: break;
         }
         AccessibilityNodeInfo n = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        if (n == null) return;
+        if (n == null) { if (!k.equals("enter")) noField(); return; }
         switch (k) {
             case "enter":
                 if (!n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) insert(n, "\n");
@@ -857,7 +888,7 @@ public class FerryInput extends AccessibilityService {
         if (f != null) f.h.post(() -> {
             lastMacInput = SystemClock.uptimeMillis();
             AccessibilityNodeInfo n = f.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (n != null) f.insert(n, s);
+            if (n != null) f.insert(n, s); else f.noField();
         });
     }
 

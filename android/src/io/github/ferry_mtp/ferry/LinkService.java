@@ -611,6 +611,12 @@ public class LinkService extends Service implements Link.Listener {
                 else HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
+            case "hotspot_stop": main.post(() -> {        // the Mac is done with the hotspot
+                if (!HotspotHelper.isHotspotOn(this)) { send(json("hotspot_state").put2("on", false)); return; }
+                if (!FerryInput.on()) { FerryInput.log("hotspot: control service off; turn the hotspot off on the phone"); return; }
+                FerryInput.hotspotSet(this, false);
+                openFromBackground(HotspotHelper.settingsIntent(this), 104);
+            }); break;
             case "camera_ctl": { CameraService cs = CameraService.instance; if (cs != null) cs.control(m); break; }
             case "camera_start": CameraService.wantRes = m.optInt("res", 1080); CameraService.wantFps = m.optInt("fps", 30);
                 main.post(() -> askCamera(m.optBoolean("front", false), m.optString("cam", null), (float) m.optDouble("zoom", 0))); break;
