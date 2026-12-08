@@ -21,6 +21,49 @@ platform (what we do instead is written next to it).
 | 0.9 | Recover the control service when Android turns it off (force-stop) | 🟡 (0.4.6) |
 | 0.10 | Closing a window ends its work: mirror lets go after 5 idle min (reopen 0.31 s, no prompt), camera released at once, quitting the Mac app stops everything and hands USB back | ✅ 0.4.7–0.4.10 |
 
+## 0b. The owner's goals and bug reports, from every session (Dec 5–8), with status
+
+Collected 2026-12-08 from all nine Ferry chats. ✅ done and verified · 🟡 done, not fully verified · 🔴 open · ⛔ platform.
+
+Goals
+| Goal (owner's words, shortened) | Status |
+|---|---|
+| A "100% replica" of iPhone↔Mac Continuity; after pairing, never touch the phone | 🟡 tracked in sections 0–1 |
+| Zero bugs in both apps, every feature end to end, both ways, Wi-Fi and cable, tested as a real user | 🟡 ledger in 2b–2d |
+| Phases: 1 build, 2 test, 3 fix all at once, 4 rigorous real-world tests (the priority), 5 UI/UX | 🟡 phase 4 partly run |
+| Real users: Wi-Fi only, no USB debugging; but cable first when plugged in | ✅ (0.1, 0.2) |
+| Tiny apps: Mac ≤ 5 MB, Android ≤ 7–8 MB, light on RAM | ✅ 3.1 MB / 107 KB |
+| Works with any Android brand | 🔴 only realme tested (0.7) |
+| Mirroring: Mac controls the phone, no cast prompt ever, ≥ 60 fps, low latency, touch like real touch | ✅ picture 72–90 fps, no prompt; 🟡 control feel |
+| Use a locked phone from the Mac: PIN typed on the Mac, phone screen stays dark (phone in another room) | 🟡 / ⛔ (1.3): Android stops capture on lock; PIN on Mac built, untested with a real PIN |
+| Hotspot turns on by itself and the Mac joins | 🟡 (1.15) not run end to end (moves the Mac off home Wi-Fi) |
+| Continuity Camera with every control, any lens, wired or not | ✅ (1.8) |
+| Transfer progress on the phone, in the Ferry window and in the notch | ✅ (1.7) |
+| Universal Control | ✅ (1.17); real keyboard by hand still to try |
+| No repeated notifications | ✅ (1.4) |
+| Notch island: native-feeling, not jumpy, text not cut, instant hover response | ✅ (Dec 5 fixes) |
+| Wired Internet: phone's internet over the cable, any Android, one tap, lossless RNDIS translator | ✅ verified 10:27 (2d) |
+| Wired Internet password box says why the password is needed | 🔴 the new text not yet seen on screen |
+| One main screen where every feature is one click away, on the Mac and on the phone | 🟡 hub built; phase 5 polish |
+| Open source on GitHub, easy install, README with every feature | 🟡 repo public at 7f664fc; continuity work not pushed (owner's OK needed) |
+| Fresh-install test: delete both apps, reinstall, pair from scratch, test every feature | 🔴 not run (it unpairs the owner's phone; needs OK) |
+
+Bugs the owner reported
+| Report | Status |
+|---|---|
+| Mac didn't control the phone in mirroring; cast prompt kept coming back | ✅ (control service; force-stop turns it off: 0.9) |
+| Black screen after unlocking; stuck when unlocking from the phone | ✅ 35610e9 (share restarts after unlock) |
+| Unlocking from the Mac lights the real phone | 🟡 6193dbf: wakes dimmed then dark; untested with a real PIN |
+| Same notifications again and again | ✅ |
+| Hotspot doesn't work, no auto | 🟡 see above |
+| Camera lacks controls and camera choice | ✅ |
+| Google Play Protect blocks the install | ✅ silent self-update presses through realme's scan (3.1) |
+| Phone app quits when Wired Internet is tapped; tethering not turned on by itself | ✅ 0.4.40 (right switch, Back only in Settings) |
+| Wired Internet: with the hotspot off the Mac lost internet after a while | 🟡 traced to the cable drops (3.6, hardware suspect); Ferry now falls back to Wi-Fi cleanly; long run on the C-to-C cable still to do |
+| USB drops / "the USB bug" | 🟡 3.5 fixed; 3.6 waits for the C-to-C cable |
+| Storage bar draggable; island too jumpy, slow on hover, text cut | ✅ (Dec 5) |
+| "Can't open realme … 0x13" in file transfer; access not automatic after reconnect | ✅ (Dec 5) |
+
 ## 1. Feature parity with Continuity
 
 | # | Apple feature | Ferry | Status |
