@@ -165,10 +165,20 @@ public final class Session {
 
     // MARK: handshake (Mac side)
 
+    private var staleSkipped = 0
     func handshake1(_ body: Data) {
         guard let m = json(body), m["v"] as? Int == 1, let mode = m["mode"] as? String,
               let id = m["id"] as? String, let ekB64 = m["ek"] as? String,
-              var ekPhone = Data(base64Encoded: ekB64), ekPhone.count == 32 else { return reject("bad hello") }
+              var ekPhone = Data(base64Encoded: ekB64), ekPhone.count == 32 else {
+            // On the cable a frame left over from the phone's previous session can come first (it was in flight when
+            // the cable was reopened); the phone sends a fresh hello right behind it, so skip it rather than give up.
+            if conn.kind == "usb", staleSkipped < 32 {
+                staleSkipped += 1
+                if staleSkipped == 1 { linkLog("usb: skipping a leftover frame before the phone's hello") }
+                return readFrame { [weak self] b in self?.handshake1(b) }
+            }
+            return reject("bad hello")
+        }
         peerId = id; peerName = m["name"] as? String ?? "Android"
         let eph = Curve25519.KeyAgreement.PrivateKey()
         let ekMac = eph.publicKey.rawRepresentation
@@ -199,7 +209,7 @@ public final class Session {
         writeFrame(encode(["v": 1, "id": server.macId, "name": server.macName,
                            "ek": ekMacWire.base64EncodedString(),
                            "auth": LinkCrypto.hmac(kAuth, "mac", t).base64EncodedString()]))
-        readFrame { [weak self] b in
+        let finish: (Data) -> Void = { [weak self] b in
             guard let self else { return }
             guard let a = self.json(b)?["auth"] as? String, let got = Data(base64Encoded: a),
                   LinkCrypto.equal(got, LinkCrypto.hmac(kAuth, "phone", t)) else { return self.close("phone auth failed") }
@@ -215,6 +225,15 @@ public final class Session {
             self.server.onSession?(self)
             if !self.server.holdNewSessions { self.readLoop() }
         }
+        helloBody = body
+        readFrame { [weak self] b in self?.handshake2(b, 0, finish) }
+    }
+
+    private var helloBody = Data()
+    private func handshake2(_ b: Data, _ repeats: Int, _ finish: @escaping (Data) -> Void) {
+        // The phone re-sends the same hello when the cable was reopened under it; skip the copy.
+        if b == helloBody, repeats < 5 { return readFrame { [weak self] b2 in self?.handshake2(b2, repeats + 1, finish) } }
+        finish(b)
     }
 
     func reject(_ why: String) {
