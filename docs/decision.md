@@ -137,3 +137,8 @@ Status: **in force** · **planned** (agreed, not built) · **replaced** (kept fo
   - Never press Back on System UI's pop-up after picking: on realme that cancels the choice. Only a Settings page is closed with Back; the shade is put away once the phone is really in file mode.
   - Ferry looks every half second while waiting (the pop-up sends no event Ferry hears) and searches every window, not only the focused one.
 - Also: a send cut off by a connection change is sent again (up to 3 times, within 2 min); a File transfer the person picks on the phone is kept (rest on Wi-Fi) until the phone is unplugged; the phone app removes its own half-files left from a crash at start-up; no fast lane while another send runs on the cable.
+- 2026-12-08 21:22 **The person's own File transfer pick, checked by hand (phone 0.4.57-0.4.58):** the owner tapped "File transfer": kept, everything else on Wi-Fi, the Mac copying over file mode. Then "Charging only": back on the cable link in 12 s. Fixes it took:
+  - The phone's "File transfer was picked" message used to die with the cable (Wi-Fi not up yet), so the Mac undid the pick 10 s later. The phone now remembers the pick and repeats it on every new session.
+  - In File transfer, Android keeps listing Ferry's old accessory, and the phone retried the cable handshake 20 times in 40 s. It now waits for the next mode change instead.
+  - `scripts/bundle.sh` rebuilds the phone app when its sources are newer than the APK. A stale APK labelled with the new version made the Mac send an old phone app as an update.
+  - Fast lane re-run after this: 1 GB at 36.9 MB/s, hashes identical, cable link back in 8 s, a single retry instead of 20.
