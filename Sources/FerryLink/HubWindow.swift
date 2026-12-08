@@ -149,9 +149,9 @@ final class HubWindowController: NSWindowController {
         TransferBoard.shared.hubFinish = { [weak self] ok, t in
             guard let self else { return }
             self.transferBar.doubleValue = 1
-            self.transferTitle.stringValue = (ok ? "✓ " : "⚠︎ ") + t
+            self.transferTitle.stringValue = (ok ? "✓ " : "⚠︎ ") + (t.isEmpty ? "Done" : t)
             self.transferDetail.stringValue = ""
-            self.note(t)
+            if !t.isEmpty { self.note(t) }      // empty: Ferry's own phone app update (Recent already says "Updating Ferry")
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                 if TransferBoard.shared.isBusy == false { self?.transferRow.isHidden = true; self?.fitWindow() }
             }
@@ -171,6 +171,7 @@ final class HubWindowController: NSWindowController {
         let doc = FlippedView(); doc.translatesAutoresizingMaskIntoConstraints = false
         stack.translatesAutoresizingMaskIntoConstraints = false; doc.addSubview(stack)
         scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false; scroll.contentInsets = NSEdgeInsetsZero     // the stack already leaves room for the title bar
         scroll.documentView = doc
         NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo: doc.topAnchor), stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
                                      stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor), stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),

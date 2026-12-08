@@ -111,6 +111,9 @@ final class FsServer {
                     if (m.optBoolean("trunc")) w.setLength(off);
                     w.seek(off);
                     closeWrite(req);
+                    // A write re-sent after a cable ↔ Wi-Fi hand-over: the old session's handle to the same file never
+                    // got its end. Close it (its bytes are written again by this one).
+                    for (Integer id : new java.util.ArrayList<>(writePaths.keySet())) if (f.getPath().equals(writePaths.get(id))) closeWrite(id);
                     writes.put(req, w); writePaths.put(req, f.getPath());
                     break;
                 }
