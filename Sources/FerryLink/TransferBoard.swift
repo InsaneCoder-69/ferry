@@ -104,13 +104,13 @@ public final class TransferBoard {
 
     private func finishBatch() {
         let n = okFiles, f = failed, toPhone = batchToPhone
-        if batchQuiet && f == 0 { return }
+        let quiet = batchQuiet && f == 0       // the phone app update: end the progress, but no "Sent 1 file" line
         let what = n == 1 ? "1 file" : "\(n) files"
         let title = f > 0 ? (n > 0 ? "\(what) done, \(f) failed" : (f == 1 ? "Transfer failed" : "\(f) transfers failed"))
                           : (toPhone ? "Sent \(what) to the phone" : "Received \(what) from the phone")
         DispatchQueue.main.async {
             self.onFinish?(f == 0, title)
-            self.hubFinish?(f == 0, title)
+            self.hubFinish?(f == 0, quiet ? "" : title)
         }
     }
 

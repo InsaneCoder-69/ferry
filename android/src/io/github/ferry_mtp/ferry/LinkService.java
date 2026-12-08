@@ -388,6 +388,7 @@ public class LinkService extends Service implements Link.Listener {
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
         send(json("cameras").put2("list", CameraService.list(this)));
+        FerryInput.log("setup: restricted settings " + (restrictedSettings(this) ? "still needed" : "allowed") + ", control service " + (FerryInput.on() ? "on" : "off"));
         sendLock();
         if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
         main.post(this::startCalls);
@@ -523,7 +524,7 @@ public class LinkService extends Service implements Link.Listener {
                             .setSmallIcon(android.R.drawable.ic_menu_share)
                             .setContentTitle(prefs(this).getString("macName", "Your Mac") + " shared Wi-Fi “" + m.optString("ssid") + "”")
                             .setContentText("Tap to save it on this phone").setAutoCancel(true).setTimeoutAfter(120_000)
-                            .setContentIntent(PendingIntent.getActivity(this, 9, go, PendingIntent.FLAG_IMMUTABLE)).build());
+                            .setContentIntent(PendingIntent.getActivity(this, 10, go, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build());
                     openFromBackground(go, WIFI_ADD);
                 });
                 break;

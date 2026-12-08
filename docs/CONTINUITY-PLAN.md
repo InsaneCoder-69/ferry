@@ -68,6 +68,8 @@ Bugs the owner reported
 
 ## 1. Feature parity with Continuity
 
+Wall reasons (1.9–1.13, 1.20) are from Apple's and Android's documented behaviour as known to us, not re-proved on this Mac.
+
 | # | Apple feature | Ferry | Status |
 |---|---------------|-------|--------|
 | 1.1 | iPhone Mirroring: picture, mouse, keyboard, scroll, gestures | Phone Screen | ✅ picture, 🟡 control |
@@ -253,11 +255,14 @@ when the port loses the data with the cable in, says once (at most every 15 min)
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
   session, reads asked again (also when the phone answers "link gone"), requests between sessions wait up to 15 s. Cuts at 1,
   2, 4, 5, 7 and 9 s into a 100 MB upload: all identical; a cut mid 200 MB download: identical.
-  Also: the Mac's cable handshake looks past the misaligned tail of the phone's cut-off session for its hello instead of
-  failing "bad length" and sitting ~20 s on Wi-Fi (built, not yet seen working: the cable dropped first, 3.6).
+  Re-run 22:53 on the cable after the port came back (Mac + phone 0.4.63): cuts at 3, 7, 7 and 9 s into a 100 MB upload and two
+  cuts mid 200 MB download, 6/6 identical, no decrypt errors. The Mac's cable handshake now looks past the misaligned tail of
+  the phone's cut-off session (found the hello after 114 688 and 179 712 leftover bytes) instead of failing "bad length" and
+  sitting ~20 s on Wi-Fi: the download cut finished in 9.9 s (was 27 s). Phone 0.4.63 also closes a write handle left by the old
+  session when the write is re-sent.
 - 3.9 🔴 open, seen once: "decrypt: authenticationFailure" on an established cable session (12-08 22:11:40), right after a cut
   during an upload when the Wi-Fi and cable sessions opened in the same second; the link recovered by itself. Not reproduced in
-  10 more cuts. Next: run the cut loop for an hour once the cable is steady.
+  16 more cuts. Next: run the cut loop for an hour once the cable is steady.
 - 3.10 ~~Universal Control's pointer stayed on the phone~~ fixed (phone 0.4.59, the owner confirmed it went): when the Mac app was
   killed while the pointer showed, the phone never heard "hide". Now the pointer goes with the link, and after 1 min idle.
 

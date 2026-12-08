@@ -278,7 +278,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     /// When the phone was last on this Mac's USB (any mode): a blocked port with a charger only is not our business.
-    private var phoneOnUsbAt = Date.distantPast
+    /// Kept across launches: after a restart with the port still dead, the "re-plug" note must still show.
+    private var phoneOnUsbAt = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "phoneOnUsbAt")) {
+        didSet { if phoneOnUsbAt.timeIntervalSince(oldValue) > 60 { UserDefaults.standard.set(phoneOnUsbAt.timeIntervalSince1970, forKey: "phoneOnUsbAt") } }
+    }
     private var gateNoted = false
     private var normalModeSince: Date?
     private var normalModeSig = ""
@@ -1410,6 +1413,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if let t = img.tiffRepresentation, let b = NSBitmapImageRep(data: t) {
                     try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: String(c.dropFirst(8))))
                 }
+            }
+            else if c == "hubgeom", let w = hub.window, let sc = w.contentView as? NSScrollView {        // test: window vs content
+                linkLog("hub: window \(Int(w.frame.height)) content \(Int(sc.contentView.bounds.height)) doc \(Int(sc.documentView?.fittingSize.height ?? 0)) visibleTop \(Int(sc.documentVisibleRect.minY)) inset \(Int(sc.contentInsets.top))")
             }
             else if c.hasPrefix("needsdemo:") { let t = String(c.dropFirst(10)); fastLaneAsk = t.isEmpty ? nil : t }      // test: the hub's "Needs you" box
             else if c == "blestats" { linkLog("ble stats: state=\(ble.state) near=\(ble.isNear().map { "\($0)" } ?? "nil") lastSeen=\(ble.lastSeen.map { "\(Int(-$0.timeIntervalSinceNow))s ago" } ?? "never")") }
