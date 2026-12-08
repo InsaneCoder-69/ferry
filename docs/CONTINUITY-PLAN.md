@@ -182,8 +182,11 @@ when the port loses the data with the cable in, says once (at most every 15 min)
   Tried 10:53: a 1 s USB keepalive (GET_STATUS every second, ~/Ferry-backups/usb-keepalive) did not help: the port
   dropped after 187 checks (~3 min), eof2 kept rising. So it isn't idle power-down either; the cable stays the suspect.
 
-- 3.5 Cable handshake race after wake/unlock: the Mac and the phone both retry at once (two readers on one
-  accessory, "bad hello"); settles in ~5 min. Fix: one side retries, the other waits.
+- 3.5 ~~Cable handshake race after wake/unlock~~ fixed (0.4.41, 2026-12-08 18:45): when the Mac reopened the cable
+  mid-handshake the phone kept waiting for an answer to a hello the new reader never saw, and a frame left over from the
+  old session made the Mac reject ("bad hello"). Now the phone re-sends the same hello on a reopen, and the Mac skips a
+  repeated hello and leftover frames before it. Verified: 8 Mac-app kill/relaunch cycles on the cable, each back on USB in
+  1–2 s, one leftover frame skipped, 0 rejects. Not yet re-run: the wake/unlock case itself.
 
 - 3.1 ~~realme's install scan blocks Ferry's silent update~~ fixed (0.4.27–0.4.37): Ferry presses "Continue installation" on the scan itself and the new copy closes the "Installed" screen; 8 updates in a row over Wi-Fi and the cable with no tap (7 s each). 0.4.37: only the new copy may press Back (the old one could hit the scan screen before its button showed).
 - 3.2 Wi-Fi transfer speed is the network (2.4 GHz home Wi-Fi ≈ 1.5–2.3 MB/s); cable mode (0.1) fixes it.

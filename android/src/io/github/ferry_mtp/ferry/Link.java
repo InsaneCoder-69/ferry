@@ -68,17 +68,25 @@ final class Link {
 
     private void handshake(String phoneId, String phoneName, String code, byte[] lt) throws Exception {
 
+        // On the cable the Mac may reopen its end while we wait (it says so with a zero-length frame): its new reader may
+        // never have seen our hello, so send the same hello again (same key: an answer to either copy is valid, and the
+        // Mac skips a repeated copy) instead of waiting for an answer that can't come.
         KeyPair eph = LinkCrypto.newEphemeral();
         byte[] ekPhone = LinkCrypto.rawPublic(eph);
-        JSONObject hello = new JSONObject()
+        byte[] helloBytes = new JSONObject()
                 .put("v", 1).put("mode", code != null ? "pair" : "resume")
                 .put("id", phoneId).put("name", phoneName)
-                .put("ek", Base64.encodeToString(code != null ? LinkCrypto.mask(ekPhone, code, "pw-p2m") : ekPhone, Base64.NO_WRAP));
-        writeFrame(hello.toString().getBytes(StandardCharsets.UTF_8));
-
-        if (sock != null) sock.setSoTimeout(8000);
-        byte[] first = readFrame();
-        while (first == REOPENED) first = readFrame();
+                .put("ek", Base64.encodeToString(code != null ? LinkCrypto.mask(ekPhone, code, "pw-p2m") : ekPhone, Base64.NO_WRAP))
+                .toString().getBytes(StandardCharsets.UTF_8);
+        byte[] first;
+        int restarts = 0;
+        while (true) {
+            writeFrame(helloBytes);
+            if (sock != null) sock.setSoTimeout(8000);
+            first = readFrame();
+            if (first != REOPENED) break;
+            if (++restarts > 5) throw new IOException("the Mac keeps reopening the cable");
+        }
         JSONObject r = new JSONObject(new String(first, StandardCharsets.UTF_8));
         if (r.has("err")) throw new Exception(r.getString("err"));
         byte[] ekMac = Base64.decode(r.getString("ek"), Base64.DEFAULT);
