@@ -32,6 +32,32 @@ public class FerryInput extends AccessibilityService {
     static volatile long expectUsbFilesUntil;
     /** Set when Android asks to confirm a Ferry update the Mac sent. */
     static volatile long expectInstallUntil;
+    static volatile long expectWifiSaveUntil;
+    private static volatile String wifiSaveSsid = "";
+    /** Wi-Fi share: press Save on Android's "Save network?" screen, only when it names the network the Mac sent. */
+    static void expectWifiSave(String ssid) {
+        wifiSaveSsid = ssid; expectWifiSaveUntil = SystemClock.uptimeMillis() + 30_000;
+        FerryInput f = instance; if (f != null) f.h.postDelayed(f.wifiSave, 800);
+    }
+    private final Runnable wifiSave = this::pressWifiSave;
+    private void pressWifiSave() {
+        if (SystemClock.uptimeMillis() > expectWifiSaveUntil || wifiSaveSsid.isEmpty()) return;
+        if (!LinkService.prefs(this).getBoolean("autoSaveWifi", true)) return;
+        String save = settingsText(this, "save", "Save").trim();
+        for (AccessibilityWindowInfo w : getWindows()) {
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root == null || String.valueOf(root.getPackageName()).equals(getPackageName())) continue;
+            if (!mentions(root, wifiSaveSsid)) continue;
+            AccessibilityNodeInfo b = key(root, save);
+            if (b == null && !save.equalsIgnoreCase("Save")) b = key(root, "Save");
+            if (b != null && b.isEnabled()) {
+                boolean ok = selfClick(b);
+                log("wifi share: pressed \"" + b.getText() + "\" on " + root.getPackageName() + ": " + ok);
+                if (ok) { expectWifiSaveUntil = 0; return; }
+            }
+        }
+        h.postDelayed(wifiSave, 500);
+    }
 
     private final Handler h = new Handler(Looper.getMainLooper());
 
@@ -94,6 +120,7 @@ public class FerryInput extends AccessibilityService {
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
         if (now < expectHotspotUntil) { h.removeCallbacks(hotspot); h.postDelayed(hotspot, 250); }
         if (now < expectUsbFilesUntil) { h.removeCallbacks(usbFiles); h.postDelayed(usbFiles, 200); }
+        if (now < expectWifiSaveUntil) { h.removeCallbacks(wifiSave); h.postDelayed(wifiSave, 250); }
         if (now < expectInstallUntil || (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && justUpdated())) { h.removeCallbacks(install); h.postDelayed(install, 150); }
         if (BROWSERS.containsKey(String.valueOf(e.getPackageName()))
                 && (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || t == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) {

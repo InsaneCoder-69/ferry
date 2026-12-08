@@ -675,6 +675,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "mirror_state": mirror?.phoneState(m)
         case "camera_state": camera?.phoneState(m)
         case "call": callState(m); if m["state"] as? String == "ringing", isViewLoadedHub { hub.note("Incoming call: " + ((m["name"] as? String) ?? (m["number"] as? String) ?? "unknown")) }
+        case "wifi_add_result":
+            let ok = m["ok"] as? Bool == true
+            linkLog("wifi share: phone says \(m["why"] as? String ?? "?")")
+            post(id: "wifi", title: ok ? "Wi-Fi saved on \(phoneName)" : "Wi-Fi not saved on \(phoneName)",
+                 body: ok ? "Your phone joins it by itself when it's in range." : "Nothing was changed on the phone (\(m["why"] as? String ?? "cancelled")).")
         case "call_result": if m["ok"] as? Bool == false { post(id: "call", title: "The phone couldn't do that", body: "Allow calls in Ferry on the phone (Phone and Call log permissions).") }
         case "otp":
             guard let code = m["code"] as? String else { return }
@@ -1123,6 +1128,31 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// Android won't let an app switch the hotspot on, so the phone is asked to (a notification, or its settings screen
     /// opened directly), and the Mac joins the network as soon as it appears. Hold ⌥ to re-enter the network details.
+    private let wifiShare = WifiShare()
+    /// Wi-Fi password sharing (1.21): the Mac's current network → saved on the phone.
+    @objc func shareWifi() {
+        guard session != nil else { return post(id: "wifi", title: "Phone not connected", body: "Connect your phone to share Wi-Fi with it.") }
+        wifiShare.current { [weak self] ssid, sec in
+            RunLoop.main.perform(inModes: [.common]) {           // modals from the run loop, never a main-queue block
+                guard let self else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                var net: (String, String)?
+                if let ssid, let pw = WifiShare.password(for: ssid) { net = (ssid, pw) }
+                else if let ssid, sec == "open" { net = (ssid, "") }
+                else { net = WifiShare.ask(ssid: ssid, phone: self.phoneName.isEmpty ? "your phone" : self.phoneName) }
+                guard let (n, pw) = net else { return linkLog("wifi share: cancelled") }
+                self.sendWifi(ssid: n, password: pw, security: pw.isEmpty ? "open" : (sec == "open" ? "wpa2" : sec))
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+    }
+    func sendWifi(ssid: String, password: String, security: String) {
+        guard let s = session else { return }
+        s.send(["t": "wifi_add", "ssid": ssid, "pass": password, "sec": security])
+        linkLog("wifi share: sent a \(security) network (\(ssid.count) chars) to the phone")      // never the name or password
+        post(id: "wifi", title: "Wi-Fi sent to \(phoneName)", body: "Your phone saves “\(ssid)” and joins it when it's in range.")
+    }
+
     @objc func joinHotspot() {
         var creds = HotspotJoin.saved()
         if creds == nil || NSEvent.modifierFlags.contains(.option) {
@@ -1312,6 +1342,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         RunLoop.main.perform(inModes: [.common]) { [self] in     // see quickShareService: never a modal inside a main-queue block
             if c.hasPrefix("files:") { filesTestHook?(String(c.dropFirst(6))) }
             else if c == "ring" { ring() }
+            else if c == "wifishare" { shareWifi() }
+            else if c.hasPrefix("wifiadd:") {        // test: wifiadd:<ssid>##<password> (a made-up network)
+                let kv = String(c.dropFirst(8)).components(separatedBy: "##")
+                if kv.count == 2 { sendWifi(ssid: kv[0], password: kv[1], security: kv[1].isEmpty ? "open" : "wpa2") }
+            }
             else if c == "clip" { sendClipboard() }
             else if c == "pair" { linkLog("pairing code: \(server.newPairingCode())") }
             else if c == "fastlane:reset" { UserDefaults.standard.removeObject(forKey: "fastLaneFailed"); linkLog("fast lane: test reset") }
@@ -1679,6 +1714,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let qss = NSMenuItem(title: "Send with Quick Share…", action: #selector(quickShareSend), keyEquivalent: ""); qss.target = self
         qss.toolTip = "Send files to any Android phone nearby that has Quick Share open on Receive, on this Wi-Fi."
         m.addItem(qss)
+        let ws = NSMenuItem(title: "Share This Mac's Wi-Fi with Phone", action: session != nil ? #selector(shareWifi) : nil, keyEquivalent: ""); ws.target = self
+        ws.toolTip = "Saves the Wi-Fi network this Mac is on (name and password) on your phone, so it joins by itself."
+        m.addItem(ws)
         let hs = NSMenuItem(title: "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
         hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
         m.addItem(hs)

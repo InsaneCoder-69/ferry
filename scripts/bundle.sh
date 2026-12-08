@@ -40,6 +40,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSLocalNetworkUsageDescription</key><string>Ferry connects to your paired Android phone on this network for clipboard, notifications and files.</string>
     <key>NSBonjourServices</key><array><string>_ferrylink._tcp</string><string>_FC9F5ED42C8A._tcp</string></array>
+    <key>NSLocationUsageDescription</key><string>macOS shows apps the name of your Wi-Fi network only with Location access. Ferry uses the name to share this network with your phone; it never reads where you are.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>macOS shows apps the name of your Wi-Fi network only with Location access. Ferry uses the name to share this network with your phone; it never reads where you are.</string>
     <key>NSBluetoothAlwaysUsageDescription</key><string>Ferry uses Bluetooth to notice when your paired phone walks away, so it can lock this Mac.</string>
     <key>NSServices</key>
     <array>
