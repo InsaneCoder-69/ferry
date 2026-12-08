@@ -22,7 +22,10 @@ public protocol LinkTransport: AnyObject {
     func receive(exactly n: Int, _ cb: @escaping (Data?, String?) -> Void)
     func send(_ d: Data, done: @escaping (String?) -> Void)
     func cancel()
+    /// The peer still runs a session from before this transport opened (it may be stuck mid-frame): make it end.
+    func endStalePeer()
 }
+public extension LinkTransport { func endStalePeer() {} }
 
 final class NWTransport: LinkTransport {
     let conn: NWConnection
@@ -172,9 +175,9 @@ public final class Session {
               var ekPhone = Data(base64Encoded: ekB64), ekPhone.count == 32 else {
             // On the cable a frame left over from the phone's previous session can come first (it was in flight when
             // the cable was reopened); the phone sends a fresh hello right behind it, so skip it rather than give up.
-            if conn.kind == "usb", staleSkipped < 32 {
+            if conn.kind == "usb", staleSkipped < 1000 {
                 staleSkipped += 1
-                if staleSkipped == 1 { linkLog("usb: skipping a leftover frame before the phone's hello") }
+                if staleSkipped == 1 { linkLog("usb: skipping a leftover frame before the phone's hello"); conn.endStalePeer() }
                 return readFrame { [weak self] b in self?.handshake1(b) }
             }
             return reject("bad hello")

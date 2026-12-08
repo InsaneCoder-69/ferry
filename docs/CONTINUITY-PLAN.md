@@ -230,6 +230,10 @@ when the port loses the data with the cable in, says once (at most every 15 min)
   old session made the Mac reject ("bad hello"). Now the phone re-sends the same hello on a reopen, and the Mac skips a
   repeated hello and leftover frames before it. Verified: 8 Mac-app kill/relaunch cycles on the cable, each back on USB in
   1–2 s, one leftover frame skipped, 0 rejects. Not yet re-run: the wake/unlock case itself.
+  Also fixed (0.4.42): the Mac app killed in the middle of a 1 GB send left the phone's session stuck halfway through a
+  chunk (it took the "reopened" signal as chunk data); the cable came back only after a 35 s software re-plug. Now the
+  Mac flushes such a session out: relinked in 1 s, back on the cable 1 s later, no partial file on the phone.
+  Also verified: 60 MB and 200 MB to the phone over the cable, 15–15.8 MB/s, checksums identical.
 
 - 3.1 ~~realme's install scan blocks Ferry's silent update~~ fixed (0.4.27–0.4.37): Ferry presses "Continue installation" on the scan itself and the new copy closes the "Installed" screen; 8 updates in a row over Wi-Fi and the cable with no tap (7 s each). 0.4.37: only the new copy may press Back (the old one could hit the scan screen before its button showed).
 - 3.2 Wi-Fi transfer speed is the network (2.4 GHz home Wi-Fi ≈ 1.5–2.3 MB/s); cable mode (0.1) fixes it.
