@@ -37,7 +37,7 @@ final class FastLane {
         running = true; queue = [url]
         link.phoneOnSameWifi { [weak self] ok in
             guard let self else { return }
-            if !ok { linkLog("fast lane: not used (the rest couldn't move to Wi-Fi); sending over the cable link"); return self.fallBack() }
+            if !ok { linkLog("fast lane: not used this time; sending over the cable link"); return self.fallBack() }
             self.link.askPhoneForFileMode()
             self.link.fastLane = true
             self.waitForFileMode(since: Date())
@@ -51,8 +51,8 @@ final class FastLane {
             return findDownload()
         }
         // The phone leaves the cable link within a second or two; file mode, when it comes, follows in ~4 s more.
-        if Date().timeIntervalSince(since) > 10 {
-            linkLog("fast lane: the phone didn't come up in file mode within 10 s; not trying again on this phone; sending over the link instead")
+        if Date().timeIntervalSince(since) > 15 {
+            linkLog("fast lane: the phone didn't come up in file mode within 15 s; not trying again on this phone; sending over the link instead")
             Self.failedBefore = true
             return finish(fallBack: true)
         }

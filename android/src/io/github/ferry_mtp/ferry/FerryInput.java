@@ -29,6 +29,7 @@ public class FerryInput extends AccessibilityService {
     static volatile long expectConsentUntil;
     /** Set when the Mac asked for the hotspot; Settings was opened and the switch gets turned on. */
     static volatile long expectHotspotUntil;
+    static volatile long expectUsbFilesUntil;
     /** Set when Android asks to confirm a Ferry update the Mac sent. */
     static volatile long expectInstallUntil;
 
@@ -92,6 +93,7 @@ public class FerryInput extends AccessibilityService {
         if (looksLikeCopy(e)) pullClipSoon();
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
         if (now < expectHotspotUntil) { h.removeCallbacks(hotspot); h.postDelayed(hotspot, 250); }
+        if (now < expectUsbFilesUntil) { h.removeCallbacks(usbFiles); h.postDelayed(usbFiles, 200); }
         if (now < expectInstallUntil || (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && justUpdated())) { h.removeCallbacks(install); h.postDelayed(install, 150); }
         if (BROWSERS.containsKey(String.valueOf(e.getPackageName()))
                 && (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || t == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) {
@@ -184,6 +186,71 @@ public class FerryInput extends AccessibilityService {
         }
         return false;
     }
+
+    // ------------------------------------------------------------------ file mode for the Mac's fast lane
+
+    /** Android's own USB Preferences screen (AOSP, on phones since Android 9; realme, Pixel and others keep it). */
+    static Intent usbScreen() {
+        return new Intent().setClassName("com.android.settings", "com.android.settings.Settings$UsbDetailsActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+    }
+
+    /** Whether Ferry can put the phone's USB in file mode right now, as a finger would: the control service is on,
+     *  the phone is awake and unlocked (Android shows no files over USB while locked), and the screen exists. */
+    static String usbFilesBlocker(android.content.Context c) {
+        if (instance == null) return "control service off";
+        if (c.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) return "phone locked";
+        if (!c.getSystemService(android.os.PowerManager.class).isInteractive()) return "screen off";
+        try {
+            // Most phones keep USB Preferences private to Settings (opening it is a Permission Denial).
+            android.content.pm.ActivityInfo a = c.getPackageManager().getActivityInfo(usbScreen().getComponent(), 0);
+            if (!a.exported || a.permission != null) return "USB Preferences can't be opened by apps on this phone";
+        } catch (Exception e) { return "no USB Preferences screen"; }
+        return "";
+    }
+
+    /** The phone's own wording for "File transfer" (any language), from Settings; the English text if it has none. */
+    private static String settingsText(android.content.Context c, String name, String fallback) {
+        try {
+            android.content.Context s = c.createPackageContext("com.android.settings", 0);
+            int id = s.getResources().getIdentifier(name, "string", "com.android.settings");
+            if (id != 0) return s.getString(id);
+        } catch (Exception ignored) {}
+        return fallback;
+    }
+
+    /** Fast lane: no app may pick the USB mode, so Ferry opens USB Preferences and taps File transfer, then goes Back. */
+    static boolean pickUsbFiles(android.content.Context c) {
+        String why = usbFilesBlocker(c);
+        if (!why.isEmpty()) { log("fast lane: can't switch the phone to file mode (" + why + ")"); return false; }
+        instance.usbFilesLabel = settingsText(c, "usb_use_file_transfers", "File transfer").trim();
+        expectUsbFilesUntil = SystemClock.uptimeMillis() + 8000;
+        LinkService s = LinkService.instance;
+        if (s != null) s.openFromBackground(usbScreen(), 0); else c.startActivity(usbScreen());
+        log("fast lane: opening USB Preferences for \"" + instance.usbFilesLabel + "\"");
+        return true;
+    }
+
+    private String usbFilesLabel = "File transfer";
+    private final Runnable usbFiles = () -> {
+        if (SystemClock.uptimeMillis() > expectUsbFilesUntil) return;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || !String.valueOf(root.getPackageName()).contains("settings")) return;
+        String want = usbFilesLabel;
+        // The exact label only: "File transfer (PTP)" and the like are other modes.
+        AccessibilityNodeInfo row = find(root, n -> n.getText() != null && n.getText().toString().trim().equalsIgnoreCase(want));
+        if (row == null) return;
+        AccessibilityNodeInfo c = row; while (c != null && !c.isClickable()) c = c.getParent();
+        if (c == null || !c.isEnabled()) return;
+        boolean ok = selfClick(c);
+        log("fast lane: picked " + want + " in USB Preferences: " + ok);
+        expectUsbFilesUntil = 0;
+        // Back to whatever the person was in, only while Settings is still in front.
+        h.postDelayed(() -> {
+            AccessibilityNodeInfo r = getRootInActiveWindow();
+            if (r != null && String.valueOf(r.getPackageName()).contains("settings")) performGlobalAction(GLOBAL_ACTION_BACK);
+        }, 700);
+    };
 
     // ------------------------------------------------------------------ hotspot from the Mac
 
