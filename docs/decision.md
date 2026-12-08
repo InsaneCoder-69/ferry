@@ -113,3 +113,9 @@ Status: **in force** · **planned** (agreed, not built) · **replaced** (kept fo
 | 12-08 | When the owner is busy, work headless (logs, adb, test hooks); don't take over the screen | Owner watching YouTube | Owner | in force |
 | 12-08 | Phone stays awake while plugged in (stay_on_while_plugged_in = 7) until the goal is reached, then back to 0 | Owner | Owner | in force (still 7) |
 | 12-08 | Never quit Ferry normally during USB tests (quit resets USB); use kill -9 | Test hygiene | Claude | in force |
+
+## Fast lane (2026-12-08)
+- Big sends (≥300 MB) on the cable go over the phone's file mode (MTP, ~40 MB/s); everything else moves to Wi-Fi meanwhile, and the cable link comes back after. Only when the phone is on the Mac's Wi-Fi.
+- First live run (0.4.45): after Ferry left the cable link the realme came back as charging + debugging (22d9:2769), not file mode; realme's 4 s auto-switch fires only on a real plug-in. The lane waited 30 s, fell back to Wi-Fi (4 MB/s), and the two mode changes cost the port (3.6, re-plug).
+- So: give up after 10 s, never try again on that phone until a try works, and send leftovers once the cable link is back.
+- Open: how the phone gets itself into file mode: Developer options "Default USB configuration = File transfer" (no taps, test first) or Ferry tapping File transfer in Settings (briefly visible on the phone). Break-even ≈ switch overhead × 23 MB; set the threshold from a measured run.
