@@ -546,6 +546,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneInput = m["on"] as? Bool ?? false
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
             mirror?.airControl = phoneInput
+        case "usb_user_files_off":
+            if userChoseFiles { userChoseFiles = false; linkLog("usb: file mode ended on the phone; back to the cable link") }
         case "usb_user_files":
             // Ferry's own switches (fast lane, Phone Files) don't count; a person's tap does.
             if !fastLane, Date().timeIntervalSince(weLeftCableAt) > 10 {

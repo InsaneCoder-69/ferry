@@ -185,6 +185,10 @@ public class LinkService extends Service implements Link.Listener {
                     FerryInput.log("usb: File transfer picked on the phone");
                     send(json("usb_user_files"));
                 }
+                // And left file mode again without an unplug (picked "Charging only" etc.): done with files.
+                else if (last.contains("mtp") && !b.getBoolean("mtp") && !b.getBoolean("accessory") && b.getBoolean("connected")) {
+                    send(json("usb_user_files_off"));
+                }
                 last = now; usbMtp = b.getBoolean("mtp");
                 FerryInput.log("usb state: " + (now.isEmpty() ? "unplugged" : now));
             }
