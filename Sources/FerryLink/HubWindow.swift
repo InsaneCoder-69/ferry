@@ -110,7 +110,7 @@ final class HubWindowController: NSWindowController {
             tile("Wi-Fi Control", "Over Wi-Fi with USB debugging (advanced)", "wifi", .systemOrange, #selector(LinkController.wifiControl), phone: false),
             tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemOrange, #selector(LinkController.pair), phone: false)])
         let netRow = section("Internet", [
-            tile("Hotspot", "Get online through the phone", "personalhotspot", .systemPurple, #selector(LinkController.joinHotspot), phone: false),
+            tile("Hotspot", "Join the phone's hotspot; click again to leave", "personalhotspot", .systemPurple, #selector(LinkController.joinHotspot), phone: false),
             tile("Wired Internet", "The phone's internet over the cable", "cable.connector", .systemPurple, #selector(LinkController.toggleWired), phone: false),
             tile("Share Wi-Fi", "Save this Mac's Wi-Fi on the phone", "wifi.circle.fill", .systemPurple, #selector(LinkController.shareWifi), phone: true)])
 

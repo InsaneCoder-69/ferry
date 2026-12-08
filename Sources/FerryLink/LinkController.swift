@@ -494,6 +494,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         session = s
         phoneName = s.peerName
         if let h = s.peerHost { UserDefaults.standard.set(h, forKey: "phoneHost") }
+        refreshHotspotState()
         lockTimer?.invalidate()
         if activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Phone link")
@@ -1210,7 +1211,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     @objc func joinHotspot() {
-        if hotspotGateway != nil || onPhoneHotspot { return leaveHotspot() }      // the same tile/menu item leaves it again
+        if onPhoneHotspot { return leaveHotspot() }      // the same tile/menu item leaves it again
         let ask = NSEvent.modifierFlags.contains(.option)
         // macOS may ask for the Mac's password before Ferry can read the saved hotspot password: read it off the
         // main thread so Ferry never freezes behind that prompt.
@@ -1238,6 +1239,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         j.join(ssid: ssid, password: pw, timeout: 120, log: { linkLog("hotspot: " + $0) }) { [weak self] ok, msg in
             self?.hotspotJoin = nil
             if ok { self?.hotspotGateway = HotspotJoin.defaultGateway() }
+            self?.refreshHotspotState()
             self?.post(id: "hotspot", title: ok ? "Connected to \(ssid)" : "Couldn't join \(ssid)", body: msg)
         }
     }
@@ -1251,9 +1253,24 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         return gw == session?.peerHost || gw == hotspotGateway
     }
     var hotspotGateway: String?
+    var hotspotOn = false          // for the menu title; refreshed off the main thread
+    func refreshHotspotState() {
+        let want = UserDefaults.standard.string(forKey: HotspotJoin.defaultsKey) ?? "", peer = session?.peerHost, hg = hotspotGateway
+        DispatchQueue.global(qos: .utility).async {
+            var on = false
+            if !want.isEmpty, let i = HotspotJoin.wifiInterface() {
+                if HotspotJoin.currentSSID(interface: i) == want { on = true }
+                else if let gw = HotspotJoin.defaultGateway() { on = gw == peer || gw == hg }
+            }
+            DispatchQueue.main.async {
+                if !on { self.hotspotGateway = nil }
+                if on != self.hotspotOn { self.hotspotOn = on; self.rebuildMenu() }
+            }
+        }
+    }
     /// Done with the hotspot: the phone turns it off (saves its battery and data) and the Mac goes back to its usual Wi-Fi.
     @objc func leaveHotspot() {
-        hotspotJoin = nil; hotspotGateway = nil
+        hotspotJoin = nil; hotspotGateway = nil; hotspotOn = false; rebuildMenu()
         session?.send(["t": "hotspot_stop"])
         linkLog("hotspot: asked the phone to turn its hotspot off")
         post(id: "hotspot", title: "Leaving the phone's hotspot", body: "The phone turns it off; this Mac goes back to its usual Wi-Fi.")
@@ -1838,7 +1855,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let ws = NSMenuItem(title: "Share This Mac's Wi-Fi with Phone", action: session != nil ? #selector(shareWifi) : nil, keyEquivalent: ""); ws.target = self
         ws.toolTip = "Saves the Wi-Fi network this Mac is on (name and password) on your phone, so it joins by itself."
         m.addItem(ws)
-        let hs = NSMenuItem(title: hotspotGateway != nil ? "Leave Phone Hotspot" : "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
+        let hs = NSMenuItem(title: hotspotOn ? "Leave Phone Hotspot" : "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
         hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
         m.addItem(hs)
         let wi = NSMenuItem(title: wiredMenuTitle, action: #selector(toggleWired), keyEquivalent: ""); wi.target = self

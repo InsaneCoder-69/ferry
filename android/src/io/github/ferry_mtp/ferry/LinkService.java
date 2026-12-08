@@ -400,6 +400,9 @@ public class LinkService extends Service implements Link.Listener {
         if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
         main.post(this::startCalls);
         FerryInput.flushHeld();
+        if (Build.VERSION.SDK_INT >= 30 && !staApLogged) { staApLogged = true; try {
+            FerryInput.log("wifi: hotspot alongside Wi-Fi " + (getSystemService(android.net.wifi.WifiManager.class).isStaApConcurrencySupported() ? "supported" : "NOT supported (hotspot on = Wi-Fi off)"));
+        } catch (Throwable ignored) { } }
         if (pendingWifiResult != null && SystemClock.uptimeMillis() - pendingWifiResultAt < 60_000) send(pendingWifiResult);
         pendingWifiResult = null;
         try { l.run(this); } catch (Exception e) { FerryInput.log("session ended (" + (l.overUsb ? "usb" : "wifi") + "): " + e, true); }
@@ -825,6 +828,7 @@ public class LinkService extends Service implements Link.Listener {
     static final int WIFI_ADD = 107;
 
     /** Opens an activity from the background when "Display over other apps" allows it; else the posted notification stays. */
+    private boolean staApLogged;
     static volatile JSONX pendingWifiResult;   // see WifiAddActivity.report
     static volatile long pendingWifiResultAt;
 
