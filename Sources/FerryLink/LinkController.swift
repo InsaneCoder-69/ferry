@@ -127,10 +127,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     public var fastLaneSend: ((URL) -> Bool)?
     public static let fastLaneMinBytes: Int64 = 300_000_000
     /// While true the cable stays in the phone's file mode (set by the fast lane).
+    /// The person switched the phone to File transfer themselves: Ferry doesn't switch it back until it's unplugged.
+    public private(set) var userChoseFiles = false
+    private var weLeftCableAt = Date.distantPast
     public var fastLane = false { didSet { if fastLane != oldValue { linkLog("fast lane: \(fastLane ? "on: big copy over the phone's file mode, the rest over Wi-Fi" : "off: back to the cable link")") } } }
     public var canUseFastLane: Bool {
         // A live mirror or camera stays on the cable: moving it mid-stream is the one switch a person would see.
-        overUsb && !Self.macLocked && !fastLane && mirror == nil && camera == nil
+        // Never while another send runs on the cable (leaving the link would cut it) or after the person chose File transfer.
+        overUsb && !Self.macLocked && !fastLane && mirror == nil && camera == nil && !TransferBoard.shared.isBusy && !userChoseFiles
     }
     public func askPhoneForFileMode(size: Int64) { session?.send(["t": "usb_files", "size": size]) }
     /// From the last fast-lane check: Ferry on the phone taps File transfer itself (else the person does).
@@ -214,6 +218,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if Date().timeIntervalSince(p.since) < 12 { return }
             usbPending = nil; usbFailed(); linkLog("usb: the phone did not answer on the cable"); return
         }
+        // The person picked File transfer on the phone: leave it so (the rest stays on Wi-Fi) until it's unplugged.
+        if userChoseFiles {
+            if UsbAoa.candidates().isEmpty, UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) != true {
+                userChoseFiles = false; linkLog("usb: phone unplugged; the cable link is used again next time")
+            }
+            return
+        }
         let wantMtp = filesNeedMtp() || fastLane
         if overUsb {
             guard wantMtp else { return }
@@ -241,7 +252,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     do { opened = try UsbAoa(svc) } catch { note = "open failed: \(error.localizedDescription)" }
                 }
             } else if wantMtp {
-                if UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true { UsbAoa.leaveAccessoryMode() }
+                if UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true {
+                    DispatchQueue.main.async { self?.weLeftCableAt = Date() }
+                    UsbAoa.leaveAccessoryMode()
+                }
             } else if let svc = UsbAoa.findAccessoryInterface() {
                 do { opened = try UsbAoa(svc) } catch { note = "open failed: \(error.localizedDescription)" }
             } else {
@@ -532,6 +546,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneInput = m["on"] as? Bool ?? false
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
             mirror?.airControl = phoneInput
+        case "usb_user_files":
+            // Ferry's own switches (fast lane, Phone Files) don't count; a person's tap does.
+            if !fastLane, Date().timeIntervalSince(weLeftCableAt) > 10 {
+                userChoseFiles = true
+                linkLog("usb: File transfer was picked on the phone; keeping it (the rest runs over Wi-Fi) until the phone is unplugged")
+            }
         case "wifi_a":
             let ip = (m["ip"] as? String ?? "").split(separator: "/").first.map(String.init) ?? ""
             let same = !ip.isEmpty && Self.macSharesSubnet(with: ip)
@@ -865,7 +885,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     func send(file url: URL) { send(file: url, clip: false) }
     /// clip: the phone puts the file on its clipboard instead of in Downloads.
-    func send(file url: URL, clip: Bool, lane useLane: Bool = true) {
+    /// A send cut off by a connection change goes again (from the start) once a session is back, cable or Wi-Fi;
+    /// the phone already removed the half-file. At most 3 times, and within 2 minutes of the cut.
+    private func resend(_ url: URL, clip: Bool, tries: Int, since: Date = Date()) {
+        guard tries <= 3 else { return linkLog("file send gave up after 3 tries: \(url.lastPathComponent)") }
+        guard let s = session, !s.isClosed else {
+            if Date().timeIntervalSince(since) > 120 { return linkLog("file send gave up (phone not back in 2 min): \(url.lastPathComponent)") }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.resend(url, clip: clip, tries: tries, since: since) }
+        }
+        send(file: url, clip: clip, lane: false, tries: tries)
+    }
+
+    func send(file url: URL, clip: Bool, lane useLane: Bool = true, tries: Int = 0) {
         if !clip, useLane, let lane = fastLaneSend, canUseFastLane,
            let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
            sz >= Self.fastLaneMinBytes, lane(url) { return }
@@ -885,7 +916,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             for _ in 0..<4 { sem.wait() }        // all chunks handed to the network
             for _ in 0..<4 { sem.signal() }      // libdispatch traps if a semaphore dies below its start value
-            if s.isClosed { TransferBoard.shared.end(tid, ok: false); return linkLog("file send aborted (disconnected): \(url.lastPathComponent)") }
+            if s.isClosed {
+                TransferBoard.shared.end(tid, ok: false)
+                linkLog("file send cut off (connection changed): \(url.lastPathComponent); sending it again once the phone is back")
+                return DispatchQueue.main.async { self.resend(url, clip: clip, tries: tries + 1) }
+            }
             s.send(["t": "file_end", "id": id])
             TransferBoard.shared.end(tid, ok: true)
             let secs = Date().timeIntervalSince(t0)

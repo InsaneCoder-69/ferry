@@ -273,6 +273,7 @@ public class FerryInput extends AccessibilityService {
         if (!opened) return false;
         expectUsbFilesUntil = SystemClock.uptimeMillis() + 20_000;
         usbShadeTapped = false;
+        if (instance != null) { instance.usbLooks = 0; instance.h.postDelayed(instance.usbFilesTick, 300); }
         if (instance != null) { instance.h.removeCallbacks(instance.closeUsbChoice); instance.h.postDelayed(instance.closeUsbChoice, 21_000); }
         if (!canTapUsbFiles()) {
             // The person taps: say exactly what, and why, over the pop-up.
@@ -287,14 +288,41 @@ public class FerryInput extends AccessibilityService {
     private static String usbFilesLabel = "File transfer";
     private static String usbNoteTitle = "";
     private static boolean usbShadeTapped;
+    /** Letters and digits only, lower case: "File transfer / Android Auto" with any slash or space Android uses. */
+    private static String norm(CharSequence x) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < x.length(); i++) { char c = x.charAt(i); if (Character.isLetterOrDigit(c)) b.append(Character.toLowerCase(c)); }
+        return b.toString();
+    }
     private static boolean isFileTransfer(CharSequence x, String want) {
         if (x == null) return false;
-        String t = x.toString().trim();
-        // The exact label only: "File transfer (PTP)" and the like are other modes.
-        for (String w : new String[]{want, "File transfer", "Transfer files", "File Transfer / Android Auto"})
-            if (t.equalsIgnoreCase(w)) return true;
-        return false;
+        String t = norm(x);
+        if (t.isEmpty() || t.contains("ptp") || t.contains("photo") || t.contains("option")) return false;  // Photo transfer (PTP), "File transfer options" heading
+        String w = norm(want);
+        // The phone's own label (any language), or the English wordings: "File transfer", "File transfer / Android Auto".
+        return (!w.isEmpty() && t.startsWith(w)) || t.startsWith("filetransfer") || t.equals("transferfiles");
     }
+    /** Presses a choice the way a finger would. The row itself if it's clickable; else the radio button on the same
+     *  row (realme's USB pop-up: the label is plain text beside a separate radio button); else a tap on the label. */
+    private boolean pressRow(AccessibilityNodeInfo root, AccessibilityNodeInfo row) {
+        AccessibilityNodeInfo c = row;
+        for (int i = 0; i < 3 && c != null && !c.isClickable(); i++) c = c.getParent();
+        if (c != null && c.isClickable() && c.isEnabled()) return selfClick(c);
+        android.graphics.Rect rb = new android.graphics.Rect(); row.getBoundsInScreen(rb);
+        AccessibilityNodeInfo radio = find(root, x -> {
+            if (!(x.isCheckable() || String.valueOf(x.getClassName()).endsWith("RadioButton")) || !x.isEnabled()) return false;
+            android.graphics.Rect b = new android.graphics.Rect(); x.getBoundsInScreen(b);
+            return b.centerY() >= rb.top && b.centerY() <= rb.bottom;        // on the label's own row
+        });
+        if (radio != null) {
+            AccessibilityNodeInfo rc = radio; while (rc != null && !rc.isClickable()) rc = rc.getParent();
+            if (rc != null) return selfClick(rc);
+        }
+        lastMacInput = SystemClock.uptimeMillis();
+        Path path = new Path(); path.moveTo(rb.exactCenterX(), rb.exactCenterY());
+        return dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path, 0, 60)).build(), null, h);
+    }
+
     /** Nobody picked File transfer in time: put away the shade or pop-up Ferry opened. */
     private final Runnable closeUsbChoice = () -> {
         if (expectUsbFilesUntil == 0) return;
@@ -307,14 +335,34 @@ public class FerryInput extends AccessibilityService {
             log("fast lane: closed the USB choice (nothing picked)");
         }
     };
+    private static boolean systemPkg(String p) { return p.contains("settings") || p.equals("com.android.systemui") || p.equals("android"); }
+    private int usbLooks;
+    private final Runnable usbFilesTick = () -> { h.removeCallbacks(this.usbFiles); h.post(this.usbFiles); };
     private final Runnable usbFiles = () -> {
         if (SystemClock.uptimeMillis() > expectUsbFilesUntil) return;
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        // Don't wait for a screen event (some pop-ups send none Ferry hears): look again every half second.
+        h.removeCallbacks(this.usbFilesTick); h.postDelayed(this.usbFilesTick, 500);
+        String want = usbFilesLabel;
+        // The USB choice is often its own pop-up window over the shade: look in every window, not just the focused one.
+        AccessibilityNodeInfo row = null, root = null;
+        java.util.List<AccessibilityNodeInfo> roots = new java.util.ArrayList<>();
+        try { for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) { AccessibilityNodeInfo r = w.getRoot(); if (r != null) roots.add(r); } } catch (Exception ignored) {}
+        AccessibilityNodeInfo active = getRootInActiveWindow();
+        if (active != null) roots.add(0, active);
+        for (AccessibilityNodeInfo r : roots) {
+            if (!systemPkg(String.valueOf(r.getPackageName()))) continue;
+            AccessibilityNodeInfo f = find(r, n -> isFileTransfer(n.getText(), want) || isFileTransfer(n.getContentDescription(), want));
+            if (f != null) { row = f; root = r; break; }
+            if (root == null) root = r;
+        }
+        if (++usbLooks == 4 || usbLooks == 16) {       // what Ferry sees (window kinds only, no screen text)
+            StringBuilder w = new StringBuilder();
+            for (AccessibilityNodeInfo r : roots) w.append(r.getPackageName()).append(' ');
+            log("fast lane: looking for the USB choice; windows: " + w.toString().trim() + "; shade note "
+                    + (usbNoteTitle.isEmpty() ? "unknown" : "known") + (usbShadeTapped ? ", tapped" : ""));
+        }
         if (root == null) return;
         String pkg = String.valueOf(root.getPackageName());
-        if (!pkg.contains("settings") && !pkg.equals("com.android.systemui") && !pkg.equals("android")) return;
-        String want = usbFilesLabel;
-        AccessibilityNodeInfo row = find(root, n -> isFileTransfer(n.getText(), want) || isFileTransfer(n.getContentDescription(), want));
         if (row == null) {
             // Some phones (realme) only expand the shade: tap the USB notification there, once, as a finger would.
             String note = usbNoteTitle;
@@ -324,17 +372,21 @@ public class FerryInput extends AccessibilityService {
             if (c != null && selfClick(c)) { usbShadeTapped = true; log("fast lane: tapped \"" + note + "\" in the shade"); }
             return;
         }
-        AccessibilityNodeInfo c = row; while (c != null && !c.isClickable()) c = c.getParent();
-        if (c == null || !c.isEnabled()) return;
-        boolean ok = selfClick(c);
+        boolean ok = pressRow(root, row);
         log("fast lane: picked " + want + " in the USB choice (" + pkg + "): " + ok);
         expectUsbFilesUntil = 0;
         h.removeCallbacks(closeUsbChoice);
-        // Close what Ferry opened, only while it's still in front, so the person is back where they were.
-        h.postDelayed(() -> {
+        // Close what Ferry opened so the person is back where they were: a Settings page with Back (the choice is
+        // already applied there). Never Back on System UI's pop-up: on realme that cancels the choice just made; the
+        // pop-up closes itself, and the shade is put away only once the phone is really in file mode.
+        if (pkg.contains("settings")) h.postDelayed(() -> {
             AccessibilityNodeInfo r = getRootInActiveWindow();
             if (r != null && pkg.equals(String.valueOf(r.getPackageName()))) performGlobalAction(GLOBAL_ACTION_BACK);
         }, 700);
+        else h.postDelayed(() -> {
+            LinkService ls = LinkService.instance;
+            if (ls != null && ls.inFileMode() && android.os.Build.VERSION.SDK_INT >= 31) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
+        }, 2500);
     };
 
     // ------------------------------------------------------------------ hotspot from the Mac

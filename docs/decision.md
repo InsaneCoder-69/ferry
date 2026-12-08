@@ -131,3 +131,9 @@ Status: **in force** · **planned** (agreed, not built) · **replaced** (kept fo
   - Ferry's control service off: the same pop-up opens with a hint over it: "Ferry: tap “File transfer” to send 1.0 GB to your Mac 2× faster"; the Mac waits 25 s for the person, then uses the cable link. Not counted as a failure.
   - A failed automatic try turns the lane off for that phone for a day (not for good).
   - Never while the Mac is locked (macOS blocks new USB devices then; mode changes risk the port).
+- 2026-12-08 21:06 **Fast lane works on its own (phone 0.4.55):** Ferry leaves the cable link, opens the phone's USB notification, picks "File transfer / Android Auto" in realme's "Use USB for" pop-up within 2 s, copies 1 GB at 37 MB/s, and the cable link comes back: 1 GB in 30-31 s end to end (cable link alone: ~63 s). Run twice, hashes identical, no drops, nothing touched on the phone by hand. What it took:
+  - realme's pop-up label is plain text beside a separate radio button: Ferry presses the radio on the label's row (else taps the label like a finger).
+  - Labels are matched on letters only ("File transfer / Android Auto", any slash or space); never "Photo transfer (PTP)" or the "File transfer options" heading.
+  - Never press Back on System UI's pop-up after picking: on realme that cancels the choice. Only a Settings page is closed with Back; the shade is put away once the phone is really in file mode.
+  - Ferry looks every half second while waiting (the pop-up sends no event Ferry hears) and searches every window, not only the focused one.
+- Also: a send cut off by a connection change is sent again (up to 3 times, within 2 min); a File transfer the person picks on the phone is kept (rest on Wi-Fi) until the phone is unplugged; the phone app removes its own half-files left from a crash at start-up; no fast lane while another send runs on the cable.
