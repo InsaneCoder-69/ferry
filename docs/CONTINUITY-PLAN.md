@@ -134,6 +134,10 @@ Built and verified on the realme tonight (Mac 2.8 MB, phone app 107 KB, 0.4.37):
 - Overnight soak over Wi-Fi, 02:05–05:05 (Mac locked, phone idle): link never dropped (0 session closes in 3 h), 18
   checks, round trip median 41 ms (7.7 ms–1.3 s), every hourly 5 MB round trip identical.
 - Cable: off since 00:53, when the locked Mac turned off its USB port; it returns when you unlock the Mac or re-plug.
+- After 05:06: the Mac went to sleep at 06:16 despite the keep-awake setting (link down until 08:34). On wake and
+  unlock the cable came back by itself, but flapped for ~5 min (08:34–08:39: "Unable to send IO", one "bad hello")
+  while the phone's USB changed modes as it was unlocked, and the Mac and phone both restarted the cable handshake at
+  once. Steady after that, round trip 1–14 ms. Open bug 3.5.
 
 Built, not run on your phone (they read private things, so you're the first to open them):
 - Messages (Mac window: conversations, reply, new message): first open asks on the phone for SMS access.
@@ -147,6 +151,9 @@ Not possible (⛔): Mac camera/mic for other apps (needs a paid signed driver), 
 unlocking the Mac with the phone (macOS gives no app that), reading the phone's saved Wi-Fi passwords.
 
 ## 3. Known issues to fix
+
+- 3.5 Cable handshake race after wake/unlock: the Mac and the phone both retry at once (two readers on one
+  accessory, "bad hello"); settles in ~5 min. Fix: one side retries, the other waits.
 
 - 3.1 ~~realme's install scan blocks Ferry's silent update~~ fixed (0.4.27–0.4.37): Ferry presses "Continue installation" on the scan itself and the new copy closes the "Installed" screen; 8 updates in a row over Wi-Fi and the cable with no tap (7 s each). 0.4.37: only the new copy may press Back (the old one could hit the scan screen before its button showed).
 - 3.2 Wi-Fi transfer speed is the network (2.4 GHz home Wi-Fi ≈ 1.5–2.3 MB/s); cable mode (0.1) fixes it.
