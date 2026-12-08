@@ -188,25 +188,53 @@ public class FerryInput extends AccessibilityService {
     }
 
     // ------------------------------------------------------------------ file mode for the Mac's fast lane
+    //
+    // No app may pick the phone's USB mode. What every phone has is the system's own USB choice: the "Charging this
+    // device via USB · Tap for more options" notification Android posts when the cable carries no data mode, which
+    // opens the USB choice (a System UI pop-up on realme, USB Preferences on stock Android). Ferry opens that, then
+    // taps "File transfer" for the person when its control service is on; otherwise the pop-up waits for their tap
+    // with a short hint saying what to tap.
 
-    /** Android's own USB Preferences screen (AOSP, on phones since Android 9; realme, Pixel and others keep it). */
+    /** Android's USB Preferences screen; most phones keep it private to Settings, so it's only a second way in. */
     static Intent usbScreen() {
         return new Intent().setClassName("com.android.settings", "com.android.settings.Settings$UsbDetailsActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
     }
+    private static boolean usbScreenOpen(android.content.Context c) {
+        try {
+            android.content.pm.ActivityInfo a = c.getPackageManager().getActivityInfo(usbScreen().getComponent(), 0);
+            return a.exported && a.permission == null;
+        } catch (Exception e) { return false; }
+    }
 
-    /** Whether Ferry can put the phone's USB in file mode right now, as a finger would: the control service is on,
-     *  the phone is awake and unlocked (Android shows no files over USB while locked), and the screen exists. */
+    /** "" when the phone can get to file mode now (by Ferry's tap or the person's), else why not. */
     static String usbFilesBlocker(android.content.Context c) {
-        if (instance == null) return "control service off";
         if (c.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) return "phone locked";
         if (!c.getSystemService(android.os.PowerManager.class).isInteractive()) return "screen off";
-        try {
-            // Most phones keep USB Preferences private to Settings (opening it is a Permission Denial).
-            android.content.pm.ActivityInfo a = c.getPackageManager().getActivityInfo(usbScreen().getComponent(), 0);
-            if (!a.exported || a.permission != null) return "USB Preferences can't be opened by apps on this phone";
-        } catch (Exception e) { return "no USB Preferences screen"; }
+        if (NotifListener.instance == null && !usbScreenOpen(c)) return "notification access off";
         return "";
+    }
+    /** Ferry taps File transfer itself (else the person does, from the pop-up). */
+    static boolean canTapUsbFiles() { return instance != null; }
+
+    /** The system's USB notification ("Charging this device via USB"), from Android or System UI; never the
+     *  "USB debugging" one, which opens Developer options. */
+    static android.app.PendingIntent usbNotification() {
+        NotifListener n = NotifListener.instance;
+        if (n == null) return null;
+        try {
+            for (android.service.notification.StatusBarNotification sbn : n.getActiveNotifications()) {
+                String p = sbn.getPackageName();
+                if (!"android".equals(p) && !"com.android.systemui".equals(p)) continue;
+                android.app.Notification no = sbn.getNotification();
+                String ch = no.getChannelId() == null ? "" : no.getChannelId();
+                CharSequence t = no.extras.getCharSequence(android.app.Notification.EXTRA_TITLE);
+                String title = t == null ? "" : t.toString();
+                if (title.toLowerCase(java.util.Locale.ROOT).contains("debug") || ch.toUpperCase(java.util.Locale.ROOT).contains("DEVELOPER")) continue;
+                if ((ch.equalsIgnoreCase("USB") || title.contains("USB")) && no.contentIntent != null) { usbNoteTitle = title; return no.contentIntent; }
+            }
+        } catch (Exception e) { log("fast lane: couldn't read the USB notification: " + e); }
+        return null;
     }
 
     /** The phone's own wording for "File transfer" (any language), from Settings; the English text if it has none. */
@@ -219,36 +247,93 @@ public class FerryInput extends AccessibilityService {
         return fallback;
     }
 
-    /** Fast lane: no app may pick the USB mode, so Ferry opens USB Preferences and taps File transfer, then goes Back. */
-    static boolean pickUsbFiles(android.content.Context c) {
+    /** Opens the phone's USB choice for the fast lane. False: nothing to open yet (try again shortly) or not now. */
+    static boolean pickUsbFiles(android.content.Context c, long size) {
         String why = usbFilesBlocker(c);
         if (!why.isEmpty()) { log("fast lane: can't switch the phone to file mode (" + why + ")"); return false; }
-        instance.usbFilesLabel = settingsText(c, "usb_use_file_transfers", "File transfer").trim();
-        expectUsbFilesUntil = SystemClock.uptimeMillis() + 8000;
-        LinkService s = LinkService.instance;
-        if (s != null) s.openFromBackground(usbScreen(), 0); else c.startActivity(usbScreen());
-        log("fast lane: opening USB Preferences for \"" + instance.usbFilesLabel + "\"");
+        usbFilesLabel = settingsText(c, "usb_use_file_transfers", "File transfer").trim();
+        android.app.PendingIntent pi = usbNotification();
+        boolean opened = false;
+        if (pi != null) {
+            try {
+                android.os.Bundle o = null;
+                if (android.os.Build.VERSION.SDK_INT >= 34) o = android.app.ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle();
+                pi.send(c, 0, null, null, null, null, o);
+                opened = true;
+                log("fast lane: opened the phone's USB choice (its USB notification)");
+            } catch (Exception e) { log("fast lane: the USB notification didn't open: " + e); }
+        }
+        if (!opened && usbScreenOpen(c)) {
+            LinkService s = LinkService.instance;
+            if (s != null) s.openFromBackground(usbScreen(), 0); else c.startActivity(usbScreen());
+            opened = true;
+            log("fast lane: opened USB Preferences");
+        }
+        if (!opened) return false;
+        expectUsbFilesUntil = SystemClock.uptimeMillis() + 20_000;
+        usbShadeTapped = false;
+        if (instance != null) { instance.h.removeCallbacks(instance.closeUsbChoice); instance.h.postDelayed(instance.closeUsbChoice, 21_000); }
+        if (!canTapUsbFiles()) {
+            // The person taps: say exactly what, and why, over the pop-up.
+            String mb = size > 0 ? String.format(java.util.Locale.ROOT, "%.1f GB", size / 1e9) : "this file";
+            android.widget.Toast.makeText(c, "Ferry: tap \u201c" + usbFilesLabel + "\u201d to send " + mb + " to your Mac 2\u00d7 faster",
+                    android.widget.Toast.LENGTH_LONG).show();
+            log("fast lane: waiting for the person to tap " + usbFilesLabel);
+        }
         return true;
     }
 
-    private String usbFilesLabel = "File transfer";
+    private static String usbFilesLabel = "File transfer";
+    private static String usbNoteTitle = "";
+    private static boolean usbShadeTapped;
+    private static boolean isFileTransfer(CharSequence x, String want) {
+        if (x == null) return false;
+        String t = x.toString().trim();
+        // The exact label only: "File transfer (PTP)" and the like are other modes.
+        for (String w : new String[]{want, "File transfer", "Transfer files", "File Transfer / Android Auto"})
+            if (t.equalsIgnoreCase(w)) return true;
+        return false;
+    }
+    /** Nobody picked File transfer in time: put away the shade or pop-up Ferry opened. */
+    private final Runnable closeUsbChoice = () -> {
+        if (expectUsbFilesUntil == 0) return;
+        expectUsbFilesUntil = 0;
+        AccessibilityNodeInfo r = getRootInActiveWindow();
+        String p = r == null ? "" : String.valueOf(r.getPackageName());
+        if (p.equals("com.android.systemui") || p.contains("settings")) {
+            if (android.os.Build.VERSION.SDK_INT >= 31) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
+            else performGlobalAction(GLOBAL_ACTION_BACK);
+            log("fast lane: closed the USB choice (nothing picked)");
+        }
+    };
     private final Runnable usbFiles = () -> {
         if (SystemClock.uptimeMillis() > expectUsbFilesUntil) return;
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null || !String.valueOf(root.getPackageName()).contains("settings")) return;
+        if (root == null) return;
+        String pkg = String.valueOf(root.getPackageName());
+        if (!pkg.contains("settings") && !pkg.equals("com.android.systemui") && !pkg.equals("android")) return;
         String want = usbFilesLabel;
-        // The exact label only: "File transfer (PTP)" and the like are other modes.
-        AccessibilityNodeInfo row = find(root, n -> n.getText() != null && n.getText().toString().trim().equalsIgnoreCase(want));
-        if (row == null) return;
+        AccessibilityNodeInfo row = find(root, n -> isFileTransfer(n.getText(), want) || isFileTransfer(n.getContentDescription(), want));
+        if (row == null) {
+            // Some phones (realme) only expand the shade: tap the USB notification there, once, as a finger would.
+            String note = usbNoteTitle;
+            if (usbShadeTapped || note.isEmpty() || !pkg.equals("com.android.systemui")) return;
+            AccessibilityNodeInfo n = find(root, x -> x.getText() != null && x.getText().toString().trim().equals(note));
+            AccessibilityNodeInfo c = n; while (c != null && !c.isClickable()) c = c.getParent();
+            if (c != null && selfClick(c)) { usbShadeTapped = true; log("fast lane: tapped \"" + note + "\" in the shade"); }
+            return;
+        }
         AccessibilityNodeInfo c = row; while (c != null && !c.isClickable()) c = c.getParent();
         if (c == null || !c.isEnabled()) return;
         boolean ok = selfClick(c);
-        log("fast lane: picked " + want + " in USB Preferences: " + ok);
+        log("fast lane: picked " + want + " in the USB choice (" + pkg + "): " + ok);
         expectUsbFilesUntil = 0;
-        // Back to whatever the person was in, only while Settings is still in front.
+        h.removeCallbacks(closeUsbChoice);
+        // Close what Ferry opened, only while it's still in front, so the person is back where they were.
         h.postDelayed(() -> {
             AccessibilityNodeInfo r = getRootInActiveWindow();
-            if (r != null && String.valueOf(r.getPackageName()).contains("settings")) performGlobalAction(GLOBAL_ACTION_BACK);
+            if (r != null && pkg.equals(String.valueOf(r.getPackageName()))) performGlobalAction(GLOBAL_ACTION_BACK);
         }, 700);
     };
 

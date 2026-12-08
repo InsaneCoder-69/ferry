@@ -132,7 +132,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // A live mirror or camera stays on the cable: moving it mid-stream is the one switch a person would see.
         overUsb && !Self.macLocked && !fastLane && mirror == nil && camera == nil
     }
-    public func askPhoneForFileMode() { session?.send(["t": "usb_files"]) }
+    public func askPhoneForFileMode(size: Int64) { session?.send(["t": "usb_files", "size": size]) }
+    /// From the last fast-lane check: Ferry on the phone taps File transfer itself (else the person does).
+    public private(set) var phoneTapsFileMode = false
     private var wifiAnswer: ((Bool) -> Void)?
     /// Asks the phone whether it is on a Wi-Fi network this Mac is on too (so the rest can move there). Main queue.
     public func phoneOnSameWifi(_ done: @escaping (Bool) -> Void) {
@@ -535,8 +537,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let same = !ip.isEmpty && Self.macSharesSubnet(with: ip)
             // Older phone apps don't say; they can't switch themselves.
             let can = m["can"] as? Bool ?? false, why = m["why"] as? String ?? "phone app too old"
+            phoneTapsFileMode = m["auto"] as? Bool ?? false
             linkLog("fast lane: phone Wi-Fi \(ip.isEmpty ? "off" : "on") \(same ? "(same network as this Mac)" : "(not on this Mac's network)")"
-                    + (can ? ", phone can switch to file mode" : ", phone can't switch to file mode (\(why))"))
+                    + (can ? (phoneTapsFileMode ? ", phone switches to file mode itself" : ", phone shows the USB choice for a tap") : ", phone can't switch to file mode (\(why))"))
             let cb = wifiAnswer; wifiAnswer = nil; cb?(same && can)
         case "log":
             let line = m["m"] as? String ?? ""
@@ -1274,6 +1277,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "ring" { ring() }
             else if c == "clip" { sendClipboard() }
             else if c == "pair" { linkLog("pairing code: \(server.newPairingCode())") }
+            else if c == "fastlane:reset" { UserDefaults.standard.removeObject(forKey: "fastLaneFailed"); linkLog("fast lane: test reset") }
             else if c.hasPrefix("sendfile:") { send(file: URL(fileURLWithPath: String(c.dropFirst(9)))) }
             else if c.hasPrefix("reply:") {           // reply:<key>##<text>, as the notification's Reply button does
                 let kv = String(c.dropFirst(6)).components(separatedBy: "##")
