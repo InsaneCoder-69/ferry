@@ -219,6 +219,18 @@ USB-A to C through an adapter/dock; a USB-C to C cable is on order to settle it.
 has sat still for 6 s before switching modes (realme's System UI puts it in file mode ~4 s after every plug-in), and
 when the port loses the data with the cable in, says once (at most every 15 min) to re-plug and carries on over Wi-Fi.
 
+## 2e. Phase 4 runs (2026-12-08 evening, cable, phone 0.4.41–0.4.44)
+
+- Mac app killed and relaunched 8×: back on the cable in 1–2 s each time.
+- Mac app killed mid 1 GB send: no partial file on the phone, relinked in 1 s (was 35 s before 0.4.42).
+- Phone screen off + forced deep sleep (Doze IDLE) 2 min: link stayed up (round trip 3–20 ms), 20 MB file identical,
+  no session closed.
+- Phone app updated in the middle of a 500 MB send: send stopped cleanly, no partial file, link back on the cable in
+  2 s, the re-send (524 MB) identical. Now an automatic update waits for transfers, mirroring and the camera to end
+  (verified: held at 13:42:41, sent 2 s after a 500 MB send finished), and a refused install (realme's verifier,
+  INSTALL_FAILED_VERIFICATION_FAILURE, seen once) is retried after a minute, up to 3 times.
+- Speeds: see 3.7.
+
 ## 3. Known issues to fix
 
 - 3.6 Cable data drops within minutes on the owner's A-to-C cable + adapter (see 2d). Retest on a USB-C to C cable
