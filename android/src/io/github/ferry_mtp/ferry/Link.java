@@ -55,7 +55,7 @@ final class Link {
 
     /** AOA reads must always ask for a whole bulk buffer (a shorter read can lose the rest of a packet). */
     private static final class UsbIn extends java.io.InputStream {
-        private final java.io.FileInputStream f; private final byte[] b = new byte[16384]; private int pos, end;
+        private final java.io.FileInputStream f; private final byte[] b = new byte[262144]; private int pos, end;
         UsbIn(java.io.FileInputStream f) { this.f = f; }
         private boolean fill() throws IOException { while (pos >= end) { int n = f.read(b, 0, b.length); if (n < 0) return false; pos = 0; end = n; } return true; }
         @Override public int read() throws IOException { return fill() ? (b[pos++] & 0xFF) : -1; }

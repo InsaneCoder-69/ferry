@@ -158,7 +158,10 @@ final class UsbAoa {
         guard inAddr != 0, outAddr != 0 else { iface.destroy(); throw NSError(domain: "usb", code: 1, userInfo: [NSLocalizedDescriptionKey: "no bulk endpoints"]) }
         pipeIn = try iface.copyPipe(withAddress: inAddr)
         pipeOut = try iface.copyPipe(withAddress: outAddr)
-        readBuf = (try? iface.ioData(withCapacity: 1 << 16)) ?? NSMutableData(length: 1 << 16)!
+        // Big enough for the largest frame (2 MiB + header): the phone ends every frame with a short packet, so one read
+        // returns one whole frame instead of 64 KB pieces with a gap between each.
+        let cap = (2 << 20) + (1 << 16)
+        readBuf = (try? iface.ioData(withCapacity: cap)) ?? NSMutableData(length: cap)!
         Self.activeLock.lock(); Self.active = self; Self.activeLock.unlock()
     }
 

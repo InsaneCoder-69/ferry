@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import UniformTypeIdentifiers
 import Carbon.HIToolbox
 import UserNotifications
@@ -1234,6 +1235,22 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                         if ls { linkLog("fs list \(path): " + (try fsc.call(["t": "fs_list", "path": path, "hidden": true])["items"] as? [[String: Any]] ?? []).compactMap { $0["n"] as? String }.joined(separator: ", ")) }
                         else { _ = try fsc.call(["t": "fs_delete", "path": path]); linkLog("fs deleted \(path)") }
                     } catch { linkLog("fs \(path): \(error)") }
+                }
+            }
+            else if c.hasPrefix("fsget:") {     // test: read a phone file over the link (8 MiB requests), log speed and SHA-256
+                let path = String(c.dropFirst(6)), fsc = fs
+                DispatchQueue.global().async {
+                    let t0 = Date(); var off: UInt64 = 0; var h = SHA256()
+                    do {
+                        while true {
+                            let d = try fsc.read(path, offset: off, length: 8 << 20)
+                            h.update(data: d); off += UInt64(d.count)
+                            if d.count < 8 << 20 { break }
+                        }
+                        let dt = Date().timeIntervalSince(t0)
+                        linkLog(String(format: "fs get %@: %.1f MB in %.2f s (%.1f MB/s) sha256 %@", path, Double(off) / 1e6, dt,
+                                       Double(off) / 1e6 / dt, h.finalize().map { String(format: "%02x", $0) }.joined()))
+                    } catch { linkLog("fs get \(path): \(error)") }
                 }
             }
             else if c == "abortmodal" { if NSApp.modalWindow != nil { linkLog("test: closing dialog \(NSApp.modalWindow?.title ?? "")"); NSApp.abortModal() } }
