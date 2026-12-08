@@ -18,7 +18,7 @@ platform (what we do instead is written next to it).
 | 0.6 | Bluetooth presence (near / far) | 🟡 |
 | 0.7 | Works across brands: Samsung, Pixel, Xiaomi/HyperOS, OnePlus/realme/OPPO (ColorOS), vivo, Motorola | 🔴 (only realme tested) |
 | 0.8 | Survives OEM battery killers: detect, guide once (lock in Recents, autostart, no battery limit) | 🟡 (0.4.26) setup step on realme/OPPO/OnePlus/Xiaomi/vivo/Huawei/Honor/Samsung… opens the maker's auto-launch screen, else the app page. Self-updates press through realme's "security scan" screen by themselves (0.4.27, verified over the cable: 6 s) |
-| 0.9 | Recover the control service when Android turns it off (force-stop) | 🟡 (0.4.6) |
+| 0.9 | Recover the control service when Android turns it off (force-stop) | 🟡 (0.4.6) built: the phone notices, says why and opens Ferry's own switch; the Mac shows "control off". No app can turn an Accessibility service back on by itself (needs WRITE_SECURE_SETTINGS, adb only), so one tap by the person is the floor. 0.4.61: on Android 13+ an app installed from a file gets a grey "Restricted setting" switch; the prompts and setup steps now say "App info → ⋮ → Allow restricted settings" and open App info first. Live test needs the owner's OK (turns the service off) |
 | 0.10 | Closing a window ends its work: mirror lets go after 5 idle min (reopen 0.31 s, no prompt), camera released at once, quitting the Mac app stops everything and hands USB back | ✅ 0.4.7–0.4.10 |
 
 ## 0b. The owner's goals and bug reports, from every session (Dec 5–8), with status
@@ -73,25 +73,25 @@ Bugs the owner reported
 | 1.2 | Mirroring with no prompt, ever | auto-press "Cast" via the control service | ✅ when control is on |
 | 1.3 | Mirroring while the phone stays locked/dark | ⛔ Android stops capture on lock. Instead: PIN typed on the Mac, phone screen kept dark, relock when done | 🟡 unlock not tested with a real PIN |
 | 1.4 | Phone notifications on the Mac with actions and reply | Notifications | ✅ (dedupe fixed) |
-| 1.5 | Universal Clipboard (text, images, files) both ways, automatic | Clipboard | ✅ text Mac→phone (logged, no echo back); 🟡 text phone→Mac now automatic, skips clips Android marks sensitive (0.4.11: a Copy tap or "Copied" toast makes Ferry read the clipboard for a split second), not yet tried by hand; 🔴 images and files |
+| 1.5 | Universal Clipboard (text, images, files) both ways, automatic | Clipboard | ✅ text both ways (phone→Mac: a real 559-char copy, 12-07); ✅ pictures both ways (Mac→phone 12/12 intact; phone→Mac Chrome "Copy image", PNG intact); ✅ a Finder file Mac→phone (≤ 20 MB). 🟡 not yet seen: pasting the Mac's picture inside a phone app, and a file copied on the phone reaching the Mac (needs a hand on the phone) |
 | 1.6 | AirDrop | Files both ways + Quick Share both ways | ✅ both ways (300 MB each way over the cable, 15 MB/s, hash identical; Wi-Fi 1.8 MB/s, the 2.4 GHz network's limit); 🟡 Quick Share |
 | 1.7 | Transfer progress on both devices + notch | Progress | ✅ |
 | 1.8 | Continuity Camera: live view, lens choice, zoom, focus, exposure, torch, quality | Camera | ✅ lens chips + front/back, 1080p60 over the cable; pause/resume when another app takes the camera still to test |
-| 1.9 | Continuity Camera in Zoom / Meet / FaceTime | ⛔ needs a signed macOS camera extension (paid Apple Developer ID) | 🔴 |
-| 1.10 | Desk View, Center Stage, Portrait | Camera extras | 🔴 |
-| 1.11 | Phone mic as the Mac's mic | ⛔ the phone can stream its mic, but the Mac only offers a new microphone to other apps through an audio driver installed system-wide (admin install, signed and notarized), the same wall as 1.9 | 🔴 |
+| 1.9 | Continuity Camera in Zoom / Meet / FaceTime | ⛔ other apps only see cameras from a CoreMediaIO camera extension, a system extension that macOS activates only when signed with an Apple Developer team (or with SIP turned off). The old DAL plug-ins no longer load since macOS 14. Ferry's own camera window works (1.8) | ⛔ |
+| 1.10 | Desk View, Center Stage, Portrait | Camera extras | ⛔ for other apps (same wall as 1.9). Inside Ferry's camera window they would be possible (crop and follow a face with Vision); not built, low value without 1.9 |
+| 1.11 | Phone mic as the Mac's mic | Not a hard wall (checked 12-08): an Audio Server plug-in (the BlackHole kind) loads from /Library/Audio/Plug-Ins/HAL when installed once with the Mac password; self-built copies run without Apple's notarization. Route: phone mic (AudioRecord, mic foreground service) → link → shared memory → a "Ferry Phone Mic" input every app can pick | 🔴 not built (large: plug-in in C + phone mic stream) |
 | 1.12 | Calls on the Mac: see, answer, decline, dial | Call | 🟡 |
-| 1.13 | Call audio on the Mac | ⛔ Android gives no app the call audio; Bluetooth hands-free from macOS is private | 🔴 investigate |
+| 1.13 | Call audio on the Mac | ⛔ Android gives no app the call audio (CAPTURE_AUDIO_OUTPUT and in-call audio are system-only). The only other path is the Mac as a Bluetooth hands-free headset: IOBluetoothHandsFreeDevice is deprecated and its audio is not open to apps on current macOS | ⛔ |
 | 1.14 | Messages: SMS read, reply, send, threads, OTP auto-fill | Messages | 🟡 built (0.4.33): Messages window on the Mac (hub tile, menu): the phone's 40 newest conversations, the last 80 texts of one, reply, New Message, refresh when a text arrives. Reads only while the window is open, with READ_SMS that the phone asks for the first time; nothing stored. Not run on the owner's phone (private): first open is the owner's. 🟡 send and codes (need a number the owner agrees to) |
 | 1.15 | Instant Hotspot: one click, phone turns it on, Mac joins | Hotspot | 🟡 not tested end to end |
 | 1.16 | Handoff: open on the Mac what's open on the phone (links, pages) | Handoff | ✅ phone→Mac (0.4.24): the page open in Chrome/Firefox/Edge/Brave/Samsung/HeyTap shows as "Open Phone's Page: site" in the Mac menu for 30 min; follows page changes in ~2 s; never private tabs or while typing; only the site is logged |
 | 1.17 | Universal Control: Mac cursor and keyboard on the phone | Universal Control | ✅ (Mac + phone 0.4.30) push the pointer past the right edge (40 pt deliberate push, outer edge only) → a pointer appears on the phone; click taps, drag drags, trackpad/wheel scrolls, right-click = Back, typing goes into the focused field (⌘V/C/X/A, ⌘H home, Esc back). Back: past the phone's left edge, ⌃⌥F, or the link dropping; the Mac pointer returns at the same height. Event tap (Ferry's Accessibility permission). Verified with real mouse and scroll events: entry, pointer, tap opened a Settings page, scroll both ways, exit. Typing verified through the same key path ("wifi", backspace); a real keyboard through the tap still to try by hand. Toggle: menu "Use Phone Past the Right Edge" |
 | 1.18 | Find My / Ring | Ring | ✅ |
 | 1.19 | Phone battery and status on the Mac | Battery | ✅ |
-| 1.20 | Auto Unlock: Mac unlocks with the phone near | Walk-away lock / unlock | 🟡 lock when the phone leaves (built, not re-run tonight); ⛔ unlock: macOS lets only Apple Watch / Touch ID unlock the Mac, no app can |
-| 1.21 | Wi-Fi password sharing | Wi-Fi share | 🔴 |
+| 1.20 | Auto Unlock: Mac unlocks with the phone near | Walk-away lock / unlock | 🟡 lock when the phone leaves (built, not re-run tonight); ⛔ unlock: macOS unlocks the login session only through the password, Touch ID or a paired Apple Watch; there is no public API, and a typed-password hack would mean storing the Mac password, which Ferry won't do |
+| 1.21 | Wi-Fi password sharing | Wi-Fi share | 🟡 built (Mac + phone 0.4.60): menu "Share This Mac's Wi-Fi with Phone": the Mac reads its network's name (macOS asks for Location once: it hides Wi-Fi names otherwise) and password (macOS's own keychain prompt), or asks for them; the phone opens Android's own "Save network?" screen (Android 11+, every brand) and the control service presses Save only when the screen names that network; the result comes back to the Mac. Password never logged. Phone → Mac: ⛔ Android gives no app saved Wi-Fi passwords; the hotspot (1.15) covers that way. Live test needs the owner's OK (adds a network to the phone) |
 | 1.22 | Photos from the phone on the Mac (recent shots) | Recent photos | 🟡 built (0.4.32): "Recent Photos from Phone…" in the menu: a window of the 24 newest photos (previews sent on request, nothing stored); click one and the full photo lands in Downloads and opens. Uses the access Ferry already has (All files) or asks for photos on the phone. Not opened on the owner's phone (private): first run is the owner's |
-| 1.23 | Phone files on the Mac (Finder-like) | Phone Files | ✅ over the link (cable: list 18 ms, up 13 MB/s, down 22 MB/s); Wi-Fi same code, to test unplugged |
+| 1.23 | Phone files on the Mac (Finder-like) | Phone Files | ✅ over the link (cable: list 18 ms, up 13 MB/s, down 22 MB/s); ✅ Wi-Fi with no cable session (12-08 22:25, 0.4.59): 20 MB up 2.8 MB/s, down 3.1 MB/s, identical, rename and delete OK; ✅ a cable ↔ Wi-Fi hand-over in the middle of an upload or a 200 MB download now finishes identical (was: failed after 66 s) |
 | 1.24 | Live Activities / ongoing phone status in the menu bar (timer, ride, delivery) | Live status | ✅ (0.4.29) ongoing notifications with a running clock, progress, Android 16 Live Updates or a live category (timer, navigation, ride, workout) show in the Mac menu; the newest ticks next to the menu-bar icon (" 1:32", " 60%"); updates at most every 2 s; ends with the phone's; restored after a reconnect. Media, calls, system and Ferry's own are skipped. Note: realme's own Clock shows no timer notification at all, so nothing to show from it |
 | 1.25 | Do Not Disturb / Focus synced | Focus sync | ✅ (0.4.31) phone Do Not Disturb → Mac within 1 s (mirrored notifications then go quietly to Notification Centre, no banner); Mac → phone from the menu ("Phone Do Not Disturb") or ferry://focus/on|off, which a macOS Focus automation in Shortcuts can open. Verified both ways. macOS 27 doesn't let apps read the Mac's Focus (not even the menu-bar item through Accessibility), hence the Shortcuts link |
 
@@ -232,6 +232,17 @@ when the port loses the data with the cable in, says once (at most every 15 min)
 - Speeds: see 3.7.
 
 ## 3. Known issues to fix
+
+- 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
+  session, reads asked again (also when the phone answers "link gone"), requests between sessions wait up to 15 s. Cuts at 1,
+  2, 4, 5, 7 and 9 s into a 100 MB upload: all identical; a cut mid 200 MB download: identical.
+  Also: the Mac's cable handshake looks past the misaligned tail of the phone's cut-off session for its hello instead of
+  failing "bad length" and sitting ~20 s on Wi-Fi (built, not yet seen working: the cable dropped first, 3.6).
+- 3.9 🔴 open, seen once: "decrypt: authenticationFailure" on an established cable session (12-08 22:11:40), right after a cut
+  during an upload when the Wi-Fi and cable sessions opened in the same second; the link recovered by itself. Not reproduced in
+  10 more cuts. Next: run the cut loop for an hour once the cable is steady.
+- 3.10 ~~Universal Control's pointer stayed on the phone~~ fixed (phone 0.4.59, the owner confirmed it went): when the Mac app was
+  killed while the pointer showed, the phone never heard "hide". Now the pointer goes with the link, and after 1 min idle.
 
 - 3.6 Cable data drops within minutes on the owner's A-to-C cable + adapter (see 2d). Retest on a USB-C to C cable
   plugged straight in: 10 min idle, then 10 mode changes, then Wired Internet for an hour.
