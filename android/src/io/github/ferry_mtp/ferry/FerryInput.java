@@ -559,15 +559,31 @@ public class FerryInput extends AccessibilityService {
     private static AccessibilityNodeInfo switchFor(AccessibilityNodeInfo root, java.util.regex.Pattern p) {
         AccessibilityNodeInfo own = find(root, n -> switchLike(n) && says(n, p));
         if (own != null) return own;
-        AccessibilityNodeInfo title = find(root, n -> !switchLike(n) && says(n, p));
-        AccessibilityNodeInfo c = title == null ? null : title.getParent();
-        for (int i = 0; i < 4 && c != null; i++, c = c.getParent()) {
-            java.util.List<AccessibilityNodeInfo> found = new java.util.ArrayList<>();
-            collect(c, found);
-            if (found.size() == 1) return found.get(0);
-            if (found.size() > 1) return null;
+        // Every title that matches, top to bottom: the first is often the page's own header ("Personal hotspot"),
+        // which has no switch of its own; the row further down does.
+        for (AccessibilityNodeInfo title : findAll(root, n -> !switchLike(n) && says(n, p))) {
+            AccessibilityNodeInfo c = title.getParent();
+            for (int i = 0; i < 4 && c != null; i++, c = c.getParent()) {
+                java.util.List<AccessibilityNodeInfo> found = new java.util.ArrayList<>();
+                collect(c, found);
+                if (found.size() == 1) return found.get(0);
+                if (found.size() > 1) break;
+            }
         }
         return null;
+    }
+    private static java.util.List<AccessibilityNodeInfo> findAll(AccessibilityNodeInfo r, Test t) {
+        java.util.List<AccessibilityNodeInfo> out = new java.util.ArrayList<>();
+        if (r == null) return out;
+        java.util.ArrayDeque<AccessibilityNodeInfo> q = new java.util.ArrayDeque<>();
+        q.add(r);
+        int seen = 0;
+        while (!q.isEmpty() && seen++ < 2000 && out.size() < 8) {
+            AccessibilityNodeInfo n = q.poll();
+            if (t.ok(n)) out.add(n);
+            for (int i = 0; i < n.getChildCount(); i++) { AccessibilityNodeInfo c = n.getChild(i); if (c != null) q.add(c); }
+        }
+        return out;
     }
     private static void collect(AccessibilityNodeInfo n, java.util.List<AccessibilityNodeInfo> out) {
         if (n == null || out.size() > 1) return;
