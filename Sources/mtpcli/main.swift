@@ -112,7 +112,7 @@ func openDevice() throws -> USBTransport {
     let devices = USBTransport.discover()
     guard !devices.isEmpty else { throw MTPError.noDevice }
     guard deviceIndex >= 1, deviceIndex <= devices.count else { fail("no phone number \(deviceIndex); see 'mtpcli devices'") }
-    return try USBTransport(devices[deviceIndex - 1])
+    return try USBTransport(devices[deviceIndex - 1], transferSize: (ProcessInfo.processInfo.environment["MTP_XFER_KB"].flatMap { Int($0) } ?? 1024) << 10)
 }
 
 /// Opens the phone, runs `body`, always closes the session (handing the phone back to macOS).
@@ -291,6 +291,11 @@ case "mv":
 case "bench":
     let mib = UInt64(operands.first.flatMap { Int($0) } ?? 256)
     withSession { s, storage in
+        // MTP_SEGMENT_MB=n: upload in n MiB edit segments; 0 = one plain SendObject (to compare phones' speeds).
+        if let v = ProcessInfo.processInfo.environment["MTP_SEGMENT_MB"].flatMap({ UInt64($0) }) {
+            s.partialSegment = v == 0 ? .max : v << 20
+            print("segment: \(v == 0 ? "none (one SendObject)" : "\(v) MiB")")
+        }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mtpcli-bench-\(getpid())")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }

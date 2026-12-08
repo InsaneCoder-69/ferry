@@ -157,6 +157,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         return false
     }
+    /// Deletes files on the phone (paths from its storage root) through the link's file service; then `done` on main.
+    public func deletePhoneFiles(_ paths: [String], done: @escaping () -> Void) {
+        guard !paths.isEmpty else { return done() }
+        let fsc = fs
+        DispatchQueue.global().async {
+            for p in paths {
+                do { _ = try fsc.call(["t": "fs_delete", "path": p]); linkLog("fast lane: removed the unfinished copy \(p)") }
+                catch { linkLog("fast lane: no unfinished copy to remove at \(p) (\(error))") }
+            }
+            DispatchQueue.main.async { done() }
+        }
+    }
     /// The plain cable/Wi-Fi link send, never the fast lane (its fallback).
     public func sendOverLink(_ url: URL) { send(file: url, clip: false, lane: false) }
     var usbLinkOn: Bool { UserDefaults.standard.object(forKey: "usbLink") as? Bool ?? true }

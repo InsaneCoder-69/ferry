@@ -14,6 +14,9 @@ final class FastLane {
     private let combined: CombinedProvider
     private var queue: [URL] = []
     private var running = false
+    /// Files that skip the lane (their name is already on the phone) and partial copies to remove before resending.
+    private var later: [URL] = []
+    private var partials: [String] = []
 
     init(link: LinkController, controller: PhoneController, combined: CombinedProvider) {
         self.link = link; self.controller = controller; self.combined = combined
@@ -43,7 +46,10 @@ final class FastLane {
     }
 
     private func waitForFileMode(since: Date) {
-        if combined.usbPhonePresent, case .ready = controller.state, !controller.storages.isEmpty { return findDownload() }
+        // Ready on the USB file-mode phone itself, not the same phone over the link (that copy would go over Wi-Fi).
+        if let id = combined.usbPhoneID, controller.phoneID == id, case .ready = controller.state, !controller.storages.isEmpty {
+            return findDownload()
+        }
         // The phone leaves the cable link within a second or two; file mode, when it comes, follows in ~4 s more.
         if Date().timeIntervalSince(since) > 10 {
             linkLog("fast lane: the phone didn't come up in file mode within 10 s; not trying again on this phone; sending over the link instead")
@@ -68,7 +74,19 @@ final class FastLane {
                 linkLog("fast lane: no Download folder on the phone; sending over the link instead")
                 return self.finish(fallBack: true)
             }
-            self.copy(into: FolderRef(storage: st.id, handle: dl.handle))
+            let folder = FolderRef(storage: st.id, handle: dl.handle)
+            self.controller.list(folder) { [weak self] r in
+                guard let self else { return }
+                guard case .success(let have) = r else { return self.finish(fallBack: true) }
+                // A name already in Download goes over the link, which picks a free name: the lane never touches
+                // a file that was there before, so a partial it leaves behind is always its own.
+                let taken = Set(have.map { $0.name.lowercased() })
+                let clash = self.queue.filter { taken.contains($0.lastPathComponent.lowercased()) }
+                self.queue.removeAll { taken.contains($0.lastPathComponent.lowercased()) }
+                self.later += clash
+                if self.queue.isEmpty { return self.finish(fallBack: true) }
+                self.copy(into: folder)
+            }
         }
     }
 
@@ -88,6 +106,7 @@ final class FastLane {
                            Double(size) / 1e6, dt, Double(size) / 1e6 / max(dt, 0.001)))
             for (u, t) in zip(urls, items) { if case .done = t.status { linkLog("file sent: \(u.lastPathComponent) over the fast lane") } }
             if failed.isEmpty { Self.failedBefore = false }
+            partials = failed.map { "/Download/" + $0.lastPathComponent }
             queue = failed + queue
             finish(fallBack: !queue.isEmpty)
         }
@@ -97,7 +116,7 @@ final class FastLane {
     /// Ends the fast lane: the cable goes back to the link; leftovers go over the link.
     private func finish(fallBack: Bool) {
         link.fastLane = false
-        if fallBack { self.fallBack() } else { running = false; queue = [] }
+        if fallBack || !later.isEmpty { self.fallBack() } else { running = false; queue = [] }
     }
 
     /// Leftovers go over the link once the cable link is back (it's ~4x Wi-Fi), or after 20 s over whatever is up.
@@ -105,7 +124,11 @@ final class FastLane {
         if !link.overUsb, Date().timeIntervalSince(since) < 20 {
             return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.fallBack(since: since) }
         }
-        let urls = queue; queue = []; running = false
-        for u in urls { link.sendOverLink(u) }
+        let urls = queue + later; queue = []; later = []; running = false
+        let gone = partials; partials = []
+        // Remove a failed copy's partial file first, so the resend keeps the file's own name.
+        link.deletePhoneFiles(gone) { [weak self] in
+            for u in urls { self?.link.sendOverLink(u) }
+        }
     }
 }

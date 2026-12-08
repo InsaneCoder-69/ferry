@@ -301,4 +301,5 @@ final class CombinedProvider: PhoneProvider {
     func notify() { DispatchQueue.main.async { self.changed?() } }
     /// A phone in its own file mode (MTP) is on the Mac's USB.
     var usbPhonePresent: Bool { !usb.phones().isEmpty }
+    var usbPhoneID: UInt64? { usb.phones().first?.id }
 }

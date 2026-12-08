@@ -980,13 +980,17 @@ public class LinkService extends Service implements Link.Listener {
 
     private final java.util.Map<Integer, Long> progressShown = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** A quiet progress bar in the shade while a file moves either way; at most ~3 updates a second. */
+    private final java.util.Map<Integer, Integer> progressPct = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A quiet progress bar in the shade while a file moves either way: at most one redraw a second, and only when
+     *  the percentage moved (each redraw costs System UI real CPU, which slows the phone and the transfer). */
     private void progress(int id, String name, long done, long size, boolean toMac) {
         long now = android.os.SystemClock.uptimeMillis();
         Long last = progressShown.get(id);
-        if (last != null && now - last < 330 && done < size) return;
-        progressShown.put(id, now);
         int pct = size > 0 ? (int) Math.min(100, done * 100 / size) : 0;
+        Integer lastPct = progressPct.get(id);
+        if (last != null && done < size && (now - last < 1000 || (lastPct != null && lastPct == pct))) return;
+        progressShown.put(id, now); progressPct.put(id, pct);
         String mac = prefs(this).getString("macName", "Mac");
         getSystemService(NotificationManager.class).notify(100 + id, new Notification.Builder(this, CH_XFER)
                 .setSmallIcon(toMac ? android.R.drawable.stat_sys_upload : android.R.drawable.stat_sys_download)
@@ -996,6 +1000,7 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     private void cancelProgress(int id) {
+        progressPct.remove(id);
         if (progressShown.remove(id) != null) getSystemService(NotificationManager.class).cancel(100 + id);
     }
 
