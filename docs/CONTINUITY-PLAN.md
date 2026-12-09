@@ -376,6 +376,22 @@ Owner's words, shortened; recorded as given.
 | Bluetooth "Phone calls" switch | the phone shows no such switch for the MacBook Air, only "Contact sharing" (was off; the owner turned it on). Ferry needs neither: presence is its own BLE beacon (no pairing), Contacts goes over the link; the classic pairing only served the `hfp:` probe (call audio is ⛔ 1.13). Advice: contact sharing off; Forget the Mac is fine |
 Owner's direction (12-09 evening): no UI work now; every feature must work as it should.
 
+## 2l. Functionality run after the owner's call (2026-12-09 20:43–21:00, Mac build with "updates wait for calls", phone 0.4.101)
+
+Hooks only, no phone screen, no taps. Every test file deleted afterwards by exact name and checked gone (ENOENT), including
+"name (1).bin" copies a leftover half-file would have caused: none.
+| Test | Result |
+|---|---|
+| Cable, Mac→phone (`sendfile`) and back (`fsget`, the Files read path) | ✅ 100 MB up 15.5 MB/s, down 26.2 MB/s, sha256 identical |
+| Wi-Fi, same (cable held off with `usbdrop`) | ✅ 15 MB up 1.8 MB/s, down 2.9 MB/s, identical; the cable came back in the middle of the read and it still finished identical |
+| Cut mid-send, 8 runs (`usbclose` / `usbdrop` at 1–6 s into 100 MB) | ✅ 8/8 identical; relink after a close 1–4 s; Wi-Fi takeover after a drop 3–9 s (see 3.12) |
+| Cut mid-read, 8 runs (100 MB `fsget`, close or drop at 1–4 s) | ✅ 8/8 identical; relink about 1 s, except once 21 s (see 3.13) |
+| Re-send budget (fix, Mac only) | ✅ fixed and re-run 4/4: see 3.11b |
+| Decrypt errors | ✅ none on an established session; the one logged was the phone's dead old session choking on the clearing zeros (intended) |
+| selftest / harness | ✅ 124/124, 87/87 |
+Not run today: the phone's own "Send to Mac" share and Phone Files uploads (Mac→phone through the Files window); both ✅ earlier (W2, 3.8).
+Raw output: ~/Ferry-backups/reports/cutloop-2026-12-09.out and cutloop-fix-2026-12-09.out.
+
 ## 3. Known issues to fix
 
 - 3.12 ✅ (12:44) Right-edge handoff (pointer to phone) fired by accident and made the trackpad feel laggy (12-09 11:51). Fixed on
@@ -437,9 +453,21 @@ Owner's direction (12-09 evening): no UI work now; every feature must work as it
   "nonce out of order" when the phone app restarted for its update). Old notes: seen once: "decrypt: authenticationFailure" on an established cable session (12-08 22:11:40), right after a cut
   during an upload when the Wi-Fi and cable sessions opened in the same second; the link recovered by itself. Not reproduced in
   16 more cuts. Next: run the cut loop for an hour once the cable is steady.
+  12-09 20:45–21:00: 20 more cuts (8 send, 8 read, 4 on the fix), no decrypt error on an established session.
 - 3.11b 🟡 seen once, cause unknown: the first cut run after the fix (23:14) ended "file send gave up after 3 tries": the
   phone's fresh cable session ended ~12 s after the relink with no port drop logged (its reason was lost: the
   offline-log keeping came after). Not seen in the 12 runs since.
+  Likely cause found 12-09 20:55: every move of the link counted as a try, so a drop to Wi-Fi plus the Mac's own move back to
+  the cable (6 of 8 cut runs logged both) used two of the three; one more flake ended the send. ✅ Fixed (Mac): a move to a
+  better link (the old session replaced by a live new one) is not counted (log: "the link moved to usb; this re-send is not
+  counted as a try"), capped at 6 moves so a flapping link still ends. Re-run 4/4 identical, each logging the uncounted move.
+- 3.12 🟡 after a cable session dies with the cable still in (the port dropping the phone's data, 3.6), Wi-Fi takes 3–9 s:
+  the phone only ends the dead cable session when a Mac "no session" UDP wake reaches it and it has heard nothing for 3 s,
+  and wakes get lost to Wi-Fi power save. A real cable pull is seen at once. Possible fix: a cable-only heartbeat from the Mac
+  every second so the phone ends a silent cable session after ~3 s by itself. Needs a phone update: batch with the next one.
+- 3.13 🟡 seen once (20:54:51): a cut in the middle of a 100 MB read left no link for 21 s: four Wi-Fi sessions timed out
+  (POSIX 60) and the first cable handshake timed out; the read still finished identical. Wi-Fi to the phone was slow at the
+  time (ping 47–141 ms). Five repeats right after: relink about 1 s each.
 - 3.11 ✅ fixed 23:30 (Mac + phone 0.4.67): 4 quiet restarts relinked in 1–5 s (one needed the clearing; ready 2 s after it);
   cut mid-send of 200 MB: 10 of 12 relinked in 1–5 s (was 22 s) and the re-send finished identical in size at 12–14 s; the other 2 runs
   were the Mac port dropping the phone's USB (3.6) right after the cut. Old notes:
