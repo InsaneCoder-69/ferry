@@ -925,6 +925,12 @@ public class FerryInput extends AccessibilityService {
             lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
             lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             try { wm.addView(pointerView, lp); } catch (Exception e) { log("pointer: " + e); pointerView = null; return; }
+            long now = SystemClock.uptimeMillis();
+            if (now - pointerHintAt > 10 * 60_000L || pointerHintAt == 0) {     // say what just happened, at most every 10 minutes
+                pointerHintAt = now;
+                android.widget.Toast.makeText(this, "Your Mac's mouse and keyboard are on this phone. Push left past the edge to go back.", android.widget.Toast.LENGTH_LONG).show();
+            }
+            log("pointer: shown");
         }
         android.view.WindowManager.LayoutParams lp = (android.view.WindowManager.LayoutParams) pointerView.getLayoutParams();
         lp.x = (int) Math.round(Math.max(0, Math.min(1, vx)) * (p.x - 1)) - Math.round(2 * size / 28f);
@@ -934,7 +940,7 @@ public class FerryInput extends AccessibilityService {
 
     // ------------------------------------------------------------------ buttons and typing
 
-    private long noFieldAt;
+    private long noFieldAt, pointerHintAt;
     /** Typing from the Mac with no text box selected on the phone: say so once, instead of dropping keys silently. */
     private void noField() {
         long now = SystemClock.uptimeMillis();

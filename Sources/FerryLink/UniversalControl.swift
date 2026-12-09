@@ -28,6 +28,7 @@ final class UniversalControl {
     private var w: CGFloat = 1080, h: CGFloat = 2376
     private var px: CGFloat = 0, py: CGFloat = 0
     private var leftPush: CGFloat = 0
+    private var engagedAt = Date.distantPast
     private var down = false
     private var scrollAt: CGPoint?, scrollEnd: Timer?
     private var pending = false
@@ -95,7 +96,8 @@ final class UniversalControl {
     private func engage() {
         guard !active, screen != nil else { return }
         active = true
-        px = 0; py = max(0, min(1, entryY)) * h; leftPush = 0; down = false
+        // A little way in, so the pointer is plainly on the phone and a small wobble back doesn't end it.
+        px = w * 0.08; py = max(0, min(1, entryY)) * h; leftPush = 0; down = false; engagedAt = Date()
         guard startTap() else { active = false; return }
         hideCursor(true)
         CGAssociateMouseAndMouseCursorPosition(0)
@@ -206,8 +208,9 @@ final class UniversalControl {
         moves += 1
         let nx = px + dx * scale
         if nx < 0 && !down {
+            // Back to the Mac: a real push past the phone's left edge (about 70 Mac points), not in the first moment.
             leftPush += -nx
-            if leftPush > 60 { return stop() }
+            if leftPush > 160 && Date().timeIntervalSince(engagedAt) > 0.8 { return stop() }
         } else if nx > 2 { leftPush = 0 }
         px = max(0, min(w - 1, nx)); py = max(0, min(h - 1, py + dy * scale))
         movePointer()
@@ -218,8 +221,9 @@ final class UniversalControl {
         guard !pending else { return }
         pending = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) { [weak self] in      // at most ~80 updates a second
-            guard let self, self.active else { return }
-            self.pending = false
+            guard let self else { return }
+            self.pending = false                      // always: a stop in between used to leave it set, and the phone never saw the pointer again
+            guard self.active else { return }
             self.send(["t": "uc", "on": 1, "x": Double(self.px / self.w), "y": Double(self.py / self.h)])
         }
     }

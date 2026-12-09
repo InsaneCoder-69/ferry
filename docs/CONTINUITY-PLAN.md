@@ -369,6 +369,11 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
   back on. Gap: a Mac
   restarted mid-call didn't know about the call (a resumed session kept the old call monitor); phone 0.4.93 resends an
   ongoing call to each new session (built; the 'idle' report on session start was seen, the mid-call case needs a call). The guard sees phone-network calls only, not app calls (WhatsApp etc.).
+- 3.14 ✅ (12:57) Wired Internet ignored the phone: the Mac's on/off setting was stuck off. A new offer from the phone turns
+  it on; a click while connecting no longer cancels. Route via utun4, HTTPS 200 in 0.39 s.
+- 3.15 ✅ (13:03) Right-edge handoff showed no pointer on the phone after the first quick stop (a stuck "pending" flag).
+  Fixed, plus a deeper entry, a firmer way back and a hint on the phone (0.4.94). Two handoffs in a row: pointer shown both.
+- 3.16 🟡 Phone Screen feels laggier than before (owner, 12:50). Not measured yet: measuring needs taps on the phone.
 - 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
   "usb seen: nothing". Still comes and goes; cable/port check is on the owner's list.
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new

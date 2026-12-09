@@ -39,6 +39,8 @@ public final class WiredInternet {
     private let q = DispatchQueue(label: "wired.control")
     private var timer: Timer?
     private var session: RndisSession?
+    /// Whether a phone was offering its internet on the last look (a new offer turns Wired Internet back on).
+    private var wasSharing = false
     private var helperDeclined = false
     private var installing = false
     /// The phone's address on the cable network while Wired Internet is on (main thread).
@@ -63,7 +65,16 @@ public final class WiredInternet {
                 if s.dead { session = nil; s.teardown(); state = .off }
                 return
             }
-            guard enabled, let found = RndisSession.find() else {
+            let offer = RndisSession.find()
+            // The phone just started sharing (USB tethering switched on, or plugged in while on): that is the person
+            // asking for it, so an earlier "off" from the Mac no longer holds. Off stays off only while the same offer lasts.
+            if offer != nil && !wasSharing && !enabled {
+                linkLog("wired internet: the phone started sharing, turning Wired Internet on")
+                UserDefaults.standard.set(true, forKey: "wiredInternet")
+            }
+            wasSharing = offer != nil
+            guard enabled, let found = offer else {
+                offer?.release()
                 RndisSession.lastFailedSerial = nil                // unplugged or sharing stopped: a later try starts fresh
                 if state != .off { state = .off }
                 return

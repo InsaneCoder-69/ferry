@@ -1186,8 +1186,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if case .failed = wired.state { wired.retry(); return }
         // The checkmark means "running", so a click on anything but a running connection turns it on (and asks the
         // phone again); only a click on a running one turns it off.
-        switch wired.state { case .on, .starting: wired.enabled = false; wired.stop("turned off from the menu")
-                             default: wired.enabled = true }
+        switch wired.state {
+        case .starting: return                              // already connecting: a click must not cancel it
+        case .on: wired.enabled = false; wired.stop("turned off from the menu")
+        default: wired.enabled = true
+        }
         rebuildMenu()
         // Asking the phone to turn its USB tethering on (or off) is the phone app's one tap; over the link we can ask it.
         if wired.enabled { tetherHoldUntil = Date().addingTimeInterval(30) }
