@@ -526,7 +526,12 @@ public class LinkService extends Service implements Link.Listener {
                 String text = m.optString("text");
                 lastClip = text;
                 macClipAt = SystemClock.uptimeMillis();
-                main.post(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("From Mac", text)));
+                main.post(() -> {
+                    boolean ok = true;
+                    try { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("From Mac", text)); }
+                    catch (Exception e) { ok = false; Log.w(TAG, "clip set failed", e); }
+                    try { send(json("clip_ok").put2("ok", ok).put2("n", text.length())); } catch (Exception ignored) { }
+                });
                 Log.i(TAG, "clip from Mac: " + text.length() + " chars");
                 break;
             case "ring": main.post(this::ring); break;

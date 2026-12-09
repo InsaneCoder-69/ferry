@@ -729,6 +729,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("wifi share: phone says \(m["why"] as? String ?? "?")")
             post(id: "wifi", title: ok ? "Wi-Fi saved on \(phoneName)" : "Wi-Fi not saved on \(phoneName)",
                  body: ok ? "Your phone joins it by itself when it's in range." : "Nothing was changed on the phone (\(m["why"] as? String ?? "cancelled")).")
+        case "clip_ok":
+            let ok = m["ok"] as? Bool ?? false
+            linkLog("clip to phone: \(ok ? "on the phone's clipboard" : "the phone refused it") (\(m["n"] as? Int ?? 0) chars)")
+            if ok { if isViewLoadedHub { hub.note("Clipboard sent to \(phoneName)") } }
+            else { post(id: "clip", title: "\(phoneName) didn't take the clipboard", body: "Try again; if it keeps failing, open Ferry on the phone once.") }
         case "ring_state":
             let on = m["on"] as? Bool ?? false, failed = m["failed"] as? Bool ?? false
             linkLog("ring: phone says \(on ? "ringing" : failed ? "could not play a sound" : "stopped")")
@@ -941,7 +946,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if let png = Self.clipImage(pb) {
             let url = clipDir(out: true).appendingPathComponent("Image.png")
             if (try? png.write(to: url)) != nil { lastSentHash = png.hashValue; sendClipFile(url, name: "Image.png") }
+            return
         }
+        post(id: "clip", title: "Nothing copied on the Mac", body: "Copy some text, a picture or a file first, then click Clipboard.")
     }
 
     @objc func sendFiles() {
