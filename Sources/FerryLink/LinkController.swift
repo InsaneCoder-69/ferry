@@ -984,17 +984,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     func send(file url: URL) { send(file: url, clip: false) }
     /// clip: the phone puts the file on its clipboard instead of in Downloads.
     /// A send cut off by a connection change goes again (from the start) once a session is back, cable or Wi-Fi;
-    /// the phone already removed the half-file. At most 3 times, and within 2 minutes of the cut.
-    private func resend(_ url: URL, clip: Bool, tries: Int, since: Date = Date()) {
+    /// the phone already removed the half-file. At most 3 times after the link dropped, and within 2 minutes of the cut.
+    /// The Mac's own move to a better link (Wi-Fi replaced by the cable) doesn't count against those 3, else a single
+    /// cable drop and the move back would use up two of them; such moves stop after 6, so a flapping link still ends.
+    private func resend(_ url: URL, clip: Bool, tries: Int, moves: Int, since: Date = Date()) {
         guard tries <= 3 else { return linkLog("file send gave up after 3 tries: \(url.lastPathComponent)") }
+        guard moves <= 6 else { return linkLog("file send gave up: the link changed 6 times: \(url.lastPathComponent)") }
         guard let s = session, !s.isClosed else {
             if Date().timeIntervalSince(since) > 120 { return linkLog("file send gave up (phone not back in 2 min): \(url.lastPathComponent)") }
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.resend(url, clip: clip, tries: tries, since: since) }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.resend(url, clip: clip, tries: tries, moves: moves, since: since) }
         }
-        send(file: url, clip: clip, lane: false, tries: tries)
+        send(file: url, clip: clip, lane: false, tries: tries, moves: moves)
     }
 
-    func send(file url: URL, clip: Bool, lane useLane: Bool = true, tries: Int = 0) {
+    func send(file url: URL, clip: Bool, lane useLane: Bool = true, tries: Int = 0, moves: Int = 0) {
         if !clip, useLane, let lane = fastLaneSend, canUseFastLane,
            let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
            sz >= Self.fastLaneMinBytes, lane(url) { return }
@@ -1018,7 +1021,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if s.isClosed {
                 TransferBoard.shared.end(tid, ok: false)
                 linkLog("file send cut off (connection changed): \(url.lastPathComponent); sending it again once the phone is back")
-                return DispatchQueue.main.async { self.resend(url, clip: clip, tries: tries + 1) }
+                return DispatchQueue.main.async {
+                    // attach() closes the old session and sets the new one in the same main-queue turn, so a live
+                    // different session here means the Mac moved the link itself rather than lost it.
+                    let moved = self.session.map { $0 !== s && !$0.isClosed } ?? false
+                    if moved { linkLog("file send: the link moved to \(self.session?.transportKind ?? "?"); this re-send is not counted as a try") }
+                    self.resend(url, clip: clip, tries: tries + (moved ? 0 : 1), moves: moves + (moved ? 1 : 0))
+                }
             }
             s.send(["t": "file_end", "id": id])
             TransferBoard.shared.end(tid, ok: true)
