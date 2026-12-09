@@ -419,6 +419,8 @@ Later the same night (owner asleep from ~22:10; Mac kept awake, phone screen hel
 | A real Wi-Fi drop (not a test) at 22:17:07 in the middle of a phone→Mac share ("Software caused connection abort" on the phone) | ✅ the phone sent it again, identical (3.22's fix doing its job). Such drops: 3 in the last 40 logs |
 | Lock this Mac when the phone leaves | ⏸ Ferry has never been given Bluetooth on this Mac (state "unknown" in every log); turning the feature on brings up macOS's Bluetooth question, which only the owner can answer |
 | Android 10–12 (goal) vs minSdk 33 | ⏸ unchanged, owner decision. Measuring the gap needs the Android 10 SDK (a download) or Android lint on a Gradle project; the bare lint run read only the manifest |
+| Phone→Mac share with Ferry on the Mac quit for 25 s mid-way (the phone's 2-minute wait) | ✅ the phone waited, then sent it again, identical. Found 3.23 doing so |
+| Same after the 3.23 fix: a normal quit, and a force-kill (`kill -9`) | ✅ both: no half file left; after the kill the next launch removed the hidden part; the re-send arrived under its own name, identical |
 | Overnight soak: every 10 min a fresh 10 MB file Mac→phone, read back, shared back phone→Mac, sha256 each, deleted | running until 02:20, results in ~/Ferry-backups/reports/soak-2026-12-09.txt |
 New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:<name>`, `keepscreen:<min>` (phone holds its screen on, dimmed), `state` now shows the phone's lock and screen.
 
@@ -502,6 +504,11 @@ New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:
   (seen working twice: 45 leftover bytes skipped, session open at once). Was: seen once (20:54:51): a cut in the middle of a 100 MB read left no link for 21 s: four Wi-Fi sessions timed out
   (POSIX 60) and the first cable handshake timed out; the read still finished identical. Wi-Fi to the phone was slow at the
   time (ping 47–141 ms). Five repeats right after: relink about 1 s each.
+- 3.23 ✅ fixed 22:40 (Mac): a file from the phone was written straight into Downloads under its real name, so quitting or
+  crashing Ferry mid-way left a half file that looked complete (the re-send then landed as "name 2.bin"). Now it arrives as a
+  hidden ".ferry-<id>-<name>.part" in Downloads and takes its real name only when complete; a quit removes parts in progress,
+  and each launch removes any left by a crash. (The phone side was already safe: Android's "pending" flag hides a file
+  until it is complete.)
 - 3.20 ✅ fixed 12-09 evening (Mac + phone 0.4.103): Ferry's own software re-plug (after an update) brings the phone up in its
   default File transfer mode, which the phone reported as the person's pick, so Ferry stayed on Wi-Fi "until unplugged",
   and the phone repeated the pick to every new session. Now the Mac marks its own re-plug and tells the phone it wasn't a
