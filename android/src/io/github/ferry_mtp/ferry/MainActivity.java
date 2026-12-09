@@ -177,11 +177,19 @@ public class MainActivity extends Activity {
         step(listener, "Mirror notifications to the Mac" + (listener ? "" : r), restricted && !listener ? allow
                 : v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())));
-        step(pm.isIgnoringBatteryOptimizations(getPackageName()), "Stay connected in the background", v ->
+        // Owner's trust rule: no trips into Settings for normal use. Staying alive in the background is Android's own
+        // one-tap pop-up, asked once by itself after pairing, not a to-do item.
+        boolean battery = pm.isIgnoringBatteryOptimizations(getPackageName());
+        if (!battery && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
+            LinkService.prefs(this).edit().putBoolean("batteryAsked", true).apply();
+            try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); }
+            catch (Exception ignored) {}
+        }
+        into = extras;
+        step(battery, "Stay connected in the background", v ->
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
         if (oemKiller() != null) step(LinkService.prefs(this).getBoolean("oemAutostartDone", false),
-                "Let Ferry run by itself (" + oemKiller() + " phones stop apps in the background: allow Ferry in the screen that opens)", v -> openAutostart());
-        into = extras;
+                "Only if Ferry keeps disconnecting: let it run by itself (" + oemKiller() + " phones stop apps in the background)", v -> openAutostart());
         step(FerryInput.on(), "Control this phone from the Mac (screen, Universal Control, hotspot): Accessibility → Ferry" + (FerryInput.on() ? "" : r),
                 restricted && !FerryInput.on() ? allow : v -> openInputSwitch());
         step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing and the camera directly", v ->
@@ -193,7 +201,7 @@ public class MainActivity extends Activity {
         step(has(Manifest.permission.CAMERA), "Use this camera as the Mac's webcam", v -> requestPermissions(new String[]{Manifest.permission.CAMERA}, 5));
         int xOn = 0;
         for (int i = 0; i < extras.getChildCount(); i++) if (!extras.getChildAt(i).isEnabled()) xOn++;
-        extrasHeader.setText("Optional, asked when you use them: " + xOn + " of " + extras.getChildCount() + " on" + (extrasOpen ? "   ▾" : "   ▸"));
+        extrasHeader.setText("Extras (not needed; features ask when used): " + xOn + " of " + extras.getChildCount() + " on" + (extrasOpen ? "   ▾" : "   ▸"));
         extras.setVisibility(extrasOpen ? View.VISIBLE : View.GONE);
         int done = 0;
         for (int i = 0; i < setup.getChildCount(); i++) if (!setup.getChildAt(i).isEnabled()) done++;
