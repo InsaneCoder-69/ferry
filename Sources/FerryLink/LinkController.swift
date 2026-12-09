@@ -65,10 +65,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var mirror: MirrorWindowController?
     /// The phone's "Ferry: use from Mac" accessibility service is on: touches and keys go over the link.
     var phoneInput = false
-    var phoneCameras: [[String: Any]] = []
     var phoneAppOld = false
     var phoneLock: [String: Any]?
-    var camera: CameraWindowController?
     var hotspotJoin: HotspotJoin?
     lazy var hub = HubWindowController(link: self)
     private var isViewLoadedHub = false
@@ -97,7 +95,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Called by the app delegate on quit: leaves no HID devices registered on the phone.
     public func stop() {
         hid.stopNow()
-        // Quitting: the phone stops mirror and camera at once and retries only slowly until we wake it again.
+        // Quitting: the phone stops the mirror at once and retries only slowly until we wake it again.
         if let s = session { s.send(["t": "bye"]); Thread.sleep(forTimeInterval: 0.2) }
         // Give the phone back its normal USB mode (files over MTP) for other apps. Not while the Mac is locked: macOS then
         // disables the port for a device that re-appears, and the phone is lost until someone unplugs it.
@@ -134,9 +132,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var weLeftCableAt = Date.distantPast
     public var fastLane = false { didSet { if fastLane != oldValue { linkLog("fast lane: \(fastLane ? "on: big copy over the phone's file mode, the rest over Wi-Fi" : "off: back to the cable link")") } } }
     public var canUseFastLane: Bool {
-        // A live mirror or camera stays on the cable: moving it mid-stream is the one switch a person would see.
+        // A live mirror stays on the cable: moving it mid-stream is the one switch a person would see.
         // Never while another send runs on the cable (leaving the link would cut it) or after the person chose File transfer.
-        overUsb && !Self.macLocked && !fastLane && mirror == nil && camera == nil && !TransferBoard.shared.isBusy && !userChoseFiles
+        overUsb && !Self.macLocked && !fastLane && mirror == nil && !TransferBoard.shared.isBusy && !userChoseFiles
     }
     public func askPhoneForFileMode(size: Int64) { session?.send(["t": "usb_files", "size": size]) }
     /// From the last fast-lane check: Ferry on the phone taps File transfer itself (else the person does).
@@ -510,11 +508,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             DispatchQueue.main.async { self?.chunk(id, data) }
         }
         s.onVideo = { [weak self] flags, data in DispatchQueue.main.async {
-            if flags & 4 != 0 { self?.camera?.video(flags: flags & 3, data: data) } else { self?.mirror?.video(flags: flags, data: data) }
+            if flags & 4 == 0 { self?.mirror?.video(flags: flags, data: data) }
         } }
         if mirror != nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
         if lockWhenAway { startPresence(s) }
-        if let c = camera { s.send(c.startMessage) }
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
         if let t = clipWaiting, NSPasteboard.general.string(forType: .string) == t {
             clipWaiting = nil; lastSentHash = t.hashValue; s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
@@ -534,7 +531,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             self.fs.dropAll(); self.onFilesChanged?()
             if let a = self.activity { ProcessInfo.processInfo.endActivity(a); self.activity = nil }
-            self.mirror?.phoneGone(); self.camera?.phoneGone()
+            self.mirror?.phoneGone()
             self.dropPartialDownloads()
             TransferBoard.shared.endAll(prefix: "in:", ok: false)
             self.rebuildMenu()
@@ -568,10 +565,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             mirror?.airControl = phoneInput
             mirror?.phoneAppOld = phoneAppOld
             rebuildMenu()
-        case "cameras":
-            phoneCameras = m["list"] as? [[String: Any]] ?? []
-            linkLog("phone cameras: " + phoneCameras.compactMap { $0["name"] as? String }.joined(separator: ", "))
-            camera?.setCameras(phoneCameras)
         case "lock_state":
             phoneLock = m
             mirror?.lockState(m)
@@ -610,7 +603,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "mac_open":                    // a tile on the phone: open that feature's window here
             NSApp.activate(ignoringOtherApps: true)
             switch m["what"] as? String {
-            case "camera": openCamera()
             case "messages": openMessages()
             case "photos": openRecentPhotos()
             case "files": openFiles()
@@ -731,7 +723,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let on = m["on"] as? Bool ?? false
             linkLog("hotspot: phone reports it is \(on ? "on" : "off")")
             if !on, hotspotJoin == nil { post(id: "hotspot", title: "Phone hotspot is off", body: "This Mac stays on its usual Wi-Fi.") }
-        case "camera_state": camera?.phoneState(m)
         case "call": callState(m); if m["state"] as? String == "ringing", isViewLoadedHub { hub.note("Incoming call: " + ((m["name"] as? String) ?? (m["number"] as? String) ?? "unknown")) }
         case "wifi_add_result":
             let ok = m["ok"] as? Bool == true
@@ -829,10 +820,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             guard let now = self.session, now === s, self.usbPending == nil, !self.usbBusy else {
                 return self.sendUpdateWhenSettled(apk, tries: tries + 1)
             }
-            // The phone app restarts to update: never in the middle of a transfer, a mirror or a camera session.
+            // The phone app restarts to update: never in the middle of a transfer or a mirror session.
             // Wait for them however long they take (these waits don't count as tries).
-            if TransferBoard.shared.isBusy || self.fastLane || self.mirror != nil || self.camera != nil {
-                if tries == 0 || !self.updateWaitNoted { linkLog("phone app: update waits until transfers, mirror and camera are done"); self.updateWaitNoted = true }
+            if TransferBoard.shared.isBusy || self.fastLane || self.mirror != nil {
+                if tries == 0 || !self.updateWaitNoted { linkLog("phone app: update waits until transfers and the mirror are done"); self.updateWaitNoted = true }
                 return self.sendUpdateWhenSettled(apk, tries: tries)
             }
             self.updateWaitNoted = false
@@ -1149,17 +1140,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         guard session != nil, !urls.isEmpty else { return false }
         urls.forEach(send(file:))
         return true
-    }
-
-    // MARK: phone camera
-
-    @objc func openCamera() {
-        if let c = camera { c.showWindow(nil); NSApp.activate(ignoringOtherApps: true); return }
-        let c = CameraWindowController(send: { [weak self] msg in self?.session?.send(msg) }, onClosed: { [weak self] in self?.camera = nil })
-        camera = c
-        c.setCameras(phoneCameras)
-        if phoneCameras.isEmpty { session?.send(["t": "camera_list"]) }
-        c.start()
     }
 
     // MARK: phone hotspot
@@ -1483,7 +1463,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "lockoff" { if lockWhenAway { toggleLock() }; linkLog("lock when away off") }
             else if c.hasPrefix("blefar:"), let t = Double(c.dropFirst(7)) { testFarUntil = Date() + t; linkLog("test: Bluetooth reads far for \(Int(t)) s") }
             else if c == "mirror" { openMirror() }
-            else if c == "camera" { openCamera() }
             else if c.hasPrefix("hubsnap:"), let v = (hub.window?.contentView as? NSScrollView)?.documentView ?? hub.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                 hub.refresh()
                 v.cacheDisplay(in: v.bounds, to: rep)
@@ -1519,14 +1498,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c.hasPrefix("dial:") { session?.send(["t": "call_dial", "number": String(c.dropFirst(5))]) }
             else if c == "callanswer" || c == "calldecline" { session?.send(["t": c == "callanswer" ? "call_answer" : "call_decline"]) }
             else if c == "sleepsim" { sleeping = true; session?.send(["t": "mac_sleep"]); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.sleeping = false } }
-            else if c == "cameraclose" { camera?.close() }
-            else if c.hasPrefix("camerapick:"), let i = Int(c.dropFirst(11)) { camera?.pick(index: i) }
-            else if c.hasPrefix("camctl:"), let d = String(c.dropFirst(7)).data(using: .utf8),
-                    let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { camera?.control(o) }
-            else if c.hasPrefix("camclick:") {
-                let v = c.dropFirst(9).split(separator: ",").compactMap { Double($0) }
-                if v.count == 2 { camera?.clickForTest(x: v[0], y: v[1]) }
-            }
             else if c == "showhub" { showHub() }
             else if c.hasPrefix("fsls:") || c.hasPrefix("fsrm:") {     // test files on the phone: list a folder / delete one path
                 let path = String(c.dropFirst(5)), fsc = fs, ls = c.hasPrefix("fsls:")
@@ -1590,15 +1561,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "livestate" { linkLog("test: live \(liveOrder.count) items; bar=\(item.button?.title ?? "")") }
             else if c == "handoffstate" { linkLog("test: handoff \(phonePage.map { "\($0.url.host ?? "?") \(Int(Date().timeIntervalSince($0.at)))s ago" } ?? "none")") }
             else if c == "windows" { linkLog("windows: " + NSApp.windows.map { "\($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title) visible=\($0.isVisible)" }.joined(separator: " | ")) }
-            else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) && !($0.windowController is CameraWindowController) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
+            else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
             else if c == "usbstate" { linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails) busy=\(usbBusy) nextTry=\(Int(usbNextTry.timeIntervalSinceNow))s candidates=\(UsbAoa.candidates()) all=\(UsbAoa.describeAll()) accessory=\(UsbAoa.findAccessoryInterface().map { IOObjectRelease($0); return true } ?? false)") }
             else if c == "wiredstate" { linkLog("wired: state=\(wired.state) enabled=\(wired.enabled) in=\(wired.bytesIn) out=\(wired.bytesOut) sharing=\(WiredInternet.phoneIsSharing()) helper=\(NetHelper.installed)") }
             else if c == "wiredoff" { wired.stop("test") }
             else if c == "tetheron" { wired.enabled = true; tetherHoldUntil = Date().addingTimeInterval(30); session?.send(["t": "tether", "on": true]) }
             else if c == "usbgate" { linkLog("usb: data lost with cable in: \(UsbAoa.dataLostWithCableIn() ?? "no")") }
-            else if c == "camstate" { linkLog("camera: " + (camera?.debugState ?? "closed")) }
-            else if c == "camerastats" { linkLog("camera stats: open=\(camera != nil) shown=\(camera?.framesShown ?? 0) size=\(camera?.streamSize ?? .zero) front=\(camera?.front ?? false) subtitle=\(camera?.window?.subtitle ?? "")") }
-            else if c.hasPrefix("camerasnap:") { camera?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "camera_key"]) }
             else if c == "hotspotjoin" { joinHotspot() }
             else if c == "locstate" { hotspotLocationCheck() }
             else if c == "contacts" { openContacts() }
@@ -1879,7 +1847,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.addItem(.separator())
         for (t, s, k) in [("Show Phone Screen", #selector(openMirror), "p"), ("Ring Phone", #selector(ring), "r"), ("Send File to Phone…", #selector(sendFiles), "o"),
                           ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Messages…", #selector(openMessages), ""),
-                          ("Use Phone Camera", #selector(openCamera), ""), ("Call a Number…", #selector(dialNumber), "")] {
+                          ("Call a Number…", #selector(dialNumber), "")] {
             let i = NSMenuItem(title: t, action: on ? s : nil, keyEquivalent: k); i.target = self; m.addItem(i)
         }
         let qss = NSMenuItem(title: "Send with Quick Share…", action: #selector(quickShareSend), keyEquivalent: ""); qss.target = self

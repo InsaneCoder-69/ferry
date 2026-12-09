@@ -32,7 +32,6 @@ Pair once, and the phone and the Mac work together over Wi-Fi (and USB when it's
 | Files | Both ways: drop files on the menu-bar icon, Finder → Services → Send to Phone, or the phone's share sheet |
 | Quick Share | Any Android phone can send files, text and links to the Mac from its Quick Share sheet; the Mac can send to phones in Quick Share receive mode |
 | Phone screen | See the phone on the Mac and control it with mouse and keyboard, over the cable or Wi-Fi (the phone's one Ferry switch; no Developer options) |
-| Camera | The phone's camera in a Mac window; capture it with OBS Virtual Camera to use it as a webcam |
 | Calls and texts | Incoming-call banner with Answer / Decline; call or text from the Mac; SMS one-time codes appear with a Copy button |
 | Hotspot | One click: the phone is asked to turn its hotspot on and the Mac joins it |
 | Ring and battery | Find your phone; its battery level is in the menu |
@@ -44,7 +43,7 @@ Pair once, and the phone and the Mac work together over Wi-Fi (and USB when it's
 
 **Pair:** on the Mac, Open Ferry → Pair a Phone. On the phone, open Ferry, tap your Mac and type the 6-digit code. Then tap each line under Setup on the phone until all show ✓.
 
-**What it can't do (platform limits):** call audio stays on the phone; the camera isn't a system webcam device without a paid Apple account (use OBS); Quick Share to a phone needs that phone's Quick Share screen open.
+**What it can't do (platform limits):** call audio stays on the phone; Quick Share to a phone needs that phone's Quick Share screen open.
 
 ## Install
 

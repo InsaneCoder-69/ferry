@@ -7,7 +7,6 @@
 | Clipboard both ways | Clipboard tile + automatic | Clipboard tile + automatic |
 | Send files | Files tile | Files tile |
 | Browse phone files | Phone Files tile | Phone files tile (opens on the Mac) |
-| Webcam | Camera tile | Webcam tile (opens on the Mac) |
 | Messages (read, send) | Messages tile | Messages tile (opens on the Mac) |
 | Recent photos | Photos tile | Photos tile (opens on the Mac) |
 | Calls: see, answer, dial | Contacts tile (Call; or type a number) + incoming automatic | Contacts tile (opens on the Mac) |
@@ -41,7 +40,6 @@ Nothing in Ferry imitates an Apple device or uses Apple Account keys. Each featu
 | Clipboard, Handoff page, Do Not Disturb, Ring, battery | Ferry link | nothing |
 | Send files, Photos, Messages, Contacts | Ferry link (cable or Wi-Fi) | nothing |
 | Phone Files over the cable | standard USB file transfer (MTP) | nothing |
-| Webcam in Ferry's window | Ferry link | Camera only if the Mac's own camera is used |
 | Calls: dial, answer, hang up | Ferry link; the phone's SIM. Voice stays on the phone: macOS gives call voice only to iPhones (tested over Bluetooth hands-free 2026-12-09) | nothing |
 | Hotspot | the phone's normal hotspot; the Mac joins it like any network | Location (macOS shows network names only with it), first use |
 | Quick Share | Google's open Quick Share protocol | Local Network (first launch) |
@@ -54,3 +52,5 @@ Soft spots, told to the owner: two private macOS calls (lock the screen now; hid
 change with a macOS update; both fall back safely (display sleep; pointer stays visible). Wired Internet and Wi-Fi sharing
 need the Mac password, which the trust rule counts as a cost. Ferry needs no Developer options on the phone: the adb/scrcpy
 paths were removed 2026-12-09 (owner: users never turn Developer options on).
+
+Removed 2026-12-09 (owner): the phone camera on the Mac (webcam). Not in Ferry on either side; no camera permission on the phone.

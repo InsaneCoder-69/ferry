@@ -97,7 +97,6 @@ final class HubWindowController: NSWindowController {
         }
         let see = section("See and control", [
             tile("Phone Screen", "Mirror it; mouse and keyboard work", "iphone.gen3", .systemBlue, #selector(LinkController.openMirror), phone: true),
-            tile("Camera", "Use the phone as a webcam", "camera.fill", .systemBlue, #selector(LinkController.openCamera), phone: true),
             tile("Phone Files", "Browse and copy, cable or Wi-Fi", "folder.fill", .systemBlue, #selector(LinkController.openFiles), phone: false),
             tile("Photos", "The phone's newest photos", "photo.on.rectangle", .systemBlue, #selector(LinkController.openRecentPhotos), phone: true)])
         let send = section("Send", [
