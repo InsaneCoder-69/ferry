@@ -573,6 +573,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("phone unlock: \(m["ok"] as? Bool == true ? "ok" : "failed (\(m["why"] ?? ""))")")
             mirror?.unlockResult(m)
         case "uc_state": universal.phoneState(m)
+        case "uc_edge": universal.phoneEdge(m)
+        case "uc_scrolled": universal.phoneScrolled()
         case "photo": photos?.add(m)
         case "photos_done": photos?.done(m)
         case "input_state":
@@ -1584,6 +1586,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c.hasPrefix("ucmove:") { let v = c.dropFirst(7).split(separator: ",").compactMap { Double($0) }; if v.count == 2 { universal.move(v[0], v[1]) } }
             else if c == "ucclick" { universal.mouseDown(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { self.universal.mouseUp() } }
+            else if c.hasPrefix("ucwheel:") { if let n = Int(c.dropFirst(8)) { universal.testWheel(n) } }
             else if c == "ucstate" { linkLog("test: universal control \(universal.active ? "on" : "off") pointer \(String(format: "%.3f,%.3f", universal.pointer.x, universal.pointer.y)) \(universal.debug)") }
             else if c == "livestate" { linkLog("test: live \(liveOrder.count) items; bar=\(item.button?.title ?? "")") }
             else if c == "handoffstate" { linkLog("test: handoff \(phonePage.map { "\($0.url.host ?? "?") \(Int(Date().timeIntervalSince($0.at)))s ago" } ?? "none")") }

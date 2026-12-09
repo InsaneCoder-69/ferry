@@ -122,7 +122,13 @@ public class FerryInput extends AccessibilityService {
         int t = e.getEventType();
         // A finger on the phone, outside the Mac's own input (Ferry's presses count as Mac input): a click, or a burst
         // of scrolls. A carousel or feed that moves by itself scrolls once every few seconds, a swipe many times at once.
-        if (now - lastMacInput > 2000) {
+        if (ucOn && t == AccessibilityEvent.TYPE_VIEW_SCROLLED && now - scrolledSentAt > 150) {
+            // The Mac's wheel moved something: it knows the wheel works on this phone.
+            scrolledSentAt = now;
+            LinkService s = LinkService.instance;
+            if (s != null) s.send(LinkService.json("uc_scrolled"));
+        }
+        if (!ucOn && now - lastMacInput > 2000) {
             if (t == AccessibilityEvent.TYPE_VIEW_CLICKED || t == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) MirrorService.userIsHere();
             else if (t == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
                 if (now - scrollBurstStart > 1000) { scrollBurstStart = now; scrollBurst = 0; }
@@ -884,6 +890,12 @@ public class FerryInput extends AccessibilityService {
 
     private android.view.View pointerView;
     private final Runnable hidePointer = () -> onPointer(0, 0, 0);
+    /** The Mac's mouse is on this phone: its clicks and scrolls are not someone's finger. */
+    static volatile boolean ucOn;
+    private long scrolledSentAt, edgeSentAt;
+    /** On the cable (a real USB mouse): a strip two pixels wide down the left edge that feels Android's own pointer
+     *  arriving there, and tells the Mac at what height, so the pointer crosses back exactly where it is. */
+    private android.view.View edgeView;
 
     /** on: 1 show/move the pointer at x,y (0...1 of the screen as shown), 0 hide it, 2 just report the screen size. */
     static void pointer(int on, double x, double y) {
@@ -898,9 +910,12 @@ public class FerryInput extends AccessibilityService {
         getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
         h.removeCallbacks(hidePointer);
         if (on == 0) {
+            ucOn = false;
             if (pointerView != null) { try { wm.removeView(pointerView); } catch (Exception ignored) { } pointerView = null; }
+            if (edgeView != null) { try { wm.removeView(edgeView); } catch (Exception ignored) { } edgeView = null; }
             return;
         }
+        if (on == 3) { ucOn = true; lastMacInput = SystemClock.uptimeMillis(); showEdge(wm, p); hint(); return; }
         if (on == 1) h.postDelayed(hidePointer, 60_000);     // no Mac movement for a minute: hide it (comes back on the next move)
         if (on == 2 || pointerView == null) {
             LinkService s = LinkService.instance;
@@ -908,12 +923,29 @@ public class FerryInput extends AccessibilityService {
             if (on == 2) return;
         }
         lastMacInput = SystemClock.uptimeMillis();
-        int size = Math.round(28 * getResources().getDisplayMetrics().density);
+        ucOn = true;
+        // Android's own pointer picture where the phone has one (the same arrow a USB mouse shows), else a close copy.
+        if (sysArrow == null && !sysArrowTried) {
+            sysArrowTried = true;
+            android.content.res.Resources r = android.content.res.Resources.getSystem();
+            for (String n : new String[] { "pointer_arrow_vector", "pointer_arrow" }) {
+                try {
+                    int id = r.getIdentifier(n, "drawable", "android");
+                    if (id != 0) { sysArrow = r.getDrawable(id, null); if (sysArrow != null && sysArrow.getIntrinsicWidth() > 0) { log("pointer: Android's own arrow (" + n + ")"); break; } }
+                } catch (Exception e) { sysArrow = null; }
+                sysArrow = null;
+            }
+        }
+        final android.graphics.drawable.Drawable sys = sysArrow;
+        // The system arrow at its own size (its tip a fifth of the way in), or ours at 28 dp (tip at 2/28).
+        int size = sys != null ? Math.max(sys.getIntrinsicWidth(), sys.getIntrinsicHeight()) : Math.round(28 * getResources().getDisplayMetrics().density);
+        int tip = sys != null ? Math.round(size * 5 / 24f) : Math.round(2 * size / 28f);
         if (pointerView == null) {
             pointerView = new android.view.View(this) {
                 final android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
                 final android.graphics.Path arrow = new android.graphics.Path();
                 @Override protected void onDraw(android.graphics.Canvas c) {
+                    if (sys != null) { sys.setBounds(0, 0, sys.getIntrinsicWidth(), sys.getIntrinsicHeight()); sys.draw(c); return; }
                     float u = getWidth() / 28f;
                     arrow.reset(); arrow.moveTo(2 * u, 2 * u); arrow.lineTo(2 * u, 22 * u); arrow.lineTo(7.5f * u, 17 * u);
                     arrow.lineTo(11 * u, 25 * u); arrow.lineTo(14.5f * u, 23.5f * u); arrow.lineTo(11 * u, 16 * u); arrow.lineTo(18 * u, 16 * u); arrow.close();
@@ -929,17 +961,48 @@ public class FerryInput extends AccessibilityService {
             lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
             lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             try { wm.addView(pointerView, lp); } catch (Exception e) { log("pointer: " + e); pointerView = null; return; }
-            long now = SystemClock.uptimeMillis();
-            if (now - pointerHintAt > 10 * 60_000L || pointerHintAt == 0) {     // say what just happened, at most every 10 minutes
-                pointerHintAt = now;
-                android.widget.Toast.makeText(this, "Your Mac's mouse and keyboard are on this phone. Push left past the edge to go back.", android.widget.Toast.LENGTH_LONG).show();
-            }
+            hint();
             log("pointer: shown");
         }
         android.view.WindowManager.LayoutParams lp = (android.view.WindowManager.LayoutParams) pointerView.getLayoutParams();
-        lp.x = (int) Math.round(Math.max(0, Math.min(1, vx)) * (p.x - 1)) - Math.round(2 * size / 28f);
-        lp.y = (int) Math.round(Math.max(0, Math.min(1, vy)) * (p.y - 1)) - Math.round(2 * size / 28f);
+        lp.x = (int) Math.round(Math.max(0, Math.min(1, vx)) * (p.x - 1)) - tip;
+        lp.y = (int) Math.round(Math.max(0, Math.min(1, vy)) * (p.y - 1)) - tip;
         try { wm.updateViewLayout(pointerView, lp); } catch (Exception ignored) { }
+    }
+    private android.graphics.drawable.Drawable sysArrow;
+    private boolean sysArrowTried;
+
+    /** Say what just happened, at most every 10 minutes. */
+    private void hint() {
+        long now = SystemClock.uptimeMillis();
+        if (now - pointerHintAt > 10 * 60_000L || pointerHintAt == 0) {
+            pointerHintAt = now;
+            android.widget.Toast.makeText(this, "Your Mac's mouse and keyboard are on this phone. Push left past the edge to go back.", android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showEdge(android.view.WindowManager wm, Point p) {
+        if (edgeView != null) return;
+        edgeView = new android.view.View(this);
+        edgeView.setOnHoverListener((v, ev) -> {
+            int a = ev.getActionMasked();
+            long now = SystemClock.uptimeMillis();
+            boolean in = a != android.view.MotionEvent.ACTION_HOVER_EXIT;
+            if (in && a == android.view.MotionEvent.ACTION_HOVER_MOVE && now - edgeSentAt < 25) return true;
+            edgeSentAt = now;
+            int hgt = v.getRootView().getHeight();
+            LinkService s = LinkService.instance;
+            if (s != null) s.send(LinkService.json("uc_edge").put2("in", in).put2("y", hgt > 0 ? ev.getRawY() / hgt : 0.5));
+            return true;
+        });
+        android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(2, android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+        lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        try { wm.addView(edgeView, lp); log("pointer: edge sensor on"); } catch (Exception e) { log("pointer: edge sensor: " + e); edgeView = null; }
     }
 
     // ------------------------------------------------------------------ buttons and typing
