@@ -397,7 +397,13 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
   the strip). Height matching ✅ when Android's speed was learned (0.80/0.35/0.65 exact) but unreliable: Android's pointer
   acceleration multiplies fast moves 2–12×, so steps overshot to the top or bottom. Now: into the top-left corner (exact
   whatever the acceleration), then down at an even pace (16 units every 8 ms) so the speed-up is constant and learned.
-  Phone 0.4.98 (edge reports always send the last position). Built, not yet tested: the owner was using the handoff.
+  Phone 0.4.98 (edge reports always send the last position). 14:21–14:29: corner-then-even-pace still overshot (Android
+  speeds even paced moves ~8×, and a move straight after the fast push to the edge far more). Final: push to the left
+  edge, wait for the sensor's first report, then one even-paced move (16 units / 8 ms) using the learned speed-up
+  (only from moves of 40+ units; a move that hit the top/bottom raises it); once learned, the pointer is handed back
+  when the move ends and the next report checks the landing. Landings 0.581/0.211/0.903 for 0.60/0.20/0.90 (1–2%),
+  one step, 0.37–0.58 s. Owner's own crossing (14:25:59) landed at 0.12 for 0.12. Last change (no corner, move from
+  where the pointer is) installed but not yet measured.
 - 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
   "usb seen: nothing". Still comes and goes; cable/port check is on the owner's list.
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
