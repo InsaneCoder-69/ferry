@@ -349,9 +349,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         linkLog("usb: re-plugging the phone in software (\(why))")
         hid.stopNow()
         usbBusy = true
+        // The phone comes back in its default USB mode, which may be File transfer: that is Ferry's doing, not a tap.
+        weLeftCableAt = Date()
         DispatchQueue.global().async { [weak self] in
             UsbAoa.leaveAccessoryMode()
-            DispatchQueue.main.async { self?.usbBusy = false; self?.usbNextTry = Date().addingTimeInterval(2) }
+            DispatchQueue.main.async { self?.weLeftCableAt = Date(); self?.usbBusy = false; self?.usbNextTry = Date().addingTimeInterval(2) }
         }
     }
     /// When an update went to the phone over the cable: its app restarts and can't reopen the old accessory.
@@ -485,6 +487,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     func attach(_ s: Session) {
         // The phone only dials Wi-Fi when its cable link is gone, so a Wi-Fi session always wins over a stale cable one.
         if s.transportKind == "usb" {
+            updateOverUsbAt = nil       // the cable came back by itself after an update: no re-plug needed later
             if let p = usbPending, !p.serial.isEmpty, usbSerial != p.serial { usbSerial = p.serial; linkLog("usb: remembered the phone's cable") }
             usbPending = nil; usbFails = 0
         }
@@ -564,6 +567,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if phoneAppOld { linkLog("phone: Ferry on the phone is older than 0.3.0 (no Wi-Fi control)") }
             updatePhoneIfOld(version: (m["ver"] as? NSNumber)?.intValue ?? 0)
             if !phoneInput, m["inputSwitched"] as? Bool == true { restartStuckControl() }
+            // Newer phones say whether a person's File transfer pick still holds; a pick it no longer holds ends here.
+            if m["userFiles"] as? Bool == false, userChoseFiles {
+                userChoseFiles = false; linkLog("usb: the phone no longer holds a File transfer pick; the cable link is used again")
+            }
             mirror?.airControl = phoneInput
             mirror?.phoneAppOld = phoneAppOld
             rebuildMenu()
@@ -591,6 +598,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if !fastLane, Date().timeIntervalSince(weLeftCableAt) > 10 {
                 userChoseFiles = true
                 linkLog("usb: File transfer was picked on the phone; keeping it (the rest runs over Wi-Fi) until the phone is unplugged")
+            } else if !fastLane {
+                // Ferry's own re-plug left the phone in its default mode: tell the phone, or it repeats this as a pick
+                // to every later session.
+                session?.send(["t": "usb_files_not_user"])
+                linkLog("usb: the phone's File transfer mode came from Ferry's own re-plug; not a pick")
             }
         case "wifi_a":
             let ip = (m["ip"] as? String ?? "").split(separator: "/").first.map(String.init) ?? ""
@@ -719,6 +731,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             if incomingClip.remove(id) != nil { return putClipFile(f.1) }
             linkLog("file received: \(f.1.lastPathComponent) (\(got) bytes)")
+            if f.1.lastPathComponent.hasPrefix("ferrytest-") { let u = f.1; DispatchQueue.global().async { linkLog("test: \(u.lastPathComponent) sha256 \(Self.sha256(of: u))") } }
             if incomingPhoto.remove(id) != nil { photos?.received(f.1); return }
             post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
         case "mirror_state": mirror?.phoneState(m)
@@ -982,6 +995,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     func send(file url: URL) { send(file: url, clip: false) }
+    static func sha256(of u: URL) -> String {
+        guard let h = try? FileHandle(forReadingFrom: u) else { return "unreadable" }
+        defer { try? h.close() }
+        var d = SHA256()
+        while let b = try? h.read(upToCount: 8 << 20), !b.isEmpty { d.update(data: b) }
+        return d.finalize().map { String(format: "%02x", $0) }.joined()
+    }
     /// clip: the phone puts the file on its clipboard instead of in Downloads.
     /// A send cut off by a connection change goes again (from the start) once a session is back, cable or Wi-Fi;
     /// the phone already removed the half-file. At most 3 times after the link dropped, and within 2 minutes of the cut.
@@ -1566,6 +1586,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     } catch { linkLog("fs \(path): \(error)") }
                 }
             }
+            else if c.hasPrefix("share:") { session?.send(["t": "test_share", "name": String(c.dropFirst(6))]) }   // test: the phone's share path
+            else if c.hasPrefix("rmdl:") {           // test: delete one of Ferry's own ferrytest- files from Downloads, exact name
+                let n = String(c.dropFirst(5)), dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+                guard n.hasPrefix("ferrytest-"), !n.contains("/") else { return linkLog("test: rmdl only takes ferrytest- names") }
+                let u = dl.appendingPathComponent(n)
+                linkLog("test: Downloads/\(n): " + ((try? FileManager.default.removeItem(at: u)) != nil ? "deleted" : FileManager.default.fileExists(atPath: u.path) ? "could not delete" : "not there"))
+            }
             else if c.hasPrefix("fsget:") {     // test: read a phone file over the link (8 MiB requests), log speed and SHA-256
                 let path = String(c.dropFirst(6)), fsc = fs
                 DispatchQueue.global().async {
@@ -1688,6 +1715,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c.hasPrefix("mirrorsnap:") { mirror?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "mirror_key"]) }
             else if c == "usbreset" { if Self.macLocked { linkLog("usb: test reset refused: Mac is locked") } else { hid.stopNow(); DispatchQueue.global().async { UsbAoa.leaveAccessoryMode() } } }
             else if c == "lockstate" { linkLog("test: mac locked \(Self.macLocked)") }
+            else if c == "linkclose" { linkLog("test: closing the \(session?.transportKind ?? "no") session"); session?.close("test") }
             else if c == "usbclose" { linkLog("usb: test: closing the cable session"); if overUsb { session?.close("test") } }
             else if c == "usbdrop" {     // like the port dropping the phone: close, and don't reopen the cable for 20 s
                 linkLog("usb: test: dropping the cable session (no reopen for 20 s)"); usbNextTry = Date().addingTimeInterval(20)

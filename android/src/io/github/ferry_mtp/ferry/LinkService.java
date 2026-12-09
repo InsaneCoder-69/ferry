@@ -215,6 +215,7 @@ public class LinkService extends Service implements Link.Listener {
             }
         });
         main.postDelayed(this::keepalive, 25_000);
+        main.postDelayed(this::cableWatch, 1000);
         startWakeListener();
         android.content.IntentFilter uf = new android.content.IntentFilter(android.hardware.usb.UsbManager.ACTION_USB_ACCESSORY_DETACHED);
         registerReceiver(new android.content.BroadcastReceiver() {
@@ -388,7 +389,7 @@ public class LinkService extends Service implements Link.Listener {
         stopDiscovery();
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
-                .put2("input", FerryInput.on()).put2("inputSwitched", FerryInput.switchedOn(this)).put2("files", FsServer.allowed()).put2("ver", appVersion()));
+                .put2("input", FerryInput.on()).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion()));
         // The person's File transfer pick: the link it was first sent on often dies in the same instant (that pick is
         // what ends the cable link), so every new session hears it again while the phone is still in file mode.
         if (userPickedFiles && usbMtp) send(json("usb_user_files"));
@@ -424,6 +425,18 @@ public class LinkService extends Service implements Link.Listener {
             relockIfMacUnlocked("Mac disconnected");
             MirrorService.stop("Mac disconnected"); CallMonitor.stop(this); PresenceBeacon.stop(this);
         }, now ? 0 : 6000);
+    }
+
+    /** A cable link whose Mac pings every second and has gone quiet for 3 s is dead (the Mac's port dropped the phone's
+     *  data with the cable still in): end it so Wi-Fi takes over now, without waiting for a Wi-Fi wake that can be lost. */
+    private void cableWatch() {
+        Link u = link;
+        boolean onCable = u != null && !u.closed && u.overUsb;
+        if (onCable && u.fastPings && android.os.SystemClock.elapsedRealtime() - u.lastRx > 3000) {
+            FerryInput.log("usb: the Mac went quiet on the cable for 3 s; ending it so Wi-Fi takes over", true);
+            u.close();
+        }
+        main.postDelayed(this::cableWatch, onCable ? 1000 : 5000);
     }
 
     private void keepalive() {
@@ -607,6 +620,22 @@ public class LinkService extends Service implements Link.Listener {
                 send(json("wifi_a").put2("ip", wifiIp()).put2("can", why.isEmpty()).put2("why", why).put2("auto", FerryInput.canTapUsbFiles()));
                 break;
             }
+            case "test_share": {                  // test: hand a ferrytest- file in Download to the share path, as the share sheet does
+                String nm = m.optString("name");
+                if (!nm.startsWith("ferrytest-") || nm.contains("/")) break;
+                try (Cursor c = getContentResolver().query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, new String[]{MediaStore.Downloads._ID},
+                        MediaStore.Downloads.DISPLAY_NAME + "=?", new String[]{nm}, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        Uri su = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0));
+                        startService(new Intent(this, LinkService.class).setAction(ACTION_SEND_FILE).setData(su));
+                        FerryInput.log("test: shared " + nm + " to the Mac", true);
+                    } else FerryInput.log("test: " + nm + " not found in Download", true);
+                } catch (Exception e) { FerryInput.log("test: share failed: " + e, true); }
+                break;
+            }
+            case "usb_files_not_user":            // the Mac's own re-plug put the phone in File transfer: not a pick
+                if (userPickedFiles) { userPickedFiles = false; FerryInput.log("usb: File transfer came from the Mac's re-plug, not a pick", true); }
+                break;
             case "usb_files":                     // fast lane: the Mac leaves the cable link; the phone picks File transfer
             {
                 long size = m.optLong("size");
@@ -1010,9 +1039,26 @@ public class LinkService extends Service implements Link.Listener {
 
     // ---------------------------------------------------------------- outgoing files
 
+    /** Sends a file to the Mac. A send cut off by a link change (cable to Wi-Fi and back) goes again from the start once
+     *  a link is back, like the Mac's sends to the phone: up to 4 times, within 2 minutes of each cut. The Mac drops the
+     *  half-file when its session ends. */
     private void sendFile(Uri u, boolean clip) {
-        Link l = link;
-        if (l == null) return;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            Link l = link;
+            long until = SystemClock.elapsedRealtime() + 120_000;
+            while ((l == null || l.closed) && SystemClock.elapsedRealtime() < until) {
+                try { Thread.sleep(500); } catch (InterruptedException e) { return; }
+                l = link;
+            }
+            if (l == null || l.closed) { if (attempt > 0) FerryInput.log("file to Mac: gave up, the Mac was not back in 2 minutes", true); return; }
+            String cut = sendFileOnce(l, u, clip);
+            if (cut == null) return;
+            FerryInput.log("file to Mac cut off (connection changed): " + cut + (attempt < 4 ? "; sending it again" : "; gave up after 4 tries"), true);
+        }
+    }
+
+    /** One try. Returns null when done (or failed for a reason other than the link), else the file's name: the link was cut. */
+    private String sendFileOnce(Link l, Uri u, boolean clip) {
         String name = "file"; long size = -1;
         try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
             if (c != null && c.moveToFirst()) { name = c.getString(0); size = c.getLong(1); }
@@ -1021,16 +1067,24 @@ public class LinkService extends Service implements Link.Listener {
         long t0 = System.nanoTime();
         transferStarted();
         try (InputStream in = getContentResolver().openInputStream(u)) {
-            if (clip && size > 20L << 20) { FerryInput.log("clip: copied file too big for the clipboard (" + size + " bytes)"); return; }
+            if (clip && size > 20L << 20) { FerryInput.log("clip: copied file too big for the clipboard (" + size + " bytes)"); return null; }
             l.send(json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip));
             byte[] buf = new byte[256 * 1024];
             int n; long sent = 0;
             progress(id, name, 0, size, true);
-            while ((n = readFull(in, buf)) > 0) { l.sendChunk(id, buf, n); sent += n; progress(id, name, sent, size, true); }
+            while ((n = readFull(in, buf)) > 0) {
+                if (l.closed) return name;
+                l.sendChunk(id, buf, n); sent += n; progress(id, name, sent, size, true);
+            }
+            if (l.closed) return name;
             l.send(json("file_end").put2("id", id));
             double s = (System.nanoTime() - t0) / 1e9;
             Log.i(TAG, String.format("file sent: %s %.1f MB in %.2f s (%.1f MB/s)", name, size / 1e6, s, size / 1e6 / s));
-        } catch (Exception e) { Log.w(TAG, "send file failed", e); }
+            return null;
+        } catch (Exception e) {
+            if (l.closed || link != l) return name;
+            Log.w(TAG, "send file failed", e); return null;
+        }
         finally { cancelProgress(id); transferEnded(); }
     }
 

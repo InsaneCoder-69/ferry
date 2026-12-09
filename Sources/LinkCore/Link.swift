@@ -145,6 +145,10 @@ public final class Session {
                 linkLog("usb: no hello yet; clearing the phone's stuck session"); self.conn.endStalePeer()
             }
         }
+        // On the cable the first bytes can be the tail of the phone's cut-off session. Read as a length, they could
+        // ask for up to 2 MB and swallow the phone's fresh hello behind them (seen once: a 21 s relink). So on the cable
+        // look for the hello's own shape from the first byte; with nothing left over it matches at once.
+        if conn.kind == "usb" { return resync(Data(), quiet: true) { [weak self] body in self?.handshake1(body) } }
         readFrame { [weak self] body in self?.handshake1(body) }
     }
 
@@ -172,25 +176,32 @@ public final class Session {
 
     private var resyncing = false
     /// Reads byte by byte until a plausible JSON frame starts (4-byte length 16…8192, then `{"`): the encrypted
-    /// leftovers before it almost never look like that. Gives up after 4 MB.
-    private func resync(_ start: Data, _ done: @escaping (Data) -> Void) {
-        resyncing = true
-        linkLog("usb: leftover bytes from the phone's previous session; looking for its hello")
+    /// leftovers before it almost never look like that. Gives up after 8 MB. quiet: the normal start of a cable
+    /// session; it only counts as resyncing (and logs) once a byte has to be skipped.
+    private func resync(_ start: Data, quiet: Bool = false, _ done: @escaping (Data) -> Void) {
+        if !quiet {
+            resyncing = true
+            linkLog("usb: leftover bytes from the phone's previous session; looking for its hello")
+        }
         var win = [UInt8](start), skipped = 0
         func step() {
             if win.count >= 6 {
                 let n = Int(win[0]) << 24 | Int(win[1]) << 16 | Int(win[2]) << 8 | Int(win[3])
                 if (16...8192).contains(n), win[4] == 0x7B, win[5] == 0x22 {
                     resyncing = false
-                    linkLog("usb: found the phone's hello after \(skipped) leftover bytes")
+                    if skipped > 0 { linkLog("usb: found the phone's hello after \(skipped) leftover bytes") }
                     return conn.receive(exactly: n - 2) { [weak self] b, err in
                         guard let self, !self.closed else { return }
                         guard let b else { return self.close(err ?? "short body") }
-                        self.lastRx = Date(); done(Data([0x7B, 0x22]) + b)
+                        self.lastRx = Date(); self.heardAny = true; done(Data([0x7B, 0x22]) + b)
                     }
                 }
                 win.removeFirst(); skipped += 1
-                if skipped > 4 << 20 { return close("bad length (no hello in 4 MB)") }
+                if skipped == 1, quiet {
+                    resyncing = true; heardAny = true
+                    linkLog("usb: leftover bytes from the phone's previous session; looking for its hello")
+                }
+                if skipped > 8 << 20 { return close("bad length (no hello in 8 MB)") }
             }
             conn.receive(exactly: 1) { [weak self] b, err in
                 guard let self, !self.closed else { return }
@@ -321,8 +332,11 @@ public final class Session {
     func startKeepalive() {
         let t = DispatchSource.makeTimerSource(queue: server.queue)
         // Ping every 10 s; the phone answers each one, so 30 s of silence means it is gone
-        // (this is what "Lock Mac When Phone Leaves" waits on).
-        t.schedule(deadline: .now() + 10, repeating: 10)
+        // (this is what "Lock Mac When Phone Leaves" waits on). On the cable every second: a phone that has seen these
+        // ends a cable session that goes quiet for 3 s (the Mac's port dropped its data with the cable still in) and
+        // moves to Wi-Fi, instead of waiting for a Wi-Fi wake that power save can lose.
+        let every: Double = conn.kind == "usb" ? 1 : 10
+        t.schedule(deadline: .now() + every, repeating: every)
         t.setEventHandler { [weak self] in
             guard let self else { return }
             if Date().timeIntervalSince(self.lastRx) > 30 { return self.close("timeout") }
