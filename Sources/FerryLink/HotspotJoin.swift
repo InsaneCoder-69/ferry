@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import Security
+import CoreWLAN
+import CoreLocation
 
 /// Joins this Mac to the Android phone's Wi-Fi hotspot.
 ///
@@ -8,6 +10,12 @@ import Security
 /// All system calls go through /usr/sbin/networksetup with an argument array,
 /// never a shell string. This file logs nothing itself: callers pass a log closure.
 final class HotspotJoin {
+    var cancelled = false        // a newer join (the phone's own name and password) took over
+    /// macOS shows Wi-Fi names only to apps allowed Location; without it a new network can't be found by name.
+    static var canSeeNames: Bool {
+        let st = CLLocationManager().authorizationStatus
+        return st == .authorizedAlways || st == .authorized
+    }
 
     static let defaultsKey = "hotspotSSID"
     private static let keychainService = "io.github.ferry-mtp.hotspot"
@@ -153,13 +161,43 @@ final class HotspotJoin {
                 return
             }
             let deadline = Date().addingTimeInterval(timeout)
+            var notSeen = 0, attempt = 0, leftHome = false
+            // Phones often name the hotspot with a curly apostrophe (“Vatsal’s”) that reads as a straight one: try both.
+            var names = [ssid]
+            for v in [ssid.replacingOccurrences(of: "'", with: "\u{2019}"), ssid.replacingOccurrences(of: "\u{2019}", with: "'")] where !names.contains(v) { names.append(v) }
+            // A failed join (wrong password) leaves the Mac on no Wi-Fi at all: turning Wi-Fi off and on lets macOS
+            // rejoin its usual network by itself.
+            func fail(_ message: String) {
+                if leftHome { HotspotJoin.runNetworksetup(["-setairportpower", iface, "off"]); Thread.sleep(forTimeInterval: 2)
+                              HotspotJoin.runNetworksetup(["-setairportpower", iface, "on"]); log("back to this Mac's usual Wi-Fi") }
+                finish(false, message)
+            }
 
             while true {
+                if self.cancelled { if leftHome { fail("cancelled") }; return }
+                let ssid = names[attempt % names.count]; attempt += 1
+                // With Location allowed: Apple's Wi-Fi framework, in this process (names visible to it).
+                if HotspotJoin.canSeeNames, let cw = CWWiFiClient.shared().interface() {
+                    log("Looking for \"\(ssid)\"...")
+                    if let net = (try? cw.scanForNetworks(withName: ssid))?.first {
+                        do {
+                            try cw.associate(to: net, password: password)
+                            Thread.sleep(forTimeInterval: 3)
+                            finish(true, "Joined \(ssid)"); return
+                        } catch { log("join failed: \(error.localizedDescription)"); leftHome = true }
+                    } else { notSeen += 1; if notSeen >= 10 * names.count { fail(HotspotJoin.notFound); return } }
+                    if Date() >= deadline { fail("Could not join \(ssid) within \(Int(timeout)) seconds. Check the phone's hotspot is on."); return }
+                    Thread.sleep(forTimeInterval: 2)
+                    continue
+                }
                 log("Joining \"\(ssid)\" on \(iface)...")
                 log("networksetup -setairportnetwork \(iface) \"\(ssid)\" ********")
                 let result = HotspotJoin.runNetworksetup(["-setairportnetwork", iface, ssid, password])
                 let text = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty { log(redact(text)) }
+                if !text.isEmpty, !text.contains("Could not find network") { leftHome = true }
+                // The phone's hotspot shows up within seconds of turning on: a name still unseen after ~30 s is wrong.
+                if text.contains("Could not find network") { notSeen += 1; if notSeen >= 10 * names.count { fail(HotspotJoin.notFound); return } }
                 if result.status != 0 { log("networksetup exited with status \(result.status)") }
 
                 // networksetup can exit 0 even when it fails, so the SSID check is the real test.
@@ -178,7 +216,7 @@ final class HotspotJoin {
                     }
                 }
                 if Date() >= deadline {
-                    finish(false, "Could not join \(ssid) within \(Int(timeout)) seconds. Check the name and password, and that the phone's hotspot is on.")
+                    fail( "Could not join \(ssid) within \(Int(timeout)) seconds. Check the name and password, and that the phone's hotspot is on.")
                     return
                 }
                 Thread.sleep(forTimeInterval: 3)
@@ -190,12 +228,13 @@ final class HotspotJoin {
 
     /// Shows an alert asking for the hotspot name and password.
     /// Must be called on the main thread. Returns nil if cancelled or either field is empty.
-    static func askCredentials(defaultSSID: String?) -> (String, String)? {
+    static let notFound = "not found"
+    static func askCredentials(defaultSSID: String?, note: String? = nil) -> (String, String)? {
         dispatchPrecondition(condition: .onQueue(.main))
 
         let alert = NSAlert()
         alert.messageText = "Join phone hotspot"
-        alert.informativeText = "Enter the network name and password shown on your phone's hotspot screen."
+        alert.informativeText = note ?? "Enter the network name and password shown on your phone's hotspot screen (phone: Settings → Hotspot)."
         alert.addButton(withTitle: "Join")
         alert.addButton(withTitle: "Cancel")
 

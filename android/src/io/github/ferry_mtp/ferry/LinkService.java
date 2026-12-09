@@ -611,7 +611,10 @@ public class LinkService extends Service implements Link.Listener {
             case "mirror_stop": macWantsMirror = false; main.post(() -> { MirrorService.pause("closed on the Mac"); relockIfMacUnlocked("Mac closed the phone screen"); }); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
             case "hotspot_prompt": main.post(() -> {
-                if (HotspotHelper.isHotspotOn(this)) { send(json("hotspot_state").put2("on", true)); return; }
+                if (HotspotHelper.isHotspotOn(this)) {
+                    send(json("hotspot_state").put2("on", true));
+                    if (!FerryInput.on()) return;                // else: visit the page anyway to read its name and password
+                }
                 if (FerryInput.on()) FerryInput.hotspotOn(this);
                 else HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);

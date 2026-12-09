@@ -157,3 +157,5 @@ Status: **in force** · **planned** (agreed, not built) · **replaced** (kept fo
 - 2026-12-09: The Wi-Fi share result is kept for 60 s on the phone and resent at the next session: saving a network makes Android re-check Wi-Fi and drop the link for ~15 s.
 - 2026-12-09: Phone message open_settings opens a system Settings screen (android.settings.* actions only), used by tests to undo what they changed.
 - 2026-12-09: Settings switches (hotspot, USB tethering) are found by trying every row whose title matches, not only the first: page headers repeat the name and have no switch.
+- 2026-12-09: Instant-Hotspot style: the phone reads its hotspot's name and password from the Settings page it already opened to flip the switch, and sends them over the encrypted link; the Mac never asks. Hidden (dotted) passwords are not sent; then the Mac asks once.
+- 2026-12-09: The Mac joins the hotspot with CoreWLAN in Ferry's own process once Location is allowed: macOS hides new Wi-Fi names from apps (and their networksetup) without it. A failed join turns Wi-Fi off and on so macOS returns to its usual network.
