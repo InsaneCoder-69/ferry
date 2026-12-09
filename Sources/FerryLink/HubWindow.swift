@@ -78,7 +78,7 @@ final class HubWindowController: NSWindowController {
         self.link = link
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 700), styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                            backing: .buffered, defer: false)
-        win.title = "Ferry"; win.titlebarAppearsTransparent = true
+        win.title = "Ferry"; win.titlebarAppearsTransparent = false      // the system title bar blurs tiles scrolled under it
         win.isReleasedWhenClosed = false
         super.init(window: win)
 

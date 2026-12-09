@@ -78,7 +78,7 @@ public class MainActivity extends Activity {
         col.addView(row(tile("📋", "Clipboard", "What you copied, now on the Mac", v -> startActivity(new Intent(this, ClipActivity.class))),
                         tile("📄", "Files", "Pick any files to send", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILE))));
-        col.addView(row(tile("🖥", "This screen", "Show it; control it from the Mac", v -> startActivity(new Intent(this, MirrorActivity.class))),
+        col.addView(row(tile("🖥", "This screen", "Show it; control it from the Mac", v -> macOpen("screen")),
                         tile("📡", "Quick Share", "Send to any device nearby", v -> startActivity(new Intent().setComponent(new ComponentName("com.google.android.gms",
                                 "com.google.android.gms.nearby.sharing.main.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))));
         col.addView(label("OPEN ON YOUR MAC"));
