@@ -37,7 +37,7 @@ Goals
 | Mirroring: Mac controls the phone, no cast prompt ever, ≥ 60 fps, low latency, touch like real touch | ✅ picture 72–90 fps, no prompt; 🟡 control feel |
 | Use a locked phone from the Mac: PIN typed on the Mac, phone screen stays dark (phone in another room) | 🟡 / ⛔ (1.3): Android stops capture on lock; PIN on Mac built, untested with a real PIN |
 | Hotspot turns on by itself and the Mac joins | 🟡 (1.15) not run end to end (moves the Mac off home Wi-Fi) |
-| Continuity Camera with every control, any lens, wired or not | ✅ (1.8) |
+| Continuity Camera with every control, any lens, wired or not | ✂️ removed 2026-12-09 (owner) |
 | Transfer progress on the phone, in the Ferry window and in the notch | ✅ (1.7) |
 | Universal Control | ✅ (1.17); real keyboard by hand still to try |
 | No repeated notifications | ✅ (1.4) |
@@ -58,7 +58,7 @@ Bugs the owner reported
 | Unlocking from the Mac lights the real phone | 🟡 6193dbf: wakes dimmed then dark; untested with a real PIN |
 | Same notifications again and again | ✅ |
 | Hotspot doesn't work, no auto | 🟡 see above |
-| Camera lacks controls and camera choice | ✅ |
+| Camera lacks controls and camera choice | ✂️ camera removed 2026-12-09 |
 | Google Play Protect blocks the install | ✅ silent self-update presses through realme's scan (3.1) |
 | Phone app quits when Wired Internet is tapped; tethering not turned on by itself | ✅ 0.4.40 (right switch, Back only in Settings) |
 | Wired Internet: with the hotspot off the Mac lost internet after a while | 🟡 traced to the cable drops (3.6, hardware suspect); Ferry now falls back to Wi-Fi cleanly; long run on the C-to-C cable still to do |
@@ -79,9 +79,9 @@ Wall reasons (1.9–1.13, 1.20) are from Apple's and Android's documented behavi
 | 1.5 | Universal Clipboard (text, images, files) both ways, automatic | Clipboard | ✅ text both ways (phone→Mac: a real 559-char copy, 12-07); ✅ pictures both ways (Mac→phone 12/12 intact; phone→Mac Chrome "Copy image", PNG intact); ✅ a Finder file Mac→phone (≤ 20 MB). 🟡 not yet seen: pasting the Mac's picture inside a phone app, and a file copied on the phone reaching the Mac (needs a hand on the phone) |
 | 1.6 | AirDrop | Files both ways + Quick Share both ways | ✅ both ways (300 MB each way over the cable, 15 MB/s, hash identical; Wi-Fi 1.8 MB/s, the 2.4 GHz network's limit); 🟡 Quick Share |
 | 1.7 | Transfer progress on both devices + notch | Progress | ✅ |
-| 1.8 | Continuity Camera: live view, lens choice, zoom, focus, exposure, torch, quality | Camera | ✅ lens chips + front/back, 1080p60 over the cable; pause/resume when another app takes the camera still to test |
-| 1.9 | Continuity Camera in Zoom / Meet / FaceTime | ⛔ other apps only see cameras from a CoreMediaIO camera extension, a system extension that macOS activates only when signed with an Apple Developer team (or with SIP turned off). The old DAL plug-ins no longer load since macOS 14. Ferry's own camera window works (1.8) | ⛔ |
-| 1.10 | Desk View, Center Stage, Portrait | Camera extras | ⛔ for other apps (same wall as 1.9). Inside Ferry's camera window they would be possible (crop and follow a face with Vision); not built, low value without 1.9 |
+| 1.8 | Continuity Camera: live view, lens choice, zoom, focus, exposure, torch, quality | Camera | ✂️ removed 2026-12-09 (owner: strip the camera; no paid Apple account for a camera extension, OBS too big) |
+| 1.9 | Continuity Camera in Zoom / Meet / FaceTime | ⛔ other apps only see cameras from a CoreMediaIO camera extension, a system extension that macOS activates only when signed with an Apple Developer team (or with SIP turned off). The old DAL plug-ins no longer load since macOS 14. Ferry's own camera window works (1.8) | ✂️ removed 2026-12-09 (owner: strip the camera; no paid Apple account for a camera extension, OBS too big) |
+| 1.10 | Desk View, Center Stage, Portrait | Camera extras | ✂️ removed 2026-12-09 (owner: strip the camera; no paid Apple account for a camera extension, OBS too big) |
 | 1.11 | Phone mic as the Mac's mic | Not a hard wall (checked 12-08): an Audio Server plug-in (the BlackHole kind) loads from /Library/Audio/Plug-Ins/HAL when installed once with the Mac password; self-built copies run without Apple's notarization. Route: phone mic (AudioRecord, mic foreground service) → link → shared memory → a "Ferry Phone Mic" input every app can pick | 🔴 not built (large: plug-in in C + phone mic stream) |
 | 1.12 | Calls on the Mac: see, answer, decline, dial | Call | 🟡 |
 | 1.13 | Call audio on the Mac | ⛔ Tested 2026-12-09 with a real call: the Mac pairs with the phone as a Bluetooth hands-free unit (IOBluetoothHandsFreeDevice is still in the SDK) and dial, call state and hang-up all work, but opening the voice channel (SCO) returns kIOReturnUnsupported (0xE00002C7) with and without a live call; no audio device appears. Android gives no app the call audio either. Probe kept behind the `hfp:` test hook | ⛔ |

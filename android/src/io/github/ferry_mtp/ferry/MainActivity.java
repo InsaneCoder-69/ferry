@@ -82,12 +82,10 @@ public class MainActivity extends Activity {
                         tile("📡", "Quick Share", "Send to any device nearby", v -> startActivity(new Intent().setComponent(new ComponentName("com.google.android.gms",
                                 "com.google.android.gms.nearby.sharing.main.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))));
         col.addView(label("OPEN ON YOUR MAC"));
-        col.addView(row(tile("📷", "Webcam", "Use this camera on the Mac", v -> macOpen("camera")),
-                        tile("💬", "Messages", "Read and send texts on the Mac", v -> macOpen("messages"))));
+        col.addView(row(tile("💬", "Messages", "Read and send texts on the Mac", v -> macOpen("messages")),
+                        tile("👥", "Contacts", "Call or text anyone from the Mac", v -> macOpen("contacts"))));
         col.addView(row(tile("🖼", "Photos", "This phone's newest photos on the Mac", v -> macOpen("photos")),
                         tile("📁", "Phone files", "Browse this phone from the Mac", v -> macOpen("files"))));
-        col.addView(row(tile("👥", "Contacts", "Call or text anyone from the Mac", v -> macOpen("contacts")),
-                        new View(this)));
         col.addView(label("ON THIS PHONE"));
         col.addView(row(tile("🔌", "Wired internet", "Share this phone's internet with the Mac over the USB cable", v -> {
                             int st = FerryInput.usbTetherState(this);
@@ -111,7 +109,7 @@ public class MainActivity extends Activity {
         col.addView(pairBox);
 
         col.addView(label("FROM THE MAC, NO TAPS NEEDED"));
-        col.addView(label("• Notifications appear on the Mac; reply from there\n• Clipboard and files both ways\n• See and control this screen, use this camera\n• Incoming calls, texts and one-time codes\n• Ring this phone; lock the Mac when you walk away"));
+        col.addView(label("• Notifications appear on the Mac; reply from there\n• Clipboard and files both ways\n• See and control this screen\n• Incoming calls, texts and one-time codes\n• Ring this phone; lock the Mac when you walk away"));
 
         setupHeader = new Button(this); setupHeader.setAllCaps(false); setupHeader.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         setupHeader.setOnClickListener(v -> { setupOpen = !setupOpen; refresh(); });
@@ -201,13 +199,12 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
         if (oemKiller() != null) step(LinkService.prefs(this).getBoolean("oemAutostartDone", false),
                 "Only if Ferry keeps disconnecting: let it run by itself (" + oemKiller() + " phones stop apps in the background)", v -> openAutostart());
-        step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing and the camera directly", v ->
+        step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing directly", v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
         step(has(Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS), "Text messages: codes to the Mac, send texts from it", v ->
                 requestPermissions(new String[]{Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, 2));
         step(has(CallMonitor.permissions()), "Calls: see who's calling, answer or call from the Mac", v -> requestPermissions(CallMonitor.permissions(), 3));
         step(has(PresenceBeacon.permissions()), "Lock the Mac when you walk away (Bluetooth)", v -> requestPermissions(PresenceBeacon.permissions(), 4));
-        step(has(Manifest.permission.CAMERA), "Use this camera as the Mac's webcam", v -> requestPermissions(new String[]{Manifest.permission.CAMERA}, 5));
         int xOn = 0;
         for (int i = 0; i < extras.getChildCount(); i++) if (!extras.getChildAt(i).isEnabled()) xOn++;
         extrasHeader.setText("Extras (not needed; features ask when used): " + xOn + " of " + extras.getChildCount() + " on" + (extrasOpen ? "   ▾" : "   ▸"));

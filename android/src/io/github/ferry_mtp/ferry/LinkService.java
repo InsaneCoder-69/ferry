@@ -394,7 +394,6 @@ public class LinkService extends Service implements Link.Listener {
         lastLevel = -1;                         // a new session always gets the current battery level
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
-        send(json("cameras").put2("list", CameraService.list(this)));
         FerryInput.log("setup: restricted settings " + (restrictedSettings(this) ? "still needed" : "allowed") + ", control service " + (FerryInput.on() ? "on" : "off"));
         sendLock();
         if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
@@ -414,12 +413,12 @@ public class LinkService extends Service implements Link.Listener {
         fs.reset();
         setStatus("Disconnected from " + l.macName);
         // A cable pulled or Wi-Fi blip: give the other transport a few seconds to take over before stopping the
-        // screen, camera and calls. The Mac quitting or sleeping stops them at once.
+        // screen and calls. The Mac quitting or sleeping stops them at once.
         boolean now = stopNow; stopNow = false;
         main.postDelayed(() -> {
             if (link != null && !link.closed) return;
             relockIfMacUnlocked("Mac disconnected");
-            MirrorService.stop("Mac disconnected"); CameraService.stop("Mac disconnected"); CallMonitor.stop(this); PresenceBeacon.stop(this);
+            MirrorService.stop("Mac disconnected"); CallMonitor.stop(this); PresenceBeacon.stop(this);
         }, now ? 0 : 6000);
     }
 
@@ -638,12 +637,6 @@ public class LinkService extends Service implements Link.Listener {
                 FerryInput.hotspotSet(this, false);
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
-            case "camera_ctl": { CameraService cs = CameraService.instance; if (cs != null) cs.control(m); break; }
-            case "camera_start": CameraService.wantRes = m.optInt("res", 1080); CameraService.wantFps = m.optInt("fps", 30);
-                main.post(() -> askCamera(m.optBoolean("front", false), m.optString("cam", null), (float) m.optDouble("zoom", 0))); break;
-            case "camera_list": send(json("cameras").put2("list", CameraService.list(this))); break;
-            case "camera_stop": main.post(() -> CameraService.stop("closed on the Mac")); break;
-            case "camera_key": { CameraService cs = CameraService.instance; if (cs != null) cs.requestKeyframe(); break; }
             case "sms_send": main.post(() -> sendSms(m.optString("to"), m.optString("text"), m.optInt("id"))); break;
             default: break;
         }
@@ -830,18 +823,6 @@ public class LinkService extends Service implements Link.Listener {
         openFromBackground(ask, MIRROR_ASK);
     }
 
-    private void askCamera(boolean front, String cam, float zoom) {
-        if (CameraService.instance != null) { CameraService.instance.requestKeyframe(); return; }
-        send(json("camera_state").put2("state", "asking"));
-        Intent go = new Intent(this, CameraActivity.class).putExtra("front", front).putExtra("cam", cam).putExtra("zoom", zoom).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        getSystemService(NotificationManager.class).notify(CAMERA_ASK, new Notification.Builder(this, CH_EVENTS)
-                .setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle(prefs(this).getString("macName", "Your Mac") + " wants to use this phone's camera")
-                .setContentText("Tap to start").setAutoCancel(true).setTimeoutAfter(60_000)
-                .setContentIntent(PendingIntent.getActivity(this, 7, go, PendingIntent.FLAG_IMMUTABLE)).build());
-        openFromBackground(go, CAMERA_ASK);
-    }
-    static final int CAMERA_ASK = 105;
     static final int WIFI_ADD = 107;
 
     /** Opens an activity from the background when "Display over other apps" allows it; else the posted notification stays. */
