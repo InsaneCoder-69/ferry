@@ -177,8 +177,11 @@ public class MainActivity extends Activity {
         String r = restricted ? "\n" + LinkService.RESTRICTED_HINT + "." : "";
         View.OnClickListener allow = v -> { startActivity(LinkService.appInfo(this));
             Toast.makeText(this, "Tap ⋮ at the top right → Allow restricted settings", Toast.LENGTH_LONG).show(); };
-        // Needed for the basics (notifications, clipboard, files): just these. Everything else is optional and asked
-        // for when its feature is first used (owner's rule: no wall of permissions).
+        // Owner's decision: one switch. "Ferry: use from Mac" (Accessibility) is the one thing Ferry asks for; with it
+        // Ferry answers its own prompts (screen share, permissions) by itself. Notification access is Android's own
+        // separate switch, so it stays a step until Ferry can flip it itself.
+        step(FerryInput.on(), "Turn on Ferry (the one switch): Accessibility → Ferry: use from Mac. It lets the Mac use this phone like an iPhone: screen, mouse, hotspot, no prompts" + (FerryInput.on() ? "" : r),
+                restricted && !FerryInput.on() ? allow : v -> openInputSwitch());
         step(listener, "Mirror notifications to the Mac" + (listener ? "" : r), restricted && !listener ? allow
                 : v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())));
@@ -187,6 +190,7 @@ public class MainActivity extends Activity {
         boolean battery = pm.isIgnoringBatteryOptimizations(getPackageName());
         if (!battery && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
             LinkService.prefs(this).edit().putBoolean("batteryAsked", true).apply();
+            FerryInput.expectBatteryUntil = android.os.SystemClock.uptimeMillis() + 15_000;
             try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); }
             catch (Exception ignored) {}
         }
@@ -195,8 +199,6 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
         if (oemKiller() != null) step(LinkService.prefs(this).getBoolean("oemAutostartDone", false),
                 "Only if Ferry keeps disconnecting: let it run by itself (" + oemKiller() + " phones stop apps in the background)", v -> openAutostart());
-        step(FerryInput.on(), "Control this phone from the Mac (screen, Universal Control, hotspot): Accessibility → Ferry" + (FerryInput.on() ? "" : r),
-                restricted && !FerryInput.on() ? allow : v -> openInputSwitch());
         step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing and the camera directly", v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
         step(has(Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS), "Text messages: codes to the Mac, send texts from it", v ->

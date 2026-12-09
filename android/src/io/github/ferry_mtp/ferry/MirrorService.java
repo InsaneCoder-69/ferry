@@ -250,9 +250,6 @@ public class MirrorService extends Service {
     private void dim() {
         if (android.provider.Settings.System.canWrite(this)) { dimScreen(this); return; }
         if (!android.provider.Settings.System.canWrite(this)) {
-            return;    // dimming is a nicety: never flip a settings switch for it (owner's trust rule)
-        }
-        if (false) {
             main.postDelayed(() -> { if (!paused && !stopping && android.provider.Settings.System.canWrite(this)) dim(); }, 3000);
             return;
         }

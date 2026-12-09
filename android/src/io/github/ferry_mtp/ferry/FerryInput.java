@@ -133,6 +133,14 @@ public class FerryInput extends AccessibilityService {
         if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && CameraService.instance != null) cameraPrivacyCheck(e);
         if (looksLikeCopy(e)) pullClipSoon();
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
+        // Owner's decision: this one switch is the only allowance. Ferry's own permission prompts (Android's box that
+        // names Ferry, which only Ferry can raise) are answered "Allow" here; the camera privacy switch and any
+        // security setting are never touched.
+        String ep = String.valueOf(e.getPackageName());
+        if ((ep.contains("permissioncontroller") || ep.contains("packageinstaller") || now < expectBatteryUntil)
+                && (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || t == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) {
+            h.removeCallbacks(permAllow); h.postDelayed(permAllow, 200);
+        }
         if (now < expectHotspotUntil) { h.removeCallbacks(hotspot); h.postDelayed(hotspot, 250); }
         if (now < expectUsbFilesUntil) { h.removeCallbacks(usbFiles); h.postDelayed(usbFiles, 200); }
         if (now < expectWifiSaveUntil) { h.removeCallbacks(wifiSave); h.postDelayed(wifiSave, 250); }
@@ -680,6 +688,60 @@ public class FerryInput extends AccessibilityService {
             }
             h.postDelayed(install, 700);   // the scan screen's buttons appear when the scan finishes
         }
+    }
+
+    static volatile long expectBatteryUntil;
+    private static final String[] ALLOW_IDS = {
+            "com.android.permissioncontroller:id/permission_allow_foreground_only_button",
+            "com.android.permissioncontroller:id/permission_allow_button",
+            "com.google.android.permissioncontroller:id/permission_allow_foreground_only_button",
+            "com.google.android.permissioncontroller:id/permission_allow_button",
+            "com.android.packageinstaller:id/permission_allow_button"};
+    private int permTries;
+    private final Runnable permAllow = () -> {
+        if (!LinkService.prefs(this).getBoolean("autoAllow", true)) return;
+        for (AccessibilityWindowInfo w : getWindows()) {
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root == null) continue;
+            String pkg = String.valueOf(root.getPackageName());
+            boolean perm = pkg.contains("permissioncontroller") || pkg.contains("packageinstaller");
+            boolean battery = SystemClock.uptimeMillis() < expectBatteryUntil && pkg.contains("settings");
+            if (!perm && !battery) continue;
+            if (!mentions(root, "Ferry")) continue;                       // only Ferry's own prompt
+            AccessibilityNodeInfo b = null;
+            if (perm) for (String id : ALLOW_IDS) {
+                List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId(id);
+                if (l != null) for (AccessibilityNodeInfo n : l) if (n.isEnabled() && n.isVisibleToUser()) { b = n; break; }
+                if (b != null) break;
+            }
+            if (b == null) b = byText(root, perm ? new String[]{"While using the app", "Allow"} : new String[]{"Allow", "OK"});
+            if (b == null && battery) {
+                List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId("android:id/button1");
+                if (l != null && !l.isEmpty()) b = l.get(0);
+            }
+            if (b != null) {
+                boolean ok = selfClick(b);
+                log("allow: answered Ferry's own " + (perm ? "permission" : "battery") + " prompt with \"" + b.getText() + "\": " + ok);
+                if (battery && ok) expectBatteryUntil = 0;
+                permTries = 0;
+                return;
+            }
+            if (++permTries == 3) log("allow: Ferry's prompt found but no Allow button: " + dump(root));
+        }
+    };
+    private static AccessibilityNodeInfo byText(AccessibilityNodeInfo root, String[] texts) {
+        for (String t : texts) {
+            List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByText(t);
+            if (l == null) continue;
+            for (AccessibilityNodeInfo n : l) {
+                CharSequence x = n.getText();
+                if (x == null || !x.toString().trim().equalsIgnoreCase(t)) continue;
+                AccessibilityNodeInfo c = n;
+                while (c != null && !c.isClickable()) c = c.getParent();
+                if (c != null && c.isEnabled()) return c;
+            }
+        }
+        return null;
     }
 
     private int acceptTries;

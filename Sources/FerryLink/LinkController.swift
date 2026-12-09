@@ -324,8 +324,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         var a: [(String, String?, Selector?)] = []
         if let f = fastLaneAsk { a.append((f, nil, nil)) }
         if gateNoted { a.append(("The cable's data connection dropped. Unplug the cable from the Mac and plug it back in; Wi-Fi carries on meanwhile.", nil, nil)) }
-        // Owner's trust rule: optional extras (phone control, all-files access) are never nagged for here; a feature
-        // that needs one says so when it is used.
+        // Owner's decision: phone control is the one switch Ferry asks for, so it is shown until on. Other extras
+        // (all-files access) are asked only when used.
+        if session != nil && !phoneInput {
+            a.append(("On the phone, turn on “Ferry: use from Mac” (the one switch). The Mac then uses the phone with no prompts: screen, mouse and keyboard, hotspot.", "Show on Phone", #selector(askPhoneInput)))
+        }
         return a
     }
     @objc func askPhoneInput() { session?.send(["t": "input_setup"]) }

@@ -285,7 +285,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
                     : airControl ? "Mouse and keyboard control the phone over Wi-Fi"
                     : adb?.isConnected == true ? (scrcpy?.isRunning == true ? "Controlling the phone over Wi-Fi" : "Controlling the phone over Wi-Fi (adb, slower)")
                     : phoneAppOld ? "Update Ferry on your phone to control it: open Ferry-0.3.0.apk in Files → Downloads"
-                    : "View only (mouse control is an optional extra in Ferry on the phone)"
+                    : "To control it: on the phone turn on Accessibility → Ferry: use from Mac (one time)"
         window?.subtitle = phoneState + " · " + control
     }
 
@@ -363,7 +363,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     func phoneState(_ m: [String: Any]) {
         switch m["state"] as? String {
-        case "needs_control": phoneState = "Allow sharing on your phone"
+        case "needs_control": phoneState = "Turn on “Ferry: use from Mac” on the phone (the one switch); the screen then starts by itself"
         case "asking": phoneState = airControl ? "Starting…" : "Allow sharing on your phone"
         case "on":
             phoneState = "Live"
