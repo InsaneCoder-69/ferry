@@ -86,6 +86,8 @@ public class MainActivity extends Activity {
                         tile("💬", "Messages", "Read and send texts on the Mac", v -> macOpen("messages"))));
         col.addView(row(tile("🖼", "Photos", "This phone's newest photos on the Mac", v -> macOpen("photos")),
                         tile("📁", "Phone files", "Browse this phone from the Mac", v -> macOpen("files"))));
+        col.addView(row(tile("👥", "Contacts", "Call or text anyone from the Mac", v -> macOpen("contacts")),
+                        new View(this)));
         col.addView(label("ON THIS PHONE"));
         col.addView(row(tile("🔌", "Wired internet", "Share this phone's internet with the Mac over the USB cable", v -> {
                             int st = FerryInput.usbTetherState(this);

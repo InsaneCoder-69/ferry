@@ -615,6 +615,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             case "messages": openMessages()
             case "photos": openRecentPhotos()
             case "files": openFiles()
+            case "contacts": openContacts()
             case "screen": openMirror()
             case "hub": showHub()
             default: break
@@ -754,6 +755,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if let w = messages { w.sent(ok: ok, error: m["error"] as? String) }
             else { post(id: "sms", title: ok ? "Text message sent" : "Text message not sent", body: ok ? "" : (m["error"] as? String ?? "")) }
         case "sms_threads": messages?.gotThreads(m)
+        case "contacts": contacts?.got(m)
         case "sms_messages": messages?.gotMessages(m)
         case "sms_changed": messages?.changed()
         default: break
@@ -1043,6 +1045,22 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 }
             }
         }
+    }
+
+    var contacts: ContactsWindowController?
+    /// The phone's contacts, live: search, Call (the phone dials) or Text (Messages opens to that number).
+    @objc func openContacts() {
+        guard session != nil else { return }
+        if contacts == nil {
+            contacts = ContactsWindowController(phoneName: linkPhoneName,
+                send: { [weak self] m in self?.session?.send(m) },
+                onCall: { [weak self] n in self?.session?.send(["t": "call_dial", "number": n]) },
+                onText: { [weak self] n in self?.openMessages(); self?.messages?.compose(to: n) },
+                onClosed: { [weak self] in self?.contacts = nil })
+            contacts?.load()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        contacts?.showWindow(nil)
     }
 
     var messages: MessagesWindowController?
@@ -1665,6 +1683,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "hotspotjoin" { joinHotspot() }
             else if c == "locstate" { hotspotLocationCheck() }
+            else if c == "contacts" { openContacts() }
+            else if c == "contactsstate" { linkLog("test: " + (contacts?.debugState() ?? "contacts closed")) }
+            else if c == "contactsclose" { contacts?.close() }
             else if c == "hsscan" {                  // test: how the hotspot's name compares with what the Mac sees
                 DispatchQueue.global().async {
                     let want = HotspotJoin.saved()?.ssid ?? ""

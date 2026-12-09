@@ -10,7 +10,7 @@
 | Webcam | Camera tile | Webcam tile (opens on the Mac) |
 | Messages (read, send) | Messages tile | Messages tile (opens on the Mac) |
 | Recent photos | Photos tile | Photos tile (opens on the Mac) |
-| Calls: see, answer, dial | Call tile + automatic | listed (automatic) |
+| Calls: see, answer, dial | Contacts tile (Call; or type a number) + incoming automatic | Contacts tile (opens on the Mac) |
 | Ring / find the phone | Ring tile | listed |
 | Hotspot (one click, nothing typed) | Hotspot tile (click again to leave) | Hotspot tile |
 | Wired internet | Wired Internet tile | Wired internet tile |
@@ -23,7 +23,7 @@
 | Pair | Pair a Phone tile | Pair a Mac tile |
 | Share this Mac's Wi-Fi (needs the Mac's admin password) | menu only (owner's trust rule) | — |
 | Control over Wi-Fi with adb (developers) | menu only | — |
-| Contacts (browse, click to call or text) | not built yet | not built yet |
+| Contacts (live, nothing kept): search, Call, Text | Contacts tile | Contacts tile (opens on the Mac) |
 
 Permissions (owner's decision, 2026-12-09): the phone asks for one switch, Accessibility → "Ferry: use from Mac"; with it Ferry
 answers its own prompts. Notification access is Android's own separate switch. The Mac asks Local Network and Notifications at
