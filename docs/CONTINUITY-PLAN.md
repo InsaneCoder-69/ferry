@@ -377,6 +377,16 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
   slow clicks became long-presses). Fixed in 0.4.95, not yet measured (phone locked). Owner also wants Android's real
   pointer: built 13:15 as a USB mouse over the cable (AOA HID) for the handoff; accepted by the phone, feel to be
   judged by the owner.
+- 3.17 🟡 Owner tried the USB-mouse handoff (13:15–13:28): "way better", but (a) the phone didn't scroll, (b) the
+  crossing should be more seamless, (c) wanted it over Wi-Fi too. Found: 508 scroll events reached Ferry and wheel
+  notches were sent; a direct 6-notch test on Ferry's own screen (13:36) moved nothing. Built (Mac + phone 0.4.96):
+  the phone reports when something scrolled; two wheel scrolls that move nothing switch Ferry to drag-scrolling. Ferry
+  gets ready during the push (asks the phone, plugs in the mouse off the main thread: the 0.3 s wait no longer freezes
+  the crossing), push 130 pt / 0.25 s. A 2-pixel edge sensor on the phone feels Android's pointer at the left edge:
+  Ferry places it at the Mac's height and brings it back at the phone's height after a short push (45 pt). Over Wi-Fi
+  the drawn pointer uses Android's own arrow picture where the phone has one, entering at the edge. A real Android
+  pointer over Wi-Fi isn't possible (Android only draws it for a USB or Bluetooth mouse). Not yet tested on the phone:
+  the owner was using it.
 - 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
   "usb seen: nothing". Still comes and goes; cable/port check is on the owner's list.
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new

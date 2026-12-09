@@ -7,8 +7,9 @@ import LinkCore
 /// the focused field. Move back past the phone's left edge to come back. Works over Wi-Fi and the cable alike, through
 /// the phone's control service (the same path the phone-screen window uses without USB control).
 /// Ways back: past the phone's left edge, ⌃⌥F, or the link dropping.
-/// It starts only on a deliberate push (held against the edge for 0.3 s and 160 points), and only after the phone answers:
-/// the Mac's pointer is never frozen while waiting, and stays on the Mac if the phone is slow or busy.
+/// It starts only on a deliberate push (held against the edge for 0.25 s and 130 points), and only after the phone answers:
+/// the Mac's pointer is never frozen while waiting, and stays on the Mac if the phone is slow or busy. Ferry gets ready
+/// while the push is still going (asks the phone, plugs in the USB mouse), so the crossing itself is instant.
 final class UniversalControl {
     private let send: ([String: Any]) -> Void
     private let canStart: () -> Bool
@@ -37,6 +38,22 @@ final class UniversalControl {
     var hid: UsbHid? { didSet { hid?.onMouseLost = { [weak self] in self?.mouseLost() } } }
     private(set) var usbMouse = false
     private var fx: CGFloat = 0, fy: CGFloat = 0, wheelAcc: CGFloat = 0
+    /// Getting ready during the push: the phone asked, the USB mouse plugged in.
+    private var armed = false, phoneReady = false, want = false
+    private enum MouseState { case none, starting, ready, failed }
+    private var mouseState = MouseState.none
+    private var disarmTimer: Timer?
+    /// The phone's edge sensor (cable): whether Android's own pointer is at the phone's left edge, and at what height.
+    private var edgeSeen = false, edgeIn = false, edgeY: CGFloat = 0.5
+    /// Placing Android's pointer at the height the Mac's left from: pixels per mouse unit, learned as it goes.
+    private var calibrating = false, calIter = 0, calSent = 0, calY0: CGFloat = 0, calAt = Date.distantPast
+    private var gain: CGFloat = 1.5
+    private var heldDx: CGFloat = 0, heldDy: CGFloat = 0
+    /// Whether this phone scrolls with the USB mouse wheel (it says so when something scrolled); if not, drag instead.
+    private var wheelWorks = false, wheelFails = 0, dragScroll = false, wheelProbe = 0
+    private var wheelCheck: DispatchWorkItem?
+    /// This session's scrolling, for the log: events seen, raw distance, wheel notches sent.
+    private var wheelEvents = 0, wheelRaw: CGFloat = 0, wheelSent = 0
 
     var canStartNow: Bool { canStart() }
 
@@ -57,14 +74,32 @@ final class UniversalControl {
         let wasAsking = asking; asking = false
         if m["ok"] as? Bool == false {
             linkLog("universal control: phone control service is off")
-            if active { stop() }
+            if active { stop() } else { disarm() }
             return
         }
         if let a = m["w"] as? Int, let b = m["h"] as? Int, a > 0, b > 0 {
             let fx = px / w, fy = py / h
             w = CGFloat(a); h = CGFloat(b); px = fx * w; py = fy * h
         }
-        if wasAsking { engage() }
+        if wasAsking && armed { phoneReady = true; tryEngage() }
+    }
+
+    /// The phone's edge sensor: Android's pointer arrived at (or left) the left edge, at height y (0...1).
+    func phoneEdge(_ m: [String: Any]) {
+        guard active, usbMouse else { return }
+        let inside = m["in"] as? Bool ?? false
+        if !edgeSeen { linkLog("universal control: the phone feels its pointer at the edge") }
+        edgeSeen = true; edgeIn = inside
+        guard inside, let y = (m["y"] as? Double).map({ CGFloat($0) }) else { return }
+        edgeY = max(0, min(1, y)); px = 0; py = edgeY * h
+        if calibrating { calibrate() }
+    }
+
+    /// Something on the phone scrolled while the Mac's mouse was there: the wheel works on this phone.
+    func phoneScrolled() {
+        guard usbMouse, !wheelWorks else { return }
+        wheelWorks = true; wheelFails = 0
+        linkLog("universal control: the phone scrolls with the mouse wheel")
     }
 
     // MARK: entering
@@ -79,62 +114,143 @@ final class UniversalControl {
         let now = Date()
         if now.timeIntervalSince(pushAt) > 0.2 { push = 0; pushFrom = now }   // the push must be continuous
         pushAt = now; push += e.deltaX
+        // Get ready while the push goes on (ask the phone, plug in the USB mouse), so the crossing itself doesn't wait.
+        if push > 40 && !armed && now > blockedUntil { arm(screen: s) }
         // A deliberate push, not a pointer that just reached the edge or a quick flick past it.
-        guard push > 160, now.timeIntervalSince(pushFrom) > 0.3 else { return }
+        guard push > 130, now.timeIntervalSince(pushFrom) > 0.25 else { return }
         push = 0
-        guard canStart() else { return }
+        guard armed else { return }
         start(screen: s, y: (s.frame.maxY - p.y) / s.frame.height)
     }
+    private var blockedUntil = Date.distantPast
 
-    /// Asks the phone first (its screen size as shown now); the Mac's pointer is taken only once it answers.
-    func start(screen s: NSScreen? = NSScreen.main, y: CGFloat = 0.5) {
-        guard !active, !asking, let s else { return }
-        asking = true; screen = s; entryY = y
+    /// Asks the phone (its screen size as shown now) and, on the cable, plugs in the USB mouse; nothing is taken yet.
+    private func arm(screen s: NSScreen) {
+        guard !active, !armed else { return }
+        guard canStart() else { blockedUntil = Date().addingTimeInterval(3); return }
+        armed = true; phoneReady = false; screen = s
+        asking = true
         send(["t": "uc", "on": 2])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            guard let self, self.asking else { return }
-            self.asking = false
-            linkLog("universal control: the phone did not answer, the pointer stays on the Mac")
+        if let hid {
+            mouseState = .starting
+            hid.mouseStartAsync { [weak self] ok in
+                guard let self else { return }
+                guard self.armed else { if ok { hid.mouseStop() }; self.mouseState = .none; return }   // given up meanwhile
+                self.mouseState = ok ? .ready : .failed
+                self.tryEngage()
+            }
+        } else { mouseState = .failed }
+        disarmTimer?.invalidate()
+        disarmTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self, self.armed, !self.active, !self.want, Date().timeIntervalSince(self.pushAt) > 1.5 else { return }
+            self.disarm()        // the push stopped short: unplug the mouse again
         }
     }
 
-    private func engage() {
+    private func disarm() {
+        disarmTimer?.invalidate(); disarmTimer = nil
+        guard armed else { return }
+        armed = false; asking = false; phoneReady = false; want = false
+        if mouseState == .ready && !active { hid?.mouseStop() }
+        mouseState = .none
+    }
+
+    /// Takes the pointer to the phone as soon as the phone has answered (and the USB mouse, if any, is in).
+    func start(screen s: NSScreen? = NSScreen.main, y: CGFloat = 0.5) {
+        guard !active, !want, let s else { return }
+        if !armed { arm(screen: s) }
+        guard armed else { return }
+        want = true; entryY = y; screen = s
+        tryEngage()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.want, !self.active else { return }
+            linkLog("universal control: the phone did not answer, the pointer stays on the Mac")
+            self.disarm()
+        }
+    }
+
+    private func tryEngage() {
+        guard want, !active, phoneReady, mouseState != .starting else { return }
+        engage(usb: mouseState == .ready)
+    }
+
+    private func engage(usb: Bool) {
         guard !active, screen != nil else { return }
-        active = true
-        // A little way in, so the pointer is plainly on the phone and a small wobble back doesn't end it.
-        px = w * 0.08; py = max(0, min(1, entryY)) * h; leftPush = 0; down = false; engagedAt = Date()
-        usbMouse = hid?.mouseStart() ?? false
-        guard startTap() else { active = false; if usbMouse { hid?.mouseStop(); usbMouse = false }; return }
+        want = false; active = true
+        disarmTimer?.invalidate(); disarmTimer = nil
+        // Right at the phone's left edge, at the height it left the Mac: one screen carrying on into the next.
+        px = 1; py = max(0, min(1, entryY)) * h; leftPush = 0; down = false; engagedAt = Date()
+        usbMouse = usb
+        guard startTap() else { active = false; disarm(); usbMouse = false; return }
         hideCursor(true)
         CGAssociateMouseAndMouseCursorPosition(0)
-        fx = 0; fy = 0; wheelAcc = 0
+        fx = 0; fy = 0; wheelAcc = 0; heldDx = 0; heldDy = 0
+        edgeSeen = false; edgeIn = false
         if usbMouse {
-            // Android's pointer starts wherever it was: push it to the left edge, then a little way in, so Ferry knows where it is.
+            // Android's pointer starts wherever it was: to the left edge first, where the phone's edge sensor says at what
+            // height it is; then up or down to the Mac's height (calibrate()).
+            send(["t": "uc", "on": 3])
+            calibrating = true; calIter = 0; calSent = 0; calAt = Date()
             hid?.mouse(dx: -127 * 24)
-            hid?.mouse(dx: Int(px))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                // The sensor may have appeared after the pointer stopped at the edge: a nudge makes Android report it again.
+                guard let self, self.calibrating, !self.edgeSeen else { return }
+                self.hid?.mouse(dx: -8, dy: 1)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                guard let self, self.calibrating else { return }
+                if !self.edgeSeen { linkLog("universal control: no word from the phone's edge sensor, pointer left at its own height") }
+                self.endCalibration()
+            }
         } else {
             movePointer()
         }
         linkLog("universal control: on (\(usbMouse ? "Android's own pointer, USB mouse" : "drawn pointer"))")
     }
 
+    /// One step towards the Mac's height, from where the edge sensor says the pointer is now.
+    private func calibrate() {
+        let now = Date()
+        guard now.timeIntervalSince(calAt) > (calIter == 0 ? 0 : 0.07) else { return }   // let the last step land first
+        let err = (entryY - edgeY) * h
+        if calIter > 0 && abs(calSent) >= 20 {
+            let g = (edgeY - calY0) * h / CGFloat(calSent)
+            if g > 0.3 && g < 8 { gain = g }
+        }
+        if abs(err) < h * 0.015 || calIter >= 4 { return endCalibration() }
+        let units = Int((err / gain).rounded())
+        guard units != 0 else { return endCalibration() }
+        calSent = units; calY0 = edgeY; calIter += 1; calAt = now
+        hid?.mouse(dy: units)
+    }
+
+    private func endCalibration() {
+        guard calibrating else { return }
+        calibrating = false
+        if edgeSeen { linkLog(String(format: "universal control: pointer at height %.2f (Mac %.2f) after %d steps, %.2f px per unit, %.0f ms", edgeY, entryY, calIter, gain, Date().timeIntervalSince(engagedAt) * 1000)) }
+        if heldDx != 0 || heldDy != 0 { let x = heldDx, y = heldDy; heldDx = 0; heldDy = 0; move(x, y) }
+    }
+
     func stop() {
         guard active else { return }
-        active = false
+        active = false; calibrating = false
         if usbMouse {
             hid?.mouse(buttons: 0)
             hid?.mouseStop(); usbMouse = false
         } else if down { touch(2) }
+        armed = false; mouseState = .none; phoneReady = false; want = false
         down = false
         endScroll()
+        if wheelEvents > 0 { linkLog("universal control: scrolling \(wheelEvents) events, \(Int(wheelRaw)) points, \(wheelSent) wheel notches sent"); wheelEvents = 0; wheelRaw = 0; wheelSent = 0 }
         send(["t": "uc", "on": 0])
         stopTap()
         CGAssociateMouseAndMouseCursorPosition(1)
         if let s = screen {
             // Back on the Mac where it left, just inside the edge (CG coordinates start at the top of the main screen).
             let top = NSScreen.screens.first?.frame.maxY ?? s.frame.maxY
-            let nsY = s.frame.maxY - max(0, min(1, py / h)) * s.frame.height
-            CGWarpMouseCursorPosition(CGPoint(x: s.frame.maxX - 24, y: top - nsY))
+            let y = edgeSeen && edgeIn ? edgeY : py / h        // where Android's own pointer really is, when the phone says
+            let nsY = s.frame.maxY - max(0, min(1, y)) * s.frame.height
+            CGWarpMouseCursorPosition(CGPoint(x: s.frame.maxX - 8, y: top - nsY))
         }
         hideCursor(false)
         linkLog("universal control: off")
@@ -223,11 +339,19 @@ final class UniversalControl {
     /// Also the test hook's way in: dx, dy in Mac points.
     func move(_ dx: CGFloat, _ dy: CGFloat) {
         moves += 1
+        if calibrating { heldDx += dx; heldDy += dy; return }      // a moment while Android's pointer is put at the right height
         let nx = px + dx * scale
-        if nx < 0 && !down {
-            // Back to the Mac: a real push past the phone's left edge (about 70 Mac points), not in the first moment.
+        let settled = Date().timeIntervalSince(engagedAt) > 0.6
+        if usbMouse && edgeSeen {
+            // The phone feels its pointer at the left edge: a short push on past it (about 45 Mac points) comes back.
+            if edgeIn && dx < 0 && !down {
+                leftPush += -dx
+                if leftPush > 45 && settled { return stop() }
+            } else if dx > 0.5 { leftPush = 0 }
+        } else if nx < 0 && !down {
+            // Back to the Mac: a short push past the phone's left edge (about 50 Mac points), not in the first moment.
             leftPush += -nx
-            if leftPush > 160 && Date().timeIntervalSince(engagedAt) > 0.8 { return stop() }
+            if leftPush > 110 && settled { return stop() }
         } else if nx > 2 { leftPush = 0 }
         if usbMouse {
             // Whole units to the phone, the remainder kept. Ferry's own estimate of where the pointer is decides the way back.
@@ -235,7 +359,7 @@ final class UniversalControl {
             let ix = Int(fx.rounded(.towardZero)), iy = Int(fy.rounded(.towardZero))
             fx -= CGFloat(ix); fy -= CGFloat(iy)
             if ix != 0 || iy != 0 { hid?.mouse(dx: ix, dy: iy) }
-            px = max(0, min(w - 1, px + CGFloat(ix))); py = max(0, min(h - 1, py + CGFloat(iy)))
+            px = max(0, min(w - 1, px + CGFloat(ix) * gain)); py = max(0, min(h - 1, py + CGFloat(iy) * gain))
             if nx < 0 && px > 0 { px = 0 }
             return
         }
@@ -244,13 +368,16 @@ final class UniversalControl {
         if down { touch(1) }
     }
 
+    /// Test hook: wheel notches straight to the USB mouse.
+    func testWheel(_ n: Int) { if usbMouse { wheelSent += abs(n); hid?.mouse(wheel: n) } else { linkLog("test: no USB mouse") } }
+
     /// Mac points → mouse units (Android then applies its own pointer speed and acceleration).
     private let usbScale: CGFloat = 1.6
 
     /// The cable stopped taking mouse reports: carry on with the drawn pointer.
     private func mouseLost() {
         guard active, usbMouse else { return }
-        usbMouse = false; down = false
+        usbMouse = false; down = false; calibrating = false
         linkLog("universal control: USB mouse lost, drawing the pointer instead")
         movePointer()
     }
@@ -280,13 +407,15 @@ final class UniversalControl {
 
     /// Scrolling drags a finger from the pointer, the content following it (as on the trackpad).
     func scrolled(_ e: NSEvent) {
-        if usbMouse {
+        if usbMouse && !dragScroll {
             // The wheel: a notch per ~20 points of a trackpad swipe, or per line of a mouse wheel, in the direction the content moves.
             wheelAcc += e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 20 : e.scrollingDeltaY
             let n = Int(wheelAcc.rounded(.towardZero))
-            if n != 0 { wheelAcc -= CGFloat(n); hid?.mouse(wheel: n) }
+            wheelEvents += 1; wheelRaw += e.scrollingDeltaY
+            if n != 0 { wheelAcc -= CGFloat(n); wheelSent += abs(n); hid?.mouse(wheel: n); checkWheel(n) }
             return
         }
+        wheelEvents += 1; wheelRaw += e.scrollingDeltaY
         guard !down else { return }
         let k: CGFloat = e.hasPreciseScrollingDeltas ? 2.2 : 24
         lastScroll = "precise=\(e.hasPreciseScrollingDeltas) dy=\(e.scrollingDeltaY) at=\(Int(scrollAt?.y ?? -1))"
@@ -298,6 +427,26 @@ final class UniversalControl {
         scrollEnd?.invalidate()
         scrollEnd = Timer.scheduledTimer(withTimeInterval: e.hasPreciseScrollingDeltas ? 0.12 : 0.15, repeats: false) { [weak self] _ in self?.endScroll() }
     }
+    /// Some phones ignore a USB wheel. Two scrolls of a few notches that move nothing on the phone: drag instead, from then on.
+    private func checkWheel(_ n: Int) {
+        guard !wheelWorks else { return }
+        wheelProbe += abs(n)
+        guard wheelCheck == nil else { return }
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.wheelCheck = nil
+            let notches = self.wheelProbe; self.wheelProbe = 0
+            guard !self.wheelWorks, notches >= 3, self.active else { return }
+            self.wheelFails += 1
+            if self.wheelFails >= 2 {
+                self.dragScroll = true
+                linkLog("universal control: the phone did not scroll with the mouse wheel, scrolling by dragging instead")
+            }
+        }
+        wheelCheck = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: w)
+    }
+
     private func endScroll() {
         scrollEnd?.invalidate(); scrollEnd = nil
         if let p = scrollAt { scrollAt = nil; touch(2, at: p) }

@@ -113,8 +113,15 @@ final class UsbHid {
 
     /// Plugs a USB mouse into the phone. Blocks briefly (up to a few USB requests and 0.3 s for Android to add it).
     /// False when the cable can't do it (no data, or the phone maker turned AOA HID off): the caller draws its own pointer.
-    func mouseStart() -> Bool {
-        q.sync {
+    func mouseStart() -> Bool { q.sync { startMouse() } }
+
+    /// The same, off the main thread: the 0.3 s Android needs happens while the user is still pushing at the edge.
+    func mouseStartAsync(_ done: @escaping (Bool) -> Void) {
+        q.async { [self] in let ok = startMouse(); DispatchQueue.main.async { done(ok) } }
+    }
+
+    private func startMouse() -> Bool {
+        do {
             if mouseId != 0 { return true }
             if dev == nil { guard let d = Self.findPhone() else { return false }; dev = d }
             guard let d = dev else { return false }
