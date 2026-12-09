@@ -1449,6 +1449,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         RunLoop.main.perform(inModes: [.common]) { [self] in     // see quickShareService: never a modal inside a main-queue block
             if c.hasPrefix("files:") { filesTestHook?(String(c.dropFirst(6))) }
             else if c == "ring" { ring() }
+            else if c == "phonemain" { session?.send(["t": "open_main"]) }
             else if c.hasPrefix("press:") { let t = String(c.dropFirst(6)); linkLog("test: pressed hub tile \(t): \(hub.press(t))") }
             else if c == "wifishare" { shareWifi() }
             else if c.hasPrefix("wifiadd:") {        // test: wifiadd:<ssid>##<password> (a made-up network)

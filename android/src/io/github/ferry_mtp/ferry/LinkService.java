@@ -631,6 +631,10 @@ public class LinkService extends Service implements Link.Listener {
                 else HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
+            case "open_main":                           // test: bring Ferry's own main screen forward
+                main.post(() -> { try { startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)); }
+                                  catch (Exception e) { Log.w(TAG, "open main failed", e); } });
+                break;
             case "open_settings": {                     // a system Settings screen, by its android.settings.* action only
                 String a = m.optString("action", "");
                 if (a.startsWith("android.settings.")) main.post(() -> openFromBackground(new Intent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), 106));
