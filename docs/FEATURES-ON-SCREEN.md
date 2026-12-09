@@ -29,3 +29,29 @@ Permissions (owner's decision, 2026-12-09): the phone asks for one switch, Acces
 answers its own prompts. Notification access is Android's own separate switch. The Mac asks Local Network and Notifications at
 first launch; Bluetooth, Location and Accessibility only when the feature that needs them is first used. macOS lets no app
 grant itself permissions (System Integrity Protection), so that is the floor.
+
+## Which door each feature uses (owner's rule, 2026-12-09: translate into languages macOS speaks to everyone; never pretend to be an iPhone)
+
+Nothing in Ferry imitates an Apple device or uses Apple Account keys. Each feature either goes through Ferry's own link
+(Ferry speaks on both ends) or through a standard door macOS opens to any device.
+
+| Feature | Door | Mac asks for |
+|---|---|---|
+| Phone screen, control | Ferry link; the phone's own screen-share (Ferry presses Start itself) | nothing |
+| Notifications with reply | Ferry link → macOS notifications | Notifications (first launch) |
+| Clipboard, Handoff page, Do Not Disturb, Ring, battery | Ferry link | nothing |
+| Send files, Photos, Messages, Contacts | Ferry link (cable or Wi-Fi) | nothing |
+| Phone Files over the cable | standard USB file transfer (MTP) | nothing |
+| Webcam in Ferry's window | Ferry link | Camera only if the Mac's own camera is used |
+| Calls: dial, answer, hang up | Ferry link; the phone's SIM. Voice stays on the phone: macOS gives call voice only to iPhones (tested over Bluetooth hands-free 2026-12-09) | nothing |
+| Hotspot | the phone's normal hotspot; the Mac joins it like any network | Location (macOS shows network names only with it), first use |
+| Quick Share | Google's open Quick Share protocol | Local Network (first launch) |
+| Universal Control | Ferry link; Ferry reads the pointer at the screen edge | Accessibility, first use |
+| Lock when the phone leaves | Bluetooth LE distance | Bluetooth, first use |
+| Wired Internet | the phone's standard USB tethering + Ferry's network helper | the Mac password, once |
+| Share this Mac's Wi-Fi (menu only) | reads the Wi-Fi password from the keychain | the Mac password, each time |
+| Control with adb (menu only, developers) | needs Developer options on the phone; never asked of normal users | nothing |
+
+Soft spots, told to the owner: two private macOS calls (lock the screen now; hide the pointer while it is on the phone) can
+change with a macOS update; both fall back safely (display sleep; pointer stays visible). Wired Internet and Wi-Fi sharing
+need the Mac password, which the trust rule counts as a cost.

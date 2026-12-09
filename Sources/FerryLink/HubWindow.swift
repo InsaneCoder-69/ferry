@@ -67,8 +67,9 @@ final class HubWindowController: NSWindowController {
 
     private static func loadActivity() -> [(Date, String)] {
         let raw = UserDefaults.standard.array(forKey: "hubRecent") as? [[String: Any]] ?? []
+        var seen = Set<String>()
         return raw.compactMap { d in
-            guard let t = d["t"] as? Double, let s = d["s"] as? String else { return nil }
+            guard let t = d["t"] as? Double, let s = d["s"] as? String, seen.insert(s).inserted else { return nil }
             return (Date(timeIntervalSince1970: t), s)
         }
     }
@@ -240,6 +241,7 @@ final class HubWindowController: NSWindowController {
     private let transferDetail = NSTextField(labelWithString: "")
 
     func note(_ text: String) {
+        activity.removeAll { $0.1 == text }        // the same event again moves to the top instead of piling up
         activity.insert((Date(), text), at: 0)
         if activity.count > 6 { activity.removeLast() }
         UserDefaults.standard.set(activity.map { ["t": $0.0.timeIntervalSince1970, "s": $0.1] }, forKey: "hubRecent")
