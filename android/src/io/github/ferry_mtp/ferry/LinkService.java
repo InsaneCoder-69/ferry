@@ -388,7 +388,7 @@ public class LinkService extends Service implements Link.Listener {
         stopDiscovery();
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
-                .put2("input", FerryInput.on()).put2("inputStuck", FerryInput.stuck(this)).put2("files", FsServer.allowed()).put2("ver", appVersion()));
+                .put2("input", FerryInput.on()).put2("inputSwitched", FerryInput.switchedOn(this)).put2("files", FsServer.allowed()).put2("ver", appVersion()));
         // The person's File transfer pick: the link it was first sent on often dies in the same instant (that pick is
         // what ends the cable link), so every new session hears it again while the phone is still in file mode.
         if (userPickedFiles && usbMtp) send(json("usb_user_files"));
@@ -396,8 +396,8 @@ public class LinkService extends Service implements Link.Listener {
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
         FerryInput.log("setup: restricted settings " + (restrictedSettings(this) ? "still needed" : "allowed") + ", control service "
-                + (FerryInput.on() ? "on" : FerryInput.stuck(this) ? "off but still switched on in Settings (Android stopped it after a crash)"
-                   : "off (switched off in Android's settings)"));
+                + (FerryInput.on() ? "on" : FerryInput.switchedOn(this) ? "not running (its switch in Settings is still on)"
+                   : "off (its switch in Settings is off)"));
         Crashes.report();
         sendLock();
         if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
@@ -928,7 +928,7 @@ public class LinkService extends Service implements Link.Listener {
                 .setSmallIcon(android.R.drawable.ic_menu_slideshow)
                 .setContentTitle(wasOn ? "Turn Ferry's Mac control back on" : "Use this phone from your Mac")
                 .setStyle(new Notification.BigTextStyle().bigText(restricted ? RESTRICTED_HINT + ": Accessibility → Ferry: use from Mac." : wasOn
-                        ? FerryInput.stuck(this) ? "Ferry stopped unexpectedly and Android paused its Mac control. Turn \"Ferry: use from Mac\" off and on again."
+                        ? FerryInput.stuck(this) ? "Android stopped Ferry's Mac control though its switch is still on. Turn \"Ferry: use from Mac\" off and on again."
                         : "Android switched it off because Ferry was force-stopped. Turn on \"Ferry: use from Mac\". "
                           + "Tip: lock Ferry in Recent apps so clearing them doesn't stop it."
                         : "One time: turn on \"Ferry: use from Mac\"."))

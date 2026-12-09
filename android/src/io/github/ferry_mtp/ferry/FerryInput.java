@@ -77,9 +77,8 @@ public class FerryInput extends AccessibilityService {
 
     static boolean on() { return instance != null; }
 
-    /** Whether Ferry's switch is on in Android's Accessibility settings. Android clears it when Ferry is force-stopped;
-     *  after a crash it stays on but Android won't restart the service until the app is reinstalled or the switch is
-     *  turned off and on ("stuck"). */
+    /** Whether Ferry's switch is on in Android's Accessibility settings. When it is on but the service isn't running,
+     *  Android only starts the service again after the app is reinstalled or the switch is turned off and on. */
     static boolean switchedOn(android.content.Context c) {
         String v = android.provider.Settings.Secure.getString(c.getContentResolver(), android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         if (v == null) return false;
@@ -90,7 +89,7 @@ public class FerryInput extends AccessibilityService {
         }
         return false;
     }
-    /** Switched on in Settings but not running: Android stopped it after Ferry crashed. */
+    /** Switched on in Settings but not running (seen 12-09; cause not known yet). */
     static boolean stuck(android.content.Context c) {
         // A freshly started app: Android binds the service a moment after the process starts; not stuck yet.
         long up = android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis();
@@ -118,7 +117,7 @@ public class FerryInput extends AccessibilityService {
         instance = null;
         log("control service: Android unbound it; switch in Settings " + (switchedOn(this) ? "still on" : "off"));
         LinkService s = LinkService.instance;
-        if (s != null) s.send(LinkService.json("input_state").put2("on", false));
+        if (s != null) s.send(LinkService.json("input_state").put2("on", false).put2("switched", switchedOn(this)));
         h.post(MainActivity::refreshIfVisible);
         return super.onUnbind(i);
     }
