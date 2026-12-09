@@ -411,6 +411,17 @@ The port dropped the phone's USB data again at 21:24 (3.6; also seen 14:29 befor
 read-cut loop could not finish; Ferry carried on over Wi-Fi and asked for a re-plug, as designed.
 Script: ~/Ferry-backups/reports/cutloop3-2026-12-09.sh.
 
+Later the same night (owner asleep from ~22:10; Mac kept awake, phone screen held on by Ferry, phone 0.4.107):
+| Test | Result |
+|---|---|
+| Mac→phone send, 40 MB, link cut at 3, 8, 12 s (`linkclose`, Wi-Fi) | ✅ 3/3 identical, no duplicate copies |
+| Files window download, 40 MB, cut 6 s into the download | ✅ identical, rename and delete OK |
+| A real Wi-Fi drop (not a test) at 22:17:07 in the middle of a phone→Mac share ("Software caused connection abort" on the phone) | ✅ the phone sent it again, identical (3.22's fix doing its job). Such drops: 3 in the last 40 logs |
+| Lock this Mac when the phone leaves | ⏸ Ferry has never been given Bluetooth on this Mac (state "unknown" in every log); turning the feature on brings up macOS's Bluetooth question, which only the owner can answer |
+| Android 10–12 (goal) vs minSdk 33 | ⏸ unchanged, owner decision. Measuring the gap needs the Android 10 SDK (a download) or Android lint on a Gradle project; the bare lint run read only the manifest |
+| Overnight soak: every 10 min a fresh 10 MB file Mac→phone, read back, shared back phone→Mac, sha256 each, deleted | running until 02:20, results in ~/Ferry-backups/reports/soak-2026-12-09.txt |
+New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:<name>`, `keepscreen:<min>` (phone holds its screen on, dimmed), `state` now shows the phone's lock and screen.
+
 ## 3. Known issues to fix
 
 - 3.12 ✅ (12:44) Right-edge handoff (pointer to phone) fired by accident and made the trackpad feel laggy (12-09 11:51). Fixed on
