@@ -6,7 +6,9 @@ import LinkCore
 /// and keyboard: moves draw a pointer on the phone, clicks and drags touch there, scrolling drags, typing goes into
 /// the focused field. Move back past the phone's left edge to come back. Works over Wi-Fi and the cable alike, through
 /// the phone's control service (the same path the phone-screen window uses without USB control).
-/// Ways back: past the phone's left edge, ⌃⌥F, or the link dropping. If the phone doesn't answer within 2 s, it never starts.
+/// Ways back: past the phone's left edge, ⌃⌥F, or the link dropping.
+/// It starts only on a deliberate push (held against the edge for 0.3 s and 160 points), and only after the phone answers:
+/// the Mac's pointer is never frozen while waiting, and stays on the Mac if the phone is slow or busy.
 final class UniversalControl {
     private let send: ([String: Any]) -> Void
     private let canStart: () -> Bool
@@ -16,7 +18,8 @@ final class UniversalControl {
     private var moves = 0, keys = 0, typed = 0, scrolls = 0
     private var lastScroll = ""
     private var monitors: [Any] = []
-    private var push: CGFloat = 0, pushAt = Date.distantPast
+    private var push: CGFloat = 0, pushAt = Date.distantPast, pushFrom = Date.distantPast
+    private var asking = false
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
     private var entryY: CGFloat = 0.5
@@ -44,14 +47,18 @@ final class UniversalControl {
     }
 
     /// The phone answered: its screen size as shown now (rotation included).
-    private var answered = false
     func phoneState(_ m: [String: Any]) {
-        answered = true
-        if m["ok"] as? Bool == false { if active { linkLog("universal control: phone control service is off"); stop() }; return }
+        let wasAsking = asking; asking = false
+        if m["ok"] as? Bool == false {
+            linkLog("universal control: phone control service is off")
+            if active { stop() }
+            return
+        }
         if let a = m["w"] as? Int, let b = m["h"] as? Int, a > 0, b > 0 {
             let fx = px / w, fy = py / h
             w = CGFloat(a); h = CGFloat(b); px = fx * w; py = fy * h
         }
+        if wasAsking { engage() }
     }
 
     // MARK: entering
@@ -63,28 +70,36 @@ final class UniversalControl {
               p.x >= s.frame.maxX - 1.5 else { push = 0; return }
         // Only an outer edge: no other screen continues to the right at this height.
         if NSScreen.screens.contains(where: { $0 != s && $0.frame.minX >= s.frame.maxX - 1 && p.y >= $0.frame.minY && p.y <= $0.frame.maxY }) { return }
-        if Date().timeIntervalSince(pushAt) > 0.5 { push = 0 }
-        pushAt = Date(); push += e.deltaX
-        guard push > 40 else { return }           // a deliberate push, not a pointer that just reached the edge
+        let now = Date()
+        if now.timeIntervalSince(pushAt) > 0.2 { push = 0; pushFrom = now }   // the push must be continuous
+        pushAt = now; push += e.deltaX
+        // A deliberate push, not a pointer that just reached the edge or a quick flick past it.
+        guard push > 160, now.timeIntervalSince(pushFrom) > 0.3 else { return }
         push = 0
         guard canStart() else { return }
         start(screen: s, y: (s.frame.maxY - p.y) / s.frame.height)
     }
 
+    /// Asks the phone first (its screen size as shown now); the Mac's pointer is taken only once it answers.
     func start(screen s: NSScreen? = NSScreen.main, y: CGFloat = 0.5) {
-        guard !active, let s else { return }
-        active = true; screen = s; entryY = y
-        px = 0; py = max(0, min(1, y)) * h; leftPush = 0; down = false
-        send(["t": "uc", "on": 2])                // ask for the current screen size; the pointer shows on the first move
+        guard !active, !asking, let s else { return }
+        asking = true; screen = s; entryY = y
+        send(["t": "uc", "on": 2])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.asking else { return }
+            self.asking = false
+            linkLog("universal control: the phone did not answer, the pointer stays on the Mac")
+        }
+    }
+
+    private func engage() {
+        guard !active, screen != nil else { return }
+        active = true
+        px = 0; py = max(0, min(1, entryY)) * h; leftPush = 0; down = false
         guard startTap() else { active = false; return }
         hideCursor(true)
         CGAssociateMouseAndMouseCursorPosition(0)
         movePointer()
-        answered = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.active, !self.answered else { return }
-            linkLog("universal control: the phone did not answer"); self.stop()
-        }
         linkLog("universal control: on")
     }
 
