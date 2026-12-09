@@ -29,6 +29,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -1043,49 +1044,73 @@ public class LinkService extends Service implements Link.Listener {
      *  a link is back, like the Mac's sends to the phone: up to 4 times, within 2 minutes of each cut. The Mac drops the
      *  half-file when its session ends. */
     private void sendFile(Uri u, boolean clip) {
+        // A file shared from another app comes with a read grant that can end once the share is handed over, so the
+        // name, size and an open handle are taken now and kept for every try; a re-send rewinds the handle instead of
+        // opening the file again.
+        String name = "file"; long size = -1;
+        try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst()) { name = c.getString(0); size = c.getLong(1); }
+        } catch (Exception ignored) { }
+        ParcelFileDescriptor pfd = null;
+        try { pfd = getContentResolver().openFileDescriptor(u, "r"); } catch (Exception e) { Log.w(TAG, "file to Mac: no file handle, reading as a stream", e); }
+        try { sendFileTries(u, pfd, name, size, clip); }
+        finally { if (pfd != null) try { pfd.close(); } catch (Exception ignored) { } }
+    }
+
+    private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip) {
+        Link cutFrom = null;     // the link a try was cut on: its reader may not have noticed yet, so wait for another
         for (int attempt = 0; attempt < 5; attempt++) {
             Link l = link;
             long until = SystemClock.elapsedRealtime() + 120_000;
-            while ((l == null || l.closed) && SystemClock.elapsedRealtime() < until) {
+            while ((l == null || l.closed || l == cutFrom) && SystemClock.elapsedRealtime() < until) {
                 try { Thread.sleep(500); } catch (InterruptedException e) { return; }
                 l = link;
             }
-            if (l == null || l.closed) { if (attempt > 0) FerryInput.log("file to Mac: gave up, the Mac was not back in 2 minutes", true); return; }
-            String cut = sendFileOnce(l, u, clip);
+            if (l == null || l.closed || l == cutFrom) { if (attempt > 0) FerryInput.log("file to Mac: gave up, the Mac was not back in 2 minutes", true); return; }
+            String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt);
             if (cut == null) return;
+            cutFrom = l;
             FerryInput.log("file to Mac cut off (connection changed): " + cut + (attempt < 4 ? "; sending it again" : "; gave up after 4 tries"), true);
         }
     }
 
     /** One try. Returns null when done (or failed for a reason other than the link), else the file's name: the link was cut. */
-    private String sendFileOnce(Link l, Uri u, boolean clip) {
-        String name = "file"; long size = -1;
-        try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
-            if (c != null && c.moveToFirst()) { name = c.getString(0); size = c.getLong(1); }
-        } catch (Exception ignored) { }
+    private String sendFileOnce(Link l, Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, int attempt) {
         int id = 1 + new Random().nextInt(0x6FFFFFFF);      // 0x70000000 and up belong to Phone Files (FsServer)
         long t0 = System.nanoTime();
         transferStarted();
-        try (InputStream in = getContentResolver().openInputStream(u)) {
+        boolean writing = false;     // a failed write means the link is gone, even before its reader notices
+        try (InputStream in = openForTry(u, pfd, attempt)) {
             if (clip && size > 20L << 20) { FerryInput.log("clip: copied file too big for the clipboard (" + size + " bytes)"); return null; }
-            l.send(json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip));
+            writing = true; l.send(json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip)); writing = false;
             byte[] buf = new byte[256 * 1024];
             int n; long sent = 0;
             progress(id, name, 0, size, true);
             while ((n = readFull(in, buf)) > 0) {
                 if (l.closed) return name;
-                l.sendChunk(id, buf, n); sent += n; progress(id, name, sent, size, true);
+                writing = true; l.sendChunk(id, buf, n); writing = false; sent += n; progress(id, name, sent, size, true);
             }
             if (l.closed) return name;
-            l.send(json("file_end").put2("id", id));
+            writing = true; l.send(json("file_end").put2("id", id)); writing = false;
             double s = (System.nanoTime() - t0) / 1e9;
             Log.i(TAG, String.format("file sent: %s %.1f MB in %.2f s (%.1f MB/s)", name, size / 1e6, s, size / 1e6 / s));
             return null;
         } catch (Exception e) {
-            if (l.closed || link != l) return name;
-            Log.w(TAG, "send file failed", e); return null;
+            if (writing || l.closed || link != l) return name;
+            FerryInput.log("file to Mac failed: " + name + ": " + e, true); return null;
         }
         finally { cancelProgress(id); transferEnded(); }
+    }
+
+    /** The file from its start: a copy of the kept handle rewound (it shares the handle's position), else opened again. */
+    private InputStream openForTry(Uri u, ParcelFileDescriptor pfd, int attempt) throws Exception {
+        if (pfd != null) {
+            ParcelFileDescriptor d = pfd.dup();
+            ParcelFileDescriptor.AutoCloseInputStream in = new ParcelFileDescriptor.AutoCloseInputStream(d);
+            try { in.getChannel().position(0); if (attempt > 0) FerryInput.log("file to Mac: re-sending from the kept handle", true); return in; }
+            catch (Exception e) { in.close(); if (attempt > 0) FerryInput.log("file to Mac: the handle can't rewind; opening the file again", true); }
+        }
+        return getContentResolver().openInputStream(u);
     }
 
     private static int readFull(InputStream in, byte[] b) throws Exception {
