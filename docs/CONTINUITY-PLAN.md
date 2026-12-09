@@ -403,7 +403,9 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
   (only from moves of 40+ units; a move that hit the top/bottom raises it); once learned, the pointer is handed back
   when the move ends and the next report checks the landing. Landings 0.581/0.211/0.903 for 0.60/0.20/0.90 (1–2%),
   one step, 0.37–0.58 s. Owner's own crossing (14:25:59) landed at 0.12 for 0.12. Last change (no corner, move from
-  where the pointer is) installed but not yet measured.
+  where the pointer is) measured 14:31: 0.29/0.71/0.46/0.60/0.21/0.91 for 0.30/0.75/0.45/0.60/0.20/0.90, one step
+  each, pointer handed back in 0.37–0.55 s; the push back worked every time. 3.17 ✅ on the cable; Wi-Fi keeps the drawn
+  pointer (✅ 13:57); a real pointer without the cable would need Bluetooth (owner's choice, not built).
 - 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
   "usb seen: nothing". Still comes and goes; cable/port check is on the owner's list.
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
