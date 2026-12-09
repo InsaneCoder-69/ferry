@@ -563,6 +563,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneAppOld = m["input"] == nil
             if phoneAppOld { linkLog("phone: Ferry on the phone is older than 0.3.0 (no Wi-Fi control)") }
             updatePhoneIfOld(version: (m["ver"] as? NSNumber)?.intValue ?? 0)
+            if m["inputStuck"] as? Bool == true { restartStuckControl() }
             mirror?.airControl = phoneInput
             mirror?.phoneAppOld = phoneAppOld
             rebuildMenu()
@@ -809,6 +810,24 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         guard version < bundled, updateSentFor != version else { return }
         updateSentFor = version
         sendUpdateWhenSettled(apk, tries: 0)
+    }
+
+    /// The phone's control service is switched on in its Settings but not running: Android stops it after the phone
+    /// app crashes and only starts it again when the app is reinstalled (or the person toggles the switch). Reinstall
+    /// the same version once per launch: the person doesn't have to do anything.
+    private var stuckReinstallSent = false
+    private func restartStuckControl() {
+        guard !stuckReinstallSent, let apk = Bundle.main.resourceURL?.appendingPathComponent("Ferry.apk"),
+              FileManager.default.fileExists(atPath: apk.path) else { return }
+        guard phoneVersionNow >= bundledPhoneVersion else { return }       // the normal update already restarts it
+        stuckReinstallSent = true
+        // Look again in 20 s: the service may still be on its way (Android binds it a moment after the app starts).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self else { return }
+            guard !self.phoneInput else { self.stuckReinstallSent = false; return }
+            linkLog("phone control service: stuck (switched on, not running); reinstalling the phone app to restart it")
+            self.sendUpdateWhenSettled(apk, tries: 0)
+        }
     }
 
     /// Reinstalling restarts the phone app, so never in the middle of a Wi-Fi ↔ cable switch: wait until the link
