@@ -28,6 +28,9 @@ final class Link {
     /** True when this link runs over the USB cable. */
     boolean overUsb;
     volatile long lastRx = android.os.SystemClock.elapsedRealtime();
+    /** The Mac pings this link about every second (a cable link from a Mac that does): silence then means it is dead. */
+    volatile boolean fastPings;
+    private long lastPing;
     private LinkCrypto.FrameCipher tx, rx;
     volatile boolean closed;
     String macId, macName;
@@ -122,7 +125,12 @@ final class Link {
             if (p.length == 0) continue;
             if (p[0] == 1) {
                 JSONObject m = new JSONObject(new String(p, 1, p.length - 1, StandardCharsets.UTF_8));
-                if ("ping".equals(m.optString("t"))) send(new JSONObject().put("t", "pong"));   // lets the Mac see we're here
+                if ("ping".equals(m.optString("t"))) {
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (lastPing != 0 && now - lastPing < 2500) fastPings = true;
+                    lastPing = now;
+                    send(new JSONObject().put("t", "pong"));   // lets the Mac see we're here
+                }
                 else l.onMessage(m);
             } else if (p[0] == 2 && p.length >= 5) {
                 l.onChunk(ByteBuffer.wrap(p, 1, 4).getInt(), p, 5, p.length - 5);
