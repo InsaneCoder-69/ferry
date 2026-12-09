@@ -107,6 +107,7 @@ final class HubWindowController: NSWindowController {
         let phoneRow = section("Phone", [
             tile("Call", "The phone dials; talk on the phone", "phone.fill", .systemOrange, #selector(LinkController.dialNumber), phone: true),
             tile("Ring", "Find your phone", "bell.and.waves.left.and.right.fill", .systemOrange, #selector(LinkController.ring), phone: true),
+            tile("Phone's Page", "Continue here what the phone's browser has open", "safari.fill", .systemOrange, #selector(LinkController.openPhonePage), phone: true),
             tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemOrange, #selector(LinkController.pair), phone: false)])
         let netRow = section("Internet", [
             tile("Hotspot", "Join the phone's hotspot; click again to leave", "personalhotspot", .systemPurple, #selector(LinkController.joinHotspot), phone: false),

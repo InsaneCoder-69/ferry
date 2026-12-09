@@ -81,6 +81,11 @@ public class MainActivity extends Activity {
         col.addView(row(tile("🖥", "This screen", "Show it; control it from the Mac", v -> startActivity(new Intent(this, MirrorActivity.class))),
                         tile("📡", "Quick Share", "Send to any device nearby", v -> startActivity(new Intent().setComponent(new ComponentName("com.google.android.gms",
                                 "com.google.android.gms.nearby.sharing.main.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))));
+        col.addView(label("OPEN ON YOUR MAC"));
+        col.addView(row(tile("📷", "Webcam", "Use this camera on the Mac", v -> macOpen("camera")),
+                        tile("💬", "Messages", "Read and send texts on the Mac", v -> macOpen("messages"))));
+        col.addView(row(tile("🖼", "Photos", "This phone's newest photos on the Mac", v -> macOpen("photos")),
+                        tile("📁", "Phone files", "Browse this phone from the Mac", v -> macOpen("files"))));
         col.addView(label("ON THIS PHONE"));
         col.addView(row(tile("🔌", "Wired internet", "Share this phone's internet with the Mac over the USB cable", v -> {
                             int st = FerryInput.usbTetherState(this);
@@ -297,6 +302,16 @@ public class MainActivity extends Activity {
         if (uris.size() == 1) s.setAction(Intent.ACTION_SEND).setType("*/*").putExtra(Intent.EXTRA_STREAM, uris.get(0));
         else s.setAction(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
         startActivity(s);
+    }
+
+    /** Opens a feature's window on the Mac (owner's rule: every feature reachable from both screens). */
+    private void macOpen(String what) {
+        LinkService s = LinkService.instance;
+        if (s == null || !LinkService.status.startsWith("Connected")) {
+            Toast.makeText(this, "Connect to your Mac first", Toast.LENGTH_SHORT).show(); return;
+        }
+        s.send(LinkService.json("mac_open").put2("what", what));
+        Toast.makeText(this, "Opening on your Mac", Toast.LENGTH_SHORT).show();
     }
 
     private LinearLayout row(View a, View b) {

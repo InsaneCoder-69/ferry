@@ -605,6 +605,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let line = m["m"] as? String ?? ""
             linkLog("phone: \(line)")
             if line.hasPrefix("update: failed") { retryPhoneUpdate() }
+        case "mac_open":                    // a tile on the phone: open that feature's window here
+            NSApp.activate(ignoringOtherApps: true)
+            switch m["what"] as? String {
+            case "camera": openCamera()
+            case "messages": openMessages()
+            case "photos": openRecentPhotos()
+            case "files": openFiles()
+            case "screen": openMirror()
+            case "hub": showHub()
+            default: break
+            }
         case "handoff":
             // The page open in the phone's browser. Only the site is logged, never the address.
             if let u = (m["url"] as? String).flatMap(URL.init(string:)), ["http", "https"].contains(u.scheme?.lowercased() ?? "") {
@@ -1892,7 +1903,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Handoff: the last page the phone's browser showed, and when.
     var phonePage: (url: URL, at: Date)?
     @objc func openPhonePage() {
-        guard let p = phonePage else { return }
+        guard let p = phonePage else {
+            post(id: "handoff", title: "Nothing open on the phone", body: "Open a page in the phone's browser; it appears here to continue on the Mac.")
+            return
+        }
         NSWorkspace.shared.open(p.url)
     }
 
