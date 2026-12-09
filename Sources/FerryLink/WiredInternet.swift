@@ -609,7 +609,9 @@ final class RndisSession {
             let op = Int(f[20]) << 8 | Int(f[21])
             if op == 1, !myIp.isEmpty, Array(f[38..<42]) == myIp {
                 let senderMac = Array(f[22..<28]), senderIp = Array(f[28..<32])
-                let reply: [UInt8] = senderMac + myMac + [0x08, 0x06, 0, 1, 0x08, 0, 6, 4, 0, 2] + myMac + myIp + senderMac + senderIp
+                let arpHeader: [UInt8] = [0x08, 0x06, 0, 1, 0x08, 0, 6, 4, 0, 2]
+                var reply: [UInt8] = senderMac                          // built step by step: one long `+` chain is too slow for some compilers
+                reply += myMac; reply += arpHeader; reply += myMac; reply += myIp; reply += senderMac; reply += senderIp
                 usbQ.async { [weak self] in self?.sendFrames([reply]) }
             }
         }
