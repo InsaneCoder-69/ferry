@@ -52,8 +52,13 @@ final class UniversalControl {
     /// Placing Android's pointer at the height the Mac's left from: pixels per mouse unit, learned as it goes.
     private var calibrating = false, calIter = 0, calSent = 0, calY0: CGFloat = 0, calAt = Date.distantPast
     /// Remembered between runs: the first crossing teaches it, later ones land in one step.
-    private var gain: CGFloat = { let g = UserDefaults.standard.double(forKey: "ucGain"); return g > 0.3 && g < 8 ? CGFloat(g) : 2.5 }()
+    private var gain: CGFloat = { let g = UserDefaults.standard.double(forKey: "ucGain"); return g > 0.3 && g < 20 ? CGFloat(g) : 8 }()
     private var calWork: DispatchWorkItem?
+    /// Android's speed-up has been measured on this Mac: the pointer is handed back as soon as the move ends, and the
+    /// sensor's next report only checks it.
+    private var gainTrusted = UserDefaults.standard.bool(forKey: "ucGainTrusted")
+    private var verifyUntil = Date.distantPast
+    private var verifyWork: DispatchWorkItem?
     private var heldDx: CGFloat = 0, heldDy: CGFloat = 0
     /// Whether this phone scrolls with the USB mouse wheel (it says so when something scrolled); if not, drag instead.
     private var wheelWorks = false, wheelFails = 0, dragScroll = false, wheelProbe = 0
@@ -99,6 +104,23 @@ final class UniversalControl {
         edgeSeen = true; edgeIn = inside
         guard inside, let y = (m["y"] as? Double).map({ CGFloat($0) }) else { return }
         edgeY = max(0, min(1, y)); px = 0; py = edgeY * h
+        if !calibrating && calIter == 1 && Date() < verifyUntil {
+            // The check after a handed-back move, on the last report once they stop: keep the speed-up up to date.
+            verifyWork?.cancel()
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, self.calIter == 1 else { return }
+                self.calIter = 2
+                let g = (self.edgeY - self.calY0) * self.h / CGFloat(self.calSent)
+                if abs(self.calSent) >= 40 && self.edgeY > 0.005 && self.edgeY < 0.995 && g > 0.3 && g < 20 {
+                    self.gain = g; UserDefaults.standard.set(Double(g), forKey: "ucGain")
+                } else if self.edgeY <= 0.005 || self.edgeY >= 0.995 {
+                    self.gainTrusted = false; UserDefaults.standard.set(false, forKey: "ucGainTrusted")
+                }
+                linkLog(String(format: "universal control: landed at %.3f (Mac %.3f), %.2f px per unit", self.edgeY, self.entryY, self.gain))
+            }
+            verifyWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: w)
+        }
         if calibrating {
             // Act once the pointer has come to rest: no newer report for 40 ms, and 80 ms after the last step.
             calWork?.cancel()
@@ -220,13 +242,11 @@ final class UniversalControl {
             calibrating = !sensorSilent; calIter = 0; calSent = 0; calAt = Date()
             // To the left edge (10 full reports: more than any phone's width even without acceleration), and, when Ferry
             // knows where the pointer was left, to the right height in the same move.
-            // Into the top-left corner first (Android stops it exactly there, whatever its acceleration), then down at an
-            // even pace to the Mac's height; the edge sensor checks, and corrects once or twice if needed.
-            hid?.mouse(dx: -127 * 10, dy: -127 * 10)
-            if calibrating {
-                let dy = Int((max(0, min(1, entryY)) * h / gain).rounded())
-                if dy != 0 { calSent = dy; calY0 = 0; calIter = 1; hid?.mouseSteady(dy: dy) }
-            }
+            // To the left edge (Android stops it there, whatever its acceleration); the edge sensor then says at what
+            // height, and Ferry moves it up or down at an even pace to the Mac's height. (The move waits for that first
+            // report: Android still counts the fast push to the edge for a moment, and a move straight after it is sped
+            // up far more.)
+            hid?.mouse(dx: -127 * 10)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
                 // The sensor may have appeared after the pointer stopped at the edge: a nudge makes Android report it again.
                 guard let self, self.calibrating, !self.edgeSeen else { return }
@@ -256,10 +276,14 @@ final class UniversalControl {
         guard calibrating else { return }
         let now = Date()
         let err = (entryY - edgeY) * h
-        // Learn how far Android really moved it (its own acceleration), unless it stopped against the top or bottom.
-        if calIter > 0 && abs(calSent) >= 20 && edgeY > 0.005 && edgeY < 0.995 {
+        // Learn how far Android really moved it (its own acceleration). A move that stopped against the top or bottom
+        // only says "at least this much": aim higher next time.
+        if calIter > 0 && abs(calSent) >= 40 {
             let g = (edgeY - calY0) * h / CGFloat(calSent)
-            if g > 0.3 && g < 8 { gain = g; UserDefaults.standard.set(Double(g), forKey: "ucGain") }
+            let clamped = edgeY <= 0.005 || edgeY >= 0.995
+            if clamped { if g > gain { gain = min(20, g * 1.5) } }
+            else if g > 0.3 && g < 20 { gain = g; gainTrusted = true; UserDefaults.standard.set(true, forKey: "ucGainTrusted") }
+            UserDefaults.standard.set(Double(gain), forKey: "ucGain")
         }
         if abs(err) < h * 0.015 || calIter >= 4 { return endCalibration() }
         let units = Int((err / gain).rounded())
@@ -267,6 +291,15 @@ final class UniversalControl {
         calSent = units; calY0 = edgeY; calIter += 1; calAt = now
         linkLog(String(format: "universal control: step %d from %.3f toward %.3f: %d units (%.2f px per unit)", calIter, edgeY, entryY, units, gain))
         hid?.mouseSteady(dy: units)
+        if gainTrusted && calIter == 1 {
+            // Hand the pointer back when the move is done (16 units every 8 ms); the next report checks the landing.
+            let at = engagedAt
+            verifyUntil = Date().addingTimeInterval(Double(abs(units)) / 16 * 0.008 + 0.35)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(abs(units)) / 16 * 0.008 + 0.02) { [weak self] in
+                guard let self, self.engagedAt == at else { return }
+                self.endCalibration()
+            }
+        }
     }
 
     private func endCalibration() {
