@@ -563,7 +563,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneAppOld = m["input"] == nil
             if phoneAppOld { linkLog("phone: Ferry on the phone is older than 0.3.0 (no Wi-Fi control)") }
             updatePhoneIfOld(version: (m["ver"] as? NSNumber)?.intValue ?? 0)
-            if m["inputStuck"] as? Bool == true { restartStuckControl() }
+            if !phoneInput, m["inputSwitched"] as? Bool == true { restartStuckControl() }
             mirror?.airControl = phoneInput
             mirror?.phoneAppOld = phoneAppOld
             rebuildMenu()
@@ -581,6 +581,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "input_state":
             phoneInput = m["on"] as? Bool ?? false
             linkLog("phone control service: \(phoneInput ? "on" : "off")")
+            if !phoneInput, m["switched"] as? Bool == true { restartStuckControl() }
             mirror?.airControl = phoneInput
             rebuildMenu()
         case "usb_user_files_off":
@@ -812,9 +813,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         sendUpdateWhenSettled(apk, tries: 0)
     }
 
-    /// The phone's control service is switched on in its Settings but not running: Android stops it after the phone
-    /// app crashes and only starts it again when the app is reinstalled (or the person toggles the switch). Reinstall
-    /// the same version once per launch: the person doesn't have to do anything.
+    /// The phone's control service is switched on in its Settings but not running (seen 12-09, cause unknown): Android
+    /// only starts it again when the app is reinstalled (or the person toggles the switch). Reinstall the same version
+    /// once per launch, after a 20 s second look (Android binds it a moment after the app starts).
     private var stuckReinstallSent = false
     private func restartStuckControl() {
         guard !stuckReinstallSent, let apk = Bundle.main.resourceURL?.appendingPathComponent("Ferry.apk"),
@@ -825,7 +826,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
             guard let self else { return }
             guard !self.phoneInput else { self.stuckReinstallSent = false; return }
-            linkLog("phone control service: stuck (switched on, not running); reinstalling the phone app to restart it")
+            linkLog("phone control service: switched on but not running; reinstalling the phone app to restart it")
             self.sendUpdateWhenSettled(apk, tries: 0)
         }
     }
@@ -855,8 +856,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             // The phone app restarts to update: never in the middle of a transfer or a mirror session.
             // Wait for them however long they take (these waits don't count as tries).
-            if TransferBoard.shared.isBusy || self.fastLane || self.mirror != nil {
-                if tries == 0 || !self.updateWaitNoted { linkLog("phone app: update waits until transfers and the mirror are done"); self.updateWaitNoted = true }
+            if TransferBoard.shared.isBusy || self.fastLane || self.mirror != nil || self.phoneInCall {
+                if tries == 0 || !self.updateWaitNoted { linkLog("phone app: update waits until transfers, the mirror and any call are done"); self.updateWaitNoted = true }
                 return self.sendUpdateWhenSettled(apk, tries: tries)
             }
             self.updateWaitNoted = false
