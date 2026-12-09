@@ -388,7 +388,9 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
   Ferry places it at the Mac's height and brings it back at the phone's height after a short push (45 pt). If the sensor never answers, Ferry stops waiting for it. Over Wi-Fi the drawn pointer enters at the edge
   (Android's own arrow picture is built in but off until its tip is checked). Android draws its real pointer only for
   a USB or Bluetooth mouse: Wi-Fi can't, Bluetooth may (some Mac apps act as a Bluetooth mouse; needs a one-time
-  pairing): owner's choice. Phone 0.4.97. Not yet tested on the phone: the owner was using it.
+  pairing): owner's choice. Phone 0.4.97. Tested 13:57 over Wi-Fi (owner's OK, Ferry's own screen): crossed in 1.2 s from the hook, a
+  300-point trackpad scroll moved the list by about a third of the screen, a short push left came back. Cable part
+  (edge sensor, height, wheel) not tested: the cable dropped data at 13:56 ("needs a re-plug").
 - 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
   "usb seen: nothing". Still comes and goes; cable/port check is on the owner's list.
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
