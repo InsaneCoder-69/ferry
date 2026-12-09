@@ -504,6 +504,13 @@ New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:
   (seen working twice: 45 leftover bytes skipped, session open at once). Was: seen once (20:54:51): a cut in the middle of a 100 MB read left no link for 21 s: four Wi-Fi sessions timed out
   (POSIX 60) and the first cable handshake timed out; the read still finished identical. Wi-Fi to the phone was slow at the
   time (ping 47–141 ms). Five repeats right after: relink about 1 s each.
+- 3.24 🔴 open (found 22:50 by reading the code, not seen): a Files-window upload whose Mac app dies mid-way leaves the part
+  already written on the phone under its real name (a failed upload with Ferry still running deletes it: MTPKit's
+  "don't leave a partial file"). Fix: the phone's file server writes a new file under a hidden temporary name and renames it
+  when the Mac's upload ends, and removes stale temporaries on start. Needs a phone update: not installed overnight because a
+  phone app restart drops the screen hold the owner asked for.
+- A phone→Mac send started while no link is up waits 2 minutes and then ends without a log line (only re-sends log "gave up").
+  Small; batch with 3.24.
 - 3.23 ✅ fixed 22:40 (Mac): a file from the phone was written straight into Downloads under its real name, so quitting or
   crashing Ferry mid-way left a half file that looked complete (the re-send then landed as "name 2.bin"). Now it arrives as a
   hidden ".ferry-<id>-<name>.part" in Downloads and takes its real name only when complete; a quit removes parts in progress,
