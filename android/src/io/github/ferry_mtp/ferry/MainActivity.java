@@ -42,6 +42,11 @@ public class MainActivity extends Activity {
     private void askPhotosIfAsked(Intent i) {
         if (i != null && i.getBooleanExtra("askPhotos", false) && !RecentPhotos.allowed(this))
             requestPermissions(new String[]{Manifest.permission.READ_MEDIA_IMAGES}, 6);
+        String[] want = i == null ? null : i.getStringArrayExtra("askPerms");      // a feature used from the Mac needs these
+        if (want != null && !has(want)) {
+            Toast.makeText(this, i.getStringExtra("why") != null ? i.getStringExtra("why") : "Allow this for the feature you used", Toast.LENGTH_LONG).show();
+            requestPermissions(want, 8);
+        }
         if (i != null && i.getBooleanExtra("askSms", false) && !SmsThreads.allowed(this))
             requestPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.READ_CONTACTS}, 7);
     }
@@ -106,6 +111,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(-1, -2); shLp.setMargins(0, pad, 0, 0);
         col.addView(setupHeader, shLp);
         setup = new LinearLayout(this); setup.setOrientation(LinearLayout.VERTICAL); col.addView(setup);
+        extrasHeader = new Button(this); extrasHeader.setAllCaps(false); extrasHeader.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        extrasHeader.setAlpha(0.8f);
+        extrasHeader.setOnClickListener(v -> { extrasOpen = !extrasOpen; refresh(); });
+        col.addView(extrasHeader);
+        extras = new LinearLayout(this); extras.setOrientation(LinearLayout.VERTICAL); col.addView(extras);
 
         ScrollView sv = new ScrollView(this); sv.addView(col);
         // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars.
@@ -153,7 +163,7 @@ public class MainActivity extends Activity {
         }
         if (setup == null) return;
         if (LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) pairBox.setVisibility(View.GONE);
-        setup.removeAllViews();
+        setup.removeAllViews(); extras.removeAllViews(); into = setup;
         PowerManager pm = getSystemService(PowerManager.class);
         boolean listener = getSystemService(android.app.NotificationManager.class)
                 .isNotificationListenerAccessGranted(new ComponentName(this, NotifListener.class));
@@ -162,8 +172,8 @@ public class MainActivity extends Activity {
         String r = restricted ? "\n" + LinkService.RESTRICTED_HINT + "." : "";
         View.OnClickListener allow = v -> { startActivity(LinkService.appInfo(this));
             Toast.makeText(this, "Tap ⋮ at the top right → Allow restricted settings", Toast.LENGTH_LONG).show(); };
-        step(FerryInput.on(), "Use this phone from the Mac (Accessibility → Ferry: use from Mac)" + (FerryInput.on() ? "" : r),
-                restricted && !FerryInput.on() ? allow : v -> openInputSwitch());
+        // Needed for the basics (notifications, clipboard, files): just these. Everything else is optional and asked
+        // for when its feature is first used (owner's rule: no wall of permissions).
         step(listener, "Mirror notifications to the Mac" + (listener ? "" : r), restricted && !listener ? allow
                 : v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())));
@@ -171,6 +181,9 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
         if (oemKiller() != null) step(LinkService.prefs(this).getBoolean("oemAutostartDone", false),
                 "Let Ferry run by itself (" + oemKiller() + " phones stop apps in the background: allow Ferry in the screen that opens)", v -> openAutostart());
+        into = extras;
+        step(FerryInput.on(), "Control this phone from the Mac (screen, Universal Control, hotspot): Accessibility → Ferry" + (FerryInput.on() ? "" : r),
+                restricted && !FerryInput.on() ? allow : v -> openInputSwitch());
         step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing and the camera directly", v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
         step(has(Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS), "Text messages: codes to the Mac, send texts from it", v ->
@@ -178,6 +191,10 @@ public class MainActivity extends Activity {
         step(has(CallMonitor.permissions()), "Calls: see who's calling, answer or call from the Mac", v -> requestPermissions(CallMonitor.permissions(), 3));
         step(has(PresenceBeacon.permissions()), "Lock the Mac when you walk away (Bluetooth)", v -> requestPermissions(PresenceBeacon.permissions(), 4));
         step(has(Manifest.permission.CAMERA), "Use this camera as the Mac's webcam", v -> requestPermissions(new String[]{Manifest.permission.CAMERA}, 5));
+        int xOn = 0;
+        for (int i = 0; i < extras.getChildCount(); i++) if (!extras.getChildAt(i).isEnabled()) xOn++;
+        extrasHeader.setText("Optional, asked when you use them: " + xOn + " of " + extras.getChildCount() + " on" + (extrasOpen ? "   ▾" : "   ▸"));
+        extras.setVisibility(extrasOpen ? View.VISIBLE : View.GONE);
         int done = 0;
         for (int i = 0; i < setup.getChildCount(); i++) if (!setup.getChildAt(i).isEnabled()) done++;
         int all = setup.getChildCount();
@@ -189,9 +206,9 @@ public class MainActivity extends Activity {
         if (col != null && setupHeader.getParent() == col) {
             int want = done < all ? 2 : col.getChildCount() - 2;
             if (col.indexOfChild(setupHeader) != want) {
-                col.removeView(setupHeader); col.removeView(setup);
-                if (done < all) { col.addView(setupHeader, 2); col.addView(setup, 3); }
-                else { col.addView(setupHeader); col.addView(setup); }
+                col.removeView(setupHeader); col.removeView(setup); col.removeView(extrasHeader); col.removeView(extras);
+                if (done < all) { col.addView(setupHeader, 2); col.addView(setup, 3); col.addView(extrasHeader); col.addView(extras); }
+                else { col.addView(setupHeader); col.addView(setup); col.addView(extrasHeader); col.addView(extras); }
             }
         }
     }
@@ -250,9 +267,12 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout col;
+    private LinearLayout extras, into;
+    private Button extrasHeader;
+    private boolean extrasOpen;
     private void step(boolean done, String text, View.OnClickListener grant) {
         Button b = button((done ? "✓  " : "○  ") + text, done ? null : grant);
-        b.setEnabled(!done); setup.addView(b);
+        b.setEnabled(!done); into.addView(b);
     }
 
     private static final int PICK_FILE = 9;

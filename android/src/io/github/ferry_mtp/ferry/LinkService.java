@@ -546,10 +546,16 @@ public class LinkService extends Service implements Link.Listener {
             }
             case "call_answer": { boolean ok = CallMonitor.answer(this); send(json("call_result").put2("ok", ok)); break; }
             case "call_decline": { boolean ok = CallMonitor.decline(this); send(json("call_result").put2("ok", ok)); break; }
-            case "call_dial": { boolean ok = CallMonitor.dial(this, m.optString("number")); send(json("call_result").put2("ok", ok)); break; }
+            case "call_dial": { boolean ok = CallMonitor.dial(this, m.optString("number")); send(json("call_result").put2("ok", ok));
+                if (!ok && !permitted(CallMonitor.permissions())) main.post(() -> askPerms(CallMonitor.permissions(), "Allow calls so the Mac can dial and show who's calling"));
+                break; }
             case "presence_token": {
                 byte[] tok = android.util.Base64.decode(m.optString("token"), android.util.Base64.DEFAULT);
-                main.post(() -> Log.i(TAG, "presence beacon: " + (PresenceBeacon.start(this, tok) ? "on" : "off")));
+                main.post(() -> {
+                    boolean on = PresenceBeacon.start(this, tok);
+                    Log.i(TAG, "presence beacon: " + (on ? "on" : "off"));
+                    if (!on && !permitted(PresenceBeacon.permissions())) askPerms(PresenceBeacon.permissions(), "Allow Nearby devices so the Mac can tell when you walk away");
+                });
                 break;
             }
             case "presence_stop": main.post(() -> PresenceBeacon.stop(this)); break;
@@ -835,6 +841,19 @@ public class LinkService extends Service implements Link.Listener {
     static volatile JSONX pendingWifiResult;   // see WifiAddActivity.report
     static volatile long pendingWifiResultAt;
 
+    private boolean permitted(String... perms) { for (String p : perms) if (checkSelfPermission(p) != 0) return false; return true; }
+    /** A feature was used from the Mac and needs a permission: ask on the phone right then, with why. */
+    void askPerms(String[] perms, String why) {
+        Intent go = new Intent(this, MainActivity.class).putExtra("askPerms", perms).putExtra("why", why)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        getSystemService(NotificationManager.class).notify(PERM_ASK, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(why).setContentText("Tap to allow")
+                .setAutoCancel(true).setTimeoutAfter(120_000)
+                .setContentIntent(PendingIntent.getActivity(this, 11, go, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build());
+        openFromBackground(go, PERM_ASK);
+    }
+    static final int PERM_ASK = 4711;
+
     void openFromBackground(Intent ask, int notifId) {
         if (!android.provider.Settings.canDrawOverlays(this)) { Log.i(TAG, "consent via the notification (no overlay permission)"); return; }
         // Since Android 15 the overlay exemption from background-start limits needs a visible overlay window,
@@ -952,7 +971,8 @@ public class LinkService extends Service implements Link.Listener {
 
     private void sendSms(String to, String text, int id) {
         if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != 0) {
-            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "Allow text messages in Ferry on your phone first"));
+            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "Allow text messages on your phone (Ferry just asked there), then send again"));
+            askPerms(new String[]{android.Manifest.permission.RECEIVE_SMS, android.Manifest.permission.SEND_SMS}, "Allow text messages so the Mac can send them");
             return;
         }
         if (to.trim().isEmpty() || text.isEmpty()) {

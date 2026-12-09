@@ -111,8 +111,9 @@ final class HubWindowController: NSWindowController {
             tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemOrange, #selector(LinkController.pair), phone: false)])
         let netRow = section("Internet", [
             tile("Hotspot", "Join the phone's hotspot; click again to leave", "personalhotspot", .systemPurple, #selector(LinkController.joinHotspot), phone: false),
-            tile("Wired Internet", "The phone's internet over the cable", "cable.connector", .systemPurple, #selector(LinkController.toggleWired), phone: false),
-            tile("Share Wi-Fi", "Save this Mac's Wi-Fi on the phone", "wifi.circle.fill", .systemPurple, #selector(LinkController.shareWifi), phone: true)])
+            tile("Wired Internet", "The phone's internet over the cable", "cable.connector", .systemPurple, #selector(LinkController.toggleWired), phone: false)])
+        // "Share This Mac's Wi-Fi with Phone" stays in the menu only: reading a Wi-Fi password needs the Mac's administrator
+        // password, and the phone is nearly always on this Wi-Fi already (Ferry links over it).
 
         qsSwitch.target = link; qsSwitch.action = #selector(LinkController.toggleQuickShare)
         lockSwitch.target = link; lockSwitch.action = #selector(LinkController.toggleLock)
