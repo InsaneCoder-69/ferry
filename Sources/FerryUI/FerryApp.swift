@@ -185,9 +185,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Opening Ferry again (Spotlight, Launchpad, Finder) while it runs in the menu bar brings back its window.
+    /// Opening Ferry again (Dock, Spotlight, Launchpad, Finder) brings up the main screen with every feature;
+    /// the file browser opens only from its Phone Files tile. Without the link there is only the file browser.
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showFilesWindow() }
+        if let link { link.showHub() } else if !flag { showFilesWindow() }
         return true
     }
 
