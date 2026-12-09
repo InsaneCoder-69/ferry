@@ -1,5 +1,6 @@
 import AppKit
 import CoreLocation
+import CoreWLAN
 import CryptoKit
 import UniformTypeIdentifiers
 import Carbon.HIToolbox
@@ -1654,6 +1655,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "hotspotjoin" { joinHotspot() }
             else if c == "locstate" { hotspotLocationCheck() }
+            else if c == "hsscan" {                  // test: how the hotspot's name compares with what the Mac sees
+                DispatchQueue.global().async {
+                    let want = HotspotJoin.saved()?.ssid ?? ""
+                    let key = { (x: String) in x.lowercased().filter { $0.isLetter || $0.isNumber } }
+                    let nets = (try? CWWiFiClient.shared().interface()?.scanForNetworks(withName: nil)) ?? []
+                    let named = nets.filter { $0.ssid != nil }.count
+                    linkLog("hsscan: \(nets.count) networks, \(named) with names; exact match \(nets.contains { $0.ssid == want })")
+                    let esc = { (x: String) in x.unicodeScalars.map { $0.isASCII && $0.value >= 32 ? String($0) : String(format: "<U+%04X>", $0.value) }.joined() }
+                    linkLog("hsscan: saved name as code: " + esc(want))
+                    for n in nets where n.ssid.map({ key($0) == key(want) }) == true { linkLog("hsscan: near match: " + esc(n.ssid!) + " ch \(n.wlanChannel?.channelNumber ?? 0)") }
+                    for n in nets where n.ssid == nil { linkLog("hsscan: unnamed network ch \(n.wlanChannel?.channelNumber ?? 0) rssi \(n.rssiValue)") }
+                }
+            }
             else if c == "hotspoton" { linkLog("hotspot test: on=\(onPhoneHotspot) gw=\(HotspotJoin.defaultGateway() ?? "nil") peer=\(session?.peerHost ?? "nil")") }
             else if c == "hotspotleave" { leaveHotspot() }
             else if c == "hotspotprompt" { session?.send(["t": "hotspot_prompt"]) }

@@ -179,7 +179,11 @@ final class HotspotJoin {
                 // With Location allowed: Apple's Wi-Fi framework, in this process (names visible to it).
                 if HotspotJoin.canSeeNames, let cw = CWWiFiClient.shared().interface() {
                     log("Looking for \"\(ssid)\"...")
-                    if let net = (try? cw.scanForNetworks(withName: ssid))?.first {
+                    // Match as a person would: a screen can hide a trailing space, a curly apostrophe or capitals,
+                    // so take the exact name, else the one that differs only in those.
+                    let key = { (x: String) in x.lowercased().filter { $0.isLetter || $0.isNumber } }
+                    let all = (try? cw.scanForNetworks(withName: nil)) ?? []
+                    if let net = all.first(where: { $0.ssid == ssid }) ?? all.first(where: { $0.ssid.map { key($0) == key(ssid) && !key(ssid).isEmpty } == true }) {
                         do {
                             try cw.associate(to: net, password: password)
                             Thread.sleep(forTimeInterval: 3)
