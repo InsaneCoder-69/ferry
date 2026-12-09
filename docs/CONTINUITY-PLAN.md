@@ -47,7 +47,7 @@ Goals
 | One main screen where every feature is one click away, on the Mac and on the phone | 🟡 Mac hub (12-08 22:40): every feature a tile or switch (Photos, Wired Internet, Share Wi-Fi, Universal Control, Phone DND added), rows See and control / Send / Phone / Internet, scrolls on small screens; checked by an off-screen render. Phone (0.4.62): unfinished setup steps sit under the connection card. Not yet looked at by the owner |
 | Any manual step made obvious in the UI (owner's rule) | 🟡 Mac hub "Needs you" box: tap File transfer (size, 2× faster, 35 s fallback), re-plug the cable, turn on the phone's control service, allow All files access, each with why and a "Show on Phone" button where Ferry can start it; phone: "Needs you" setup steps at the top, plus Android 13+ "Allow restricted settings" spelled out (0.4.61). Rendered with demo text; owner to look |
 | Fast lane: big files to the phone over its file mode while the rest moves to Wi-Fi; the phone switches itself (or shows its own USB pop-up with a hint) | ✅ realme, fully automatic: 1 GB in 30 s (37 MB/s) vs 63 s, three times, hashes identical (0.4.55-0.4.58); ✅ the person's own File transfer / Charging only taps kept and undone correctly (0.4.58); 🟡 hint path (control service off) and other brands not run; ✅ a send cut off by a link change is sent again by itself (200 MB cut at 4 s on the cable: half-file removed on the phone, re-sent, hash identical, 12-08 22:56); 🟡 the half-file sweep after a phone app crash (needs crashing the phone app, which can switch its control service off) |
-| Open source on GitHub, easy install, README with every feature | 🟡 repo public at 7f664fc; continuity work not pushed (owner's OK needed) |
+| Open source on GitHub, easy install, README with every feature | ✅ pushed with the owner's OK 12-09 14:50: main and feature/continuity-link at d229999, CI green, README covers every link feature; no new release cut yet |
 | Fresh-install test: delete both apps, reinstall, pair from scratch, test every feature | 🔴 not run (it unpairs the owner's phone; needs OK) |
 
 Bugs the owner reported
@@ -359,6 +359,22 @@ Phone tiles were tapped through Phone Screen's control (`atap`) with Ferry in fr
 Totals: 24 tiles on both main screens: 10 ✅, 1 🟡, 13 not run (12:41). A Mac file picker left open does not stall the link (phone notifications kept arriving); only the test hooks wait.
 Tester rule learned: look at the phone screen right before every tap, and never tap while the owner is using the phone or is on a call.
 Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right after Phone Screen use.
+
+
+## 2k. Owner's own check (2026-12-09 evening, Mac restarted ~19:13)
+
+Owner's words, shortened; recorded as given.
+| Item | Owner's result |
+|---|---|
+| Photos (Mac) | ✅ works |
+| Messages (Mac) | ✅ works; "very bad UI": UI left for a separate UI session (owner's plan), functionality first |
+| Phone Files / Files | ✅ "Files work" |
+| "Phone works like a remote" | recorded verbatim (which tile was meant not asked yet) |
+| Contacts | not mentioned: not owner-verified |
+| Lock this Mac when the phone leaves | ⏸ owner: not important, later |
+| Developer options (phone) | ✅ turned off by the owner |
+| Bluetooth "Phone calls" switch | the phone shows no such switch for the MacBook Air, only "Contact sharing" (was off; the owner turned it on). Ferry needs neither: presence is its own BLE beacon (no pairing), Contacts goes over the link; the classic pairing only served the `hfp:` probe (call audio is ⛔ 1.13). Advice: contact sharing off; Forget the Mac is fine |
+Owner's direction (12-09 evening): no UI work now; every feature must work as it should.
 
 ## 3. Known issues to fix
 
