@@ -367,7 +367,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                               if !self.phoneInput { linkLog("universal control: the phone's control service is off"); return false }
                                               if self.phoneInCall { linkLog("universal control: not during a phone call"); return false }
                                               return self.mirror == nil
-                                          }); u.hid = hid; return u }()
+                                          }); u.hid = hid; u.cablePhone = { [weak self] in !(self?.usbSeen ?? "").isEmpty }; return u }()
     private var usbWatch: Timer?
     private var usbSeen: String?
     func wakePhone() {

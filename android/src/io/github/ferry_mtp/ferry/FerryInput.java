@@ -925,7 +925,7 @@ public class FerryInput extends AccessibilityService {
         lastMacInput = SystemClock.uptimeMillis();
         ucOn = true;
         // Android's own pointer picture where the phone has one (the same arrow a USB mouse shows), else a close copy.
-        if (sysArrow == null && !sysArrowTried) {
+        if (USE_SYSTEM_ARROW && sysArrow == null && !sysArrowTried) {
             sysArrowTried = true;
             android.content.res.Resources r = android.content.res.Resources.getSystem();
             for (String n : new String[] { "pointer_arrow_vector", "pointer_arrow" }) {
@@ -969,6 +969,8 @@ public class FerryInput extends AccessibilityService {
         lp.y = (int) Math.round(Math.max(0, Math.min(1, vy)) * (p.y - 1)) - tip;
         try { wm.updateViewLayout(pointerView, lp); } catch (Exception ignored) { }
     }
+    /** Off until one look confirms where the system picture's tip is (a click must land on the visible tip). */
+    private static final boolean USE_SYSTEM_ARROW = false;
     private android.graphics.drawable.Drawable sysArrow;
     private boolean sysArrowTried;
 
