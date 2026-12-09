@@ -55,7 +55,16 @@ final class CallMonitor {
     static synchronized void start(Context c, Consumer<JSONObject> send) {
         sender = send;
         if (telephonyCallback != null) {
-            return; // already listening
+            // Already listening: a new session (the Mac may have restarted) still hears about a call that's going on.
+            String k = lastKey;
+            if (k != null && !k.startsWith("idle|")) {
+                String[] p = k.split("\\|", 2);
+                String number = p.length > 1 ? p[1] : "";
+                String name = null;
+                try { if (!isEmpty(number)) name = lookupName(number); } catch (Exception ignored) { }
+                emit(p[0], number, name);
+            }
+            return;
         }
         try {
             if (granted(c, Manifest.permission.READ_PHONE_STATE) == false) {

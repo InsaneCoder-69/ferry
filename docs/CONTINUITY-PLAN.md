@@ -350,13 +350,13 @@ Phone tiles were tapped through Phone Screen's control (`atap`) with Ferry in fr
 | Lock this Mac when the phone leaves | Mac | ⏸ needs the owner's Allow on the Bluetooth prompt, and the test locks the Mac |
 | Hub scrolling | Mac | ✅ after fix: tiles slid under a see-through title bar and overlapped the title; now the system title bar covers them |
 | Clipboard | phone | ✅ phone → Mac, 13 bytes arrived (content not viewed) |
-| This screen | phone | ✅ after fix (fresh capture): it now asks the Mac to open Phone Screen (picture in under 1 s). Before: a no-op when a paused capture was kept (read from the code: the activity finished at once); a fresh capture had no Mac window to show it in (read from the code) |
-| Quick Share | phone | 🟡 opens Google's Quick Share, but Phone Screen showed black, even after Back; cause not known yet. Fixed: no fallback before (a phone without Google services would crash); now it explains what to use instead (0.4.92) |
+| This screen | phone | ✅ after fix, fresh and kept capture (12:40: Phone Screen closed, capture kept, tile tapped → picture back in under 1 s with no consent ask, over the cable): it now asks the Mac to open Phone Screen (picture in under 1 s). Before: a no-op when a paused capture was kept (read from the code: the activity finished at once); a fresh capture had no Mac window to show it in (read from the code) |
+| Quick Share | phone | ✅ opens Google's Quick Share. Phone Screen shows it black: Android hides apps' secure screens from screen capture (only the system's own gesture bar and edge handle stayed visible). The black band shrinks away with Quick Share's closing animation; gone within seconds after Back (12:41). Not a Ferry fault; nothing an app can capture. Fixed: no fallback before (a phone without Google services would crash); now it explains what to use instead (0.4.92) |
 | Pair a Mac | phone | ✅ shows this Mac by name, IP field, code field |
 | Files | phone | ⏸ not opened (the picker lists the owner's files); passed earlier (W2) |
 | Incoming call | phone → Mac | ✅ a real incoming call during the pass was logged as "call: ringing" on the Mac (timing not measured, banner not looked at); not touched |
 
-Totals: 24 tiles on both main screens: 9 ✅, 2 🟡, 13 not run. A Mac file picker left open does not stall the link (phone notifications kept arriving); only the test hooks wait.
+Totals: 24 tiles on both main screens: 10 ✅, 1 🟡, 13 not run (12:41). A Mac file picker left open does not stall the link (phone notifications kept arriving); only the test hooks wait.
 Tester rule learned: look at the phone screen right before every tap, and never tap while the owner is using the phone or is on a call.
 Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right after Phone Screen use.
 
@@ -365,8 +365,8 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
 - 3.12 🟡 Right-edge handoff (pointer to phone) fired by accident and made the trackpad feel laggy (12-09 11:51). Fixed on
   the Mac: deliberate push only (0.3 s, 160 pt), not during a call, pointer taken only after the phone answers. Built and
   installed, not retested with the phone (owner was on a call); switched off on this Mac until retested. Gap: a Mac
-  restarted mid-call doesn't know about the call (the phone reports calls only on a change; a resumed session keeps
-  the old call monitor). The guard sees phone-network calls only, not app calls (WhatsApp etc.).
+  restarted mid-call didn't know about the call (a resumed session kept the old call monitor); phone 0.4.93 resends an
+  ongoing call to each new session (built; the 'idle' report on session start was seen, the mid-call case needs a call). The guard sees phone-network calls only, not app calls (WhatsApp etc.).
 - 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
   "usb seen: nothing". Still comes and goes; cable/port check is on the owner's list.
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
