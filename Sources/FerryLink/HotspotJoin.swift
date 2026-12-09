@@ -162,7 +162,7 @@ final class HotspotJoin {
             }
             let deadline = Date().addingTimeInterval(timeout)
             var notSeen = 0, attempt = 0, leftHome = false
-            // Phones often name the hotspot with a curly apostrophe (“Vatsal’s”) that reads as a straight one: try both.
+            // Phones often name the hotspot with a curly apostrophe (“Pat’s”) that reads as a straight one: try both.
             var names = [ssid]
             for v in [ssid.replacingOccurrences(of: "'", with: "\u{2019}"), ssid.replacingOccurrences(of: "\u{2019}", with: "'")] where !names.contains(v) { names.append(v) }
             // A failed join (wrong password) leaves the Mac on no Wi-Fi at all: turning Wi-Fi off and on lets macOS
