@@ -37,6 +37,14 @@ final class UsbHid {
     static let buttonsDesc: [UInt8] = [0x05,0x0C,0x09,0x01,0xA1,0x01,0x15,0x00,0x26,0xFF,0x03,0x19,0x00,0x2A,0xFF,0x03,
         0x75,0x10,0x95,0x01,0x81,0x00,0xC0]
 
+    // Relative mouse, three buttons and a wheel. Android treats it as a real mouse: its own pointer, real clicks.
+    static let mouseDesc: [UInt8] = [0x05,0x01,0x09,0x02,0xA1,0x01,0x09,0x01,0xA1,0x00,
+        0x05,0x09,0x19,0x01,0x29,0x03,0x15,0x00,0x25,0x01,0x95,0x03,0x75,0x01,0x81,0x02,0x95,0x01,0x75,0x05,0x81,0x03,
+        0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x38,0x15,0x81,0x25,0x7F,0x75,0x08,0x95,0x03,0x81,0x06,0xC0,0xC0]
+    private var mouseId: UInt16 = 0, mouseSerial: UInt16 = 0
+    /// Called on the main thread when the cable stops taking mouse reports mid-use.
+    var onMouseLost: (() -> Void)?
+
     // MARK: connection
 
     /// Finds the phone and registers the three HID devices. Cheap to call often: retries at most every 2 s.
@@ -96,7 +104,78 @@ final class UsbHid {
         catch {
             linkLog("usb control: lost (\(error))")
             d.destroy(); dev = nil; lastTry = .distantPast
+            if mouseId != 0 { mouseId = 0; DispatchQueue.main.async { self.onMouseLost?() } }
             setAvailable(false)
+        }
+    }
+
+    // MARK: mouse (the right-edge handoff on the cable)
+
+    /// Plugs a USB mouse into the phone. Blocks briefly (up to a few USB requests and 0.3 s for Android to add it).
+    /// False when the cable can't do it (no data, or the phone maker turned AOA HID off): the caller draws its own pointer.
+    func mouseStart() -> Bool {
+        q.sync {
+            if mouseId != 0 { return true }
+            if dev == nil { guard let d = Self.findPhone() else { return false }; dev = d }
+            guard let d = dev else { return false }
+            mouseSerial = mouseSerial % 12 + 1                 // a fresh id every time (never one the phone may still hold)
+            let id = Self.base | (3 + mouseSerial)
+            do {
+                _ = try req(d, 0x40, 54, id, UInt16(Self.mouseDesc.count), nil)     // ACCESSORY_REGISTER_HID
+                _ = try req(d, 0x40, 56, id, 0, Data(Self.mouseDesc))               // ACCESSORY_SET_HID_REPORT_DESC
+            } catch {
+                linkLog("usb mouse: the phone refused it (\(error))")
+                if !registered { d.destroy(); dev = nil }
+                return false
+            }
+            Thread.sleep(forTimeInterval: 0.3)
+            mouseId = id
+            lock.lock(); mq.removeAll(); mButtons = 0; lock.unlock()
+            linkLog("usb mouse: on")
+            return true
+        }
+    }
+
+    /// Unplugs it (buttons released first).
+    func mouseStop() {
+        lock.lock(); mq.removeAll(); mButtons = 0; lock.unlock()
+        q.async { [self] in
+            guard mouseId != 0, let d = dev else { mouseId = 0; return }
+            _ = try? req(d, 0x40, 57, mouseId, 0, Data([0, 0, 0, 0]))
+            _ = try? req(d, 0x40, 55, mouseId, 0, nil)                              // ACCESSORY_UNREGISTER_HID
+            mouseId = 0
+            linkLog("usb mouse: off")
+            if !registered { d.destroy(); dev = nil }
+        }
+    }
+
+    private var mq: [(dx: Int, dy: Int, wheel: Int, b: UInt8)] = []
+    private var mButtons: UInt8 = 0, mDraining = false
+
+    /// Relative motion (phone pixels before Android's own pointer speed), wheel notches (+ up), buttons (1 left, 2 right).
+    /// Motion is merged while the cable is busy; button changes keep their order.
+    func mouse(dx: Int = 0, dy: Int = 0, wheel: Int = 0, buttons: UInt8? = nil) {
+        lock.lock()
+        let b = buttons ?? mButtons
+        if let last = mq.last, last.b == b { mq[mq.count - 1] = (last.dx + dx, last.dy + dy, last.wheel + wheel, b) }
+        else { mq.append((dx, dy, wheel, b)) }
+        mButtons = b
+        let start = !mDraining; mDraining = true
+        lock.unlock()
+        if start { q.async { [self] in drainMouse() } }
+    }
+
+    private func drainMouse() {
+        while true {
+            lock.lock()
+            guard !mq.isEmpty, mouseId != 0 else { mq.removeAll(); mDraining = false; lock.unlock(); return }
+            var e = mq.removeFirst()
+            lock.unlock()
+            repeat {
+                let x = max(-127, min(127, e.dx)), y = max(-127, min(127, e.dy)), w = max(-127, min(127, e.wheel))
+                send(mouseId, [e.b, UInt8(bitPattern: Int8(x)), UInt8(bitPattern: Int8(y)), UInt8(bitPattern: Int8(w))])
+                e.dx -= x; e.dy -= y; e.wheel -= w
+            } while (e.dx != 0 || e.dy != 0 || e.wheel != 0) && mouseId != 0
         }
     }
 

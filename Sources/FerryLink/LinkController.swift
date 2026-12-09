@@ -361,13 +361,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// the phone is away), instead of when its own retry timer comes round.
     private var wakeTimer: Timer?
     /// Universal Control: the Mac's pointer and keyboard carry on onto the phone past the right edge of the screen.
-    lazy var universal = UniversalControl(send: { [weak self] m in self?.session?.send(m) },
+    lazy var universal: UniversalControl = { let u = UniversalControl(send: { [weak self] m in self?.session?.send(m) },
                                           canStart: { [weak self] in
                                               guard let self, self.session != nil else { return false }
                                               if !self.phoneInput { linkLog("universal control: the phone's control service is off"); return false }
                                               if self.phoneInCall { linkLog("universal control: not during a phone call"); return false }
                                               return self.mirror == nil
-                                          })
+                                          }); u.hid = hid; return u }()
     private var usbWatch: Timer?
     private var usbSeen: String?
     func wakePhone() {
