@@ -105,7 +105,7 @@ final class HubWindowController: NSWindowController {
             tile("Quick Share", "To any Android phone nearby", "dot.radiowaves.left.and.right", .systemGreen, #selector(LinkController.quickShareSend), phone: false),
             tile("Messages", "Read and send the phone's texts", "message.fill", .systemGreen, #selector(LinkController.openMessages), phone: true)])
         let phoneRow = section("Phone", [
-            tile("Call", "The phone dials; talk on the phone", "phone.fill", .systemOrange, #selector(LinkController.dialNumber), phone: true),
+            tile("Contacts", "Call or text anyone; the phone's SIM is used", "person.crop.circle.fill", .systemOrange, #selector(LinkController.openContacts), phone: true),
             tile("Ring", "Find your phone", "bell.and.waves.left.and.right.fill", .systemOrange, #selector(LinkController.ring), phone: true),
             tile("Phone's Page", "Continue here what the phone's browser has open", "safari.fill", .systemOrange, #selector(LinkController.openPhonePage), phone: true),
             tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemOrange, #selector(LinkController.pair), phone: false)])

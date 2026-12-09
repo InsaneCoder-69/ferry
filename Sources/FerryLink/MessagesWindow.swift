@@ -101,6 +101,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
             else { list.selectRowIndexes([i], byExtendingSelection: false); current = threads[i] }
         }
         status.stringValue = threads.isEmpty ? "No text messages on the phone." : "\(threads.count) conversations"
+        if let n = pendingTo { pendingTo = nil; compose(to: n) }
     }
 
     /// The phone's answer to sms_messages.
@@ -182,6 +183,16 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
             field.isEnabled = false; sendButton.isEnabled = false
         }
     }
+
+    /// Opens a conversation with this number (from Contacts): the existing thread if there is one, else a new one.
+    func compose(to n: String) {
+        guard !n.isEmpty else { return }
+        if let i = threads.firstIndex(where: { Self.same($0.addr, n) }) { list.selectRowIndexes([i], byExtendingSelection: false) }
+        else if threads.isEmpty { pendingTo = n }
+        else { list.deselectAll(nil); newTo = n; showConversation(nil) }
+        window?.makeFirstResponder(field)
+    }
+    private var pendingTo: String?
 
     @objc private func newMessage() {
         let a = NSAlert(); a.messageText = "New Message"; a.informativeText = "Phone number"
