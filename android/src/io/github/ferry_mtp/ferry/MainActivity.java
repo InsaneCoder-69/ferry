@@ -79,8 +79,7 @@ public class MainActivity extends Activity {
                         tile("📄", "Files", "Pick any files to send", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILE))));
         col.addView(row(tile("🖥", "This screen", "Show it; control it from the Mac", v -> macOpen("screen")),
-                        tile("📡", "Quick Share", "Send to any device nearby", v -> startActivity(new Intent().setComponent(new ComponentName("com.google.android.gms",
-                                "com.google.android.gms.nearby.sharing.main.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))));
+                        tile("📡", "Quick Share", "Send to any device nearby", v -> openQuickShare())));
         col.addView(label("OPEN ON YOUR MAC"));
         col.addView(row(tile("💬", "Messages", "Read and send texts on the Mac", v -> macOpen("messages")),
                         tile("👥", "Contacts", "Call or text anyone from the Mac", v -> macOpen("contacts"))));
@@ -303,6 +302,16 @@ public class MainActivity extends Activity {
         if (uris.size() == 1) s.setAction(Intent.ACTION_SEND).setType("*/*").putExtra(Intent.EXTRA_STREAM, uris.get(0));
         else s.setAction(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
         startActivity(s);
+    }
+
+    /** Google's Quick Share screen; phones without Google services (or an older layout) get a plain answer, never a crash. */
+    private void openQuickShare() {
+        try {
+            startActivity(new Intent().setComponent(new ComponentName("com.google.android.gms",
+                    "com.google.android.gms.nearby.sharing.main.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            Toast.makeText(this, "Quick Share isn't on this phone. Use Files to send to your Mac, or this phone's own Share button.", Toast.LENGTH_LONG).show();
+        }
     }
 
     /** Opens a feature's window on the Mac (owner's rule: every feature reachable from both screens). */
