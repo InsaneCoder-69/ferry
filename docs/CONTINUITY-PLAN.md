@@ -492,12 +492,12 @@ New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:
   better link (the old session replaced by a live new one) is not counted (log: "the link moved to usb; this re-send is not
   counted as a try"), capped at 6 moves so a flapping link still ends. Re-run 4/4 identical, each logging the uncounted move.
 - 3.12 ✅ fixed 12-09 evening (Mac + phone 0.4.103): the Mac pings every second on the cable (10 s on Wi-Fi); a phone that has heard
-  fast pings ends a cable session that has gone 3 s silent by itself, so Wi-Fi takes over in 3–4 s (8 drops). Was:
+  fast pings ends a cable session that has gone 3 s silent by itself, so Wi-Fi takes over about 3 s later (6 drops logged). Was:
   after a cable session dies with the cable still in (the port dropping the phone's data, 3.6), Wi-Fi takes 3–9 s:
   the phone only ends the dead cable session when a Mac "no session" UDP wake reaches it and it has heard nothing for 3 s,
   and wakes get lost to Wi-Fi power save. A real cable pull is seen at once. Possible fix: a cable-only heartbeat from the Mac
   every second so the phone ends a silent cable session after ~3 s by itself. Needs a phone update: batch with the next one.
-- 3.13 ✅ fixed 12-09 evening (Mac): bytes left over from the phone's old cable session, read as a frame length, swallowed the new
+- 3.13 🟡 fix in 12-09 evening (Mac), cable mid-read cut re-test waits for the re-plug: bytes left over from the phone's old cable session, read as a frame length, swallowed the new
   hello until the 10 s handshake timeout. On the cable the Mac now looks for the hello's shape and skips anything before it
   (seen working twice: 45 leftover bytes skipped, session open at once). Was: seen once (20:54:51): a cut in the middle of a 100 MB read left no link for 21 s: four Wi-Fi sessions timed out
   (POSIX 60) and the first cable handshake timed out; the read still finished identical. Wi-Fi to the phone was slow at the
