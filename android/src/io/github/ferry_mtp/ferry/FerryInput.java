@@ -912,7 +912,7 @@ public class FerryInput extends AccessibilityService {
         if (on == 0) {
             ucOn = false;
             if (pointerView != null) { try { wm.removeView(pointerView); } catch (Exception ignored) { } pointerView = null; }
-            if (edgeView != null) { try { wm.removeView(edgeView); } catch (Exception ignored) { } edgeView = null; }
+            if (edgeView != null) { h.removeCallbacks(sendEdge); try { wm.removeView(edgeView); } catch (Exception ignored) { } edgeView = null; }
             return;
         }
         if (on == 3) { ucOn = true; lastMacInput = SystemClock.uptimeMillis(); showEdge(wm, p); hint(); return; }
@@ -983,6 +983,13 @@ public class FerryInput extends AccessibilityService {
         }
     }
 
+    private boolean edgeLastIn; private double edgeLastY;
+    private final Runnable sendEdge = () -> {
+        edgeSentAt = SystemClock.uptimeMillis();
+        LinkService s = LinkService.instance;
+        if (s != null) s.send(LinkService.json("uc_edge").put2("in", edgeLastIn).put2("y", edgeLastY));
+    };
+
     private void showEdge(android.view.WindowManager wm, Point p) {
         if (edgeView != null) return;
         edgeView = new android.view.View(this);
@@ -990,11 +997,12 @@ public class FerryInput extends AccessibilityService {
             int a = ev.getActionMasked();
             long now = SystemClock.uptimeMillis();
             boolean in = a != android.view.MotionEvent.ACTION_HOVER_EXIT;
-            if (in && a == android.view.MotionEvent.ACTION_HOVER_MOVE && now - edgeSentAt < 25) return true;
-            edgeSentAt = now;
             int hgt = v.getRootView().getHeight();
-            LinkService s = LinkService.instance;
-            if (s != null) s.send(LinkService.json("uc_edge").put2("in", in).put2("y", hgt > 0 ? ev.getRawY() / hgt : 0.5));
+            edgeLastIn = in; edgeLastY = hgt > 0 ? ev.getRawY() / hgt : 0.5;
+            h.removeCallbacks(sendEdge);
+            // At most every 25 ms, and always the last one (the place the pointer stopped is the one that matters).
+            if (in && a == android.view.MotionEvent.ACTION_HOVER_MOVE && now - edgeSentAt < 25) h.postDelayed(sendEdge, 25 - (now - edgeSentAt));
+            else sendEdge.run();
             return true;
         });
         android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(2, android.view.WindowManager.LayoutParams.MATCH_PARENT,

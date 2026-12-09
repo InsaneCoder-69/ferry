@@ -51,7 +51,9 @@ final class UniversalControl {
     private var edgeSeen = false, edgeIn = false, edgeY: CGFloat = 0.5
     /// Placing Android's pointer at the height the Mac's left from: pixels per mouse unit, learned as it goes.
     private var calibrating = false, calIter = 0, calSent = 0, calY0: CGFloat = 0, calAt = Date.distantPast
-    private var gain: CGFloat = 1.5
+    /// Remembered between runs: the first crossing teaches it, later ones land in one step.
+    private var gain: CGFloat = { let g = UserDefaults.standard.double(forKey: "ucGain"); return g > 0.3 && g < 8 ? CGFloat(g) : 2.5 }()
+    private var calWork: DispatchWorkItem?
     private var heldDx: CGFloat = 0, heldDy: CGFloat = 0
     /// Whether this phone scrolls with the USB mouse wheel (it says so when something scrolled); if not, drag instead.
     private var wheelWorks = false, wheelFails = 0, dragScroll = false, wheelProbe = 0
@@ -97,7 +99,13 @@ final class UniversalControl {
         edgeSeen = true; edgeIn = inside
         guard inside, let y = (m["y"] as? Double).map({ CGFloat($0) }) else { return }
         edgeY = max(0, min(1, y)); px = 0; py = edgeY * h
-        if calibrating { calibrate() }
+        if calibrating {
+            // Act once the pointer has come to rest: no newer report for 40 ms, and 80 ms after the last step.
+            calWork?.cancel()
+            let w = DispatchWorkItem { [weak self] in self?.calibrate() }
+            calWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0.04, 0.08 - Date().timeIntervalSince(calAt)), execute: w)
+        }
     }
 
     /// Something on the phone scrolled while the Mac's mouse was there: the wheel works on this phone.
@@ -210,18 +218,31 @@ final class UniversalControl {
             // height it is; then up or down to the Mac's height (calibrate()).
             send(["t": "uc", "on": 3])
             calibrating = !sensorSilent; calIter = 0; calSent = 0; calAt = Date()
-            hid?.mouse(dx: -127 * 24)
+            // To the left edge (10 full reports: more than any phone's width even without acceleration), and, when Ferry
+            // knows where the pointer was left, to the right height in the same move.
+            // Into the top-left corner first (Android stops it exactly there, whatever its acceleration), then down at an
+            // even pace to the Mac's height; the edge sensor checks, and corrects once or twice if needed.
+            hid?.mouse(dx: -127 * 10, dy: -127 * 10)
+            if calibrating {
+                let dy = Int((max(0, min(1, entryY)) * h / gain).rounded())
+                if dy != 0 { calSent = dy; calY0 = 0; calIter = 1; hid?.mouseSteady(dy: dy) }
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
                 // The sensor may have appeared after the pointer stopped at the edge: a nudge makes Android report it again.
                 guard let self, self.calibrating, !self.edgeSeen else { return }
                 self.hid?.mouse(dx: -8, dy: 1)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                guard let self, self.calibrating else { return }
+                guard let self, self.calibrating, !self.edgeSeen else { return }
                 if !self.edgeSeen {
                     self.sensorSilent = true
                     linkLog("universal control: no word from the phone's edge sensor, pointer left at its own height (not waiting for it again)")
                 }
+                self.endCalibration()
+            }
+            let at = engagedAt
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in    // never longer than this
+                guard let self, self.engagedAt == at else { return }
                 self.endCalibration()
             }
         } else {
@@ -232,24 +253,28 @@ final class UniversalControl {
 
     /// One step towards the Mac's height, from where the edge sensor says the pointer is now.
     private func calibrate() {
+        guard calibrating else { return }
         let now = Date()
-        guard now.timeIntervalSince(calAt) > (calIter == 0 ? 0 : 0.07) else { return }   // let the last step land first
         let err = (entryY - edgeY) * h
-        if calIter > 0 && abs(calSent) >= 20 {
+        // Learn how far Android really moved it (its own acceleration), unless it stopped against the top or bottom.
+        if calIter > 0 && abs(calSent) >= 20 && edgeY > 0.005 && edgeY < 0.995 {
             let g = (edgeY - calY0) * h / CGFloat(calSent)
-            if g > 0.3 && g < 8 { gain = g }
+            if g > 0.3 && g < 8 { gain = g; UserDefaults.standard.set(Double(g), forKey: "ucGain") }
         }
         if abs(err) < h * 0.015 || calIter >= 4 { return endCalibration() }
         let units = Int((err / gain).rounded())
         guard units != 0 else { return endCalibration() }
         calSent = units; calY0 = edgeY; calIter += 1; calAt = now
-        hid?.mouse(dy: units)
+        linkLog(String(format: "universal control: step %d from %.3f toward %.3f: %d units (%.2f px per unit)", calIter, edgeY, entryY, units, gain))
+        hid?.mouseSteady(dy: units)
     }
 
     private func endCalibration() {
         guard calibrating else { return }
-        calibrating = false
+        calibrating = false; calWork?.cancel(); calWork = nil
         if edgeSeen { linkLog(String(format: "universal control: pointer at height %.2f (Mac %.2f) after %d steps, %.2f px per unit, %.0f ms", edgeY, entryY, calIter, gain, Date().timeIntervalSince(engagedAt) * 1000)) }
+        // A step in off the edge sensor, so the first scroll or click lands on the app, not on the 2-pixel strip.
+        if usbMouse { hid?.mouse(dx: 6); px += 6 * gain }
         if heldDx != 0 || heldDy != 0 { let x = heldDx, y = heldDy; heldDx = 0; heldDy = 0; move(x, y) }
     }
 
