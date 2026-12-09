@@ -327,7 +327,7 @@ when the port loses the data with the cable in, says once (at most every 15 min)
   INSTALL_FAILED_VERIFICATION_FAILURE, seen once) is retried after a minute, up to 3 times.
 - Speeds: see 3.7.
 
-## 2j. Final pass of every tile (2026-12-09 11:00–11:25, Wi-Fi only, phone 0.4.86 → 0.4.91)
+## 2j. Final pass of every tile (2026-12-09 11:00–11:40, Wi-Fi only, phone 0.4.86 → 0.4.92)
 
 The owner asked for an end-to-end pass of every tile on both main screens. The cable carried no data, so this is Wi-Fi only.
 Mac tiles were clicked with the real mouse once the hub was on a normal desktop (Ring, Pair a Phone, Quick Share, Do Not Disturb, Files picker);
@@ -336,7 +336,7 @@ Phone tiles were tapped through Phone Screen's control (`atap`) with Ferry in fr
 
 | Tile | Side | Result |
 |---|---|---|
-| Ring | Mac | ✅ after fix: the phone now reports ringing/stopped, the hub says "Ringing … Click Ring again to stop", a second click stops it, a phone with no playable alarm says so. Before: no sign on the Mac at all. Real mouse clicks verified. |
+| Ring | Mac | ✅ after fix: the phone now reports ringing/stopped, the hub says "Ringing … Click Ring again to stop", a second click stops it; a phone with no playable alarm says so (built, not triggered). Before: no sign on the Mac at all. Real mouse clicks verified. |
 | Clipboard | Mac | ✅ after fix: the phone confirms the text is on its clipboard ("Clipboard sent to …"); an empty Mac clipboard says "Nothing copied on the Mac". Before: silent either way. |
 | Phone Screen | Mac | ✅ no prompt (Cast auto-pressed), 306 frames in 5 s, no adb |
 | Files | Mac | ✅ real picker → 200 KB test file sent in 0.04 s, sha256 identical on the phone, deleted on both sides |
@@ -350,16 +350,22 @@ Phone tiles were tapped through Phone Screen's control (`atap`) with Ferry in fr
 | Lock this Mac when the phone leaves | Mac | ⏸ needs the owner's Allow on the Bluetooth prompt, and the test locks the Mac |
 | Hub scrolling | Mac | ✅ after fix: tiles slid under a see-through title bar and overlapped the title; now the system title bar covers them |
 | Clipboard | phone | ✅ phone → Mac, 13 bytes arrived (content not viewed) |
-| This screen | phone | ✅ after fix: it now asks the Mac to open Phone Screen (picture in under 1 s). Before: a no-op when a paused capture was kept, and even a fresh capture showed nothing because the Mac had no window |
-| Quick Share | phone | 🟡 opens Google's Quick Share; Android hides that screen from capture (black), so only the opening was seen |
+| This screen | phone | ✅ after fix (fresh capture): it now asks the Mac to open Phone Screen (picture in under 1 s). Before: a no-op when a paused capture was kept (read from the code: the activity finished at once); a fresh capture had no Mac window to show it in (read from the code) |
+| Quick Share | phone | 🟡 opens Google's Quick Share, but Phone Screen showed black, even after Back; cause not known yet. Fixed: no fallback before (a phone without Google services would crash); now it explains what to use instead (0.4.92) |
 | Pair a Mac | phone | ✅ shows this Mac by name, IP field, code field |
 | Files | phone | ⏸ not opened (the picker lists the owner's files); passed earlier (W2) |
-| Incoming call | phone → Mac | ✅ a real incoming call during the pass showed as "call: ringing" on the Mac within a second; not touched |
+| Incoming call | phone → Mac | ✅ a real incoming call during the pass was logged as "call: ringing" on the Mac (timing not measured, banner not looked at); not touched |
 
+Totals: 24 tiles on both main screens: 9 ✅, 2 🟡, 13 not run. A Mac file picker left open does not stall the link (phone notifications kept arriving); only the test hooks wait.
+Tester rule learned: look at the phone screen right before every tap, and never tap while the owner is using the phone or is on a call.
 Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right after Phone Screen use.
 
 ## 3. Known issues to fix
 
+- 3.12 🟡 Right-edge handoff (pointer to phone) fired by accident and made the trackpad feel laggy (12-09 11:51). Fixed on
+  the Mac: deliberate push only (0.3 s, 160 pt), not during a call, pointer taken only after the phone answers. Built and
+  installed, not retested with the phone (owner was on a call); switched off on this Mac until retested. Gap: a Mac
+  restarted mid-call doesn't know about the call (the phone reports calls only on a change).
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
   session, reads asked again (also when the phone answers "link gone"), requests between sessions wait up to 15 s. Cuts at 1,
   2, 4, 5, 7 and 9 s into a 100 MB upload: all identical; a cut mid 200 MB download: identical.

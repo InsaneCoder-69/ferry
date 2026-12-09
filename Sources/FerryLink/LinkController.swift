@@ -365,6 +365,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                           canStart: { [weak self] in
                                               guard let self, self.session != nil else { return false }
                                               if !self.phoneInput { linkLog("universal control: the phone's control service is off"); return false }
+                                              if self.phoneInCall { linkLog("universal control: not during a phone call"); return false }
                                               return self.mirror == nil
                                           })
     private var usbWatch: Timer?
@@ -523,7 +524,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 self.updateOverUsbAt = nil
                 self.replugInSoftware("the phone app restarted after its update")     // was ~40 s of failed tries first
             }
-            self.session = nil; self.battery = ""; self.phoneRinging = false
+            self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
             if s?.transportKind == "usb" {
                 self.wakePhone()      // UDP over the phone's Wi-Fi can be lost (power save): several tries
@@ -1098,10 +1099,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     // MARK: calls (control only: the call's audio stays on the phone)
 
+    /// Ringing or on a call: the pointer never moves over to the phone then.
+    var phoneInCall = false
     func callState(_ m: [String: Any]) {
         let state = m["state"] as? String ?? "", number = m["number"] as? String ?? ""
         let who = (m["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (number.isEmpty ? "Unknown caller" : number)
         linkLog("call: \(state)")
+        phoneInCall = state == "ringing" || state == "offhook"
         switch state {
         case "ringing":
             let c = UNMutableNotificationContent()
