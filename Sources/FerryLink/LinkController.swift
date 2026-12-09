@@ -523,7 +523,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 self.updateOverUsbAt = nil
                 self.replugInSoftware("the phone app restarted after its update")     // was ~40 s of failed tries first
             }
-            self.session = nil; self.battery = ""
+            self.session = nil; self.battery = ""; self.phoneRinging = false
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
             if s?.transportKind == "usb" {
                 self.wakePhone()      // UDP over the phone's Wi-Fi can be lost (power save): several tries
@@ -729,6 +729,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("wifi share: phone says \(m["why"] as? String ?? "?")")
             post(id: "wifi", title: ok ? "Wi-Fi saved on \(phoneName)" : "Wi-Fi not saved on \(phoneName)",
                  body: ok ? "Your phone joins it by itself when it's in range." : "Nothing was changed on the phone (\(m["why"] as? String ?? "cancelled")).")
+        case "ring_state":
+            let on = m["on"] as? Bool ?? false, failed = m["failed"] as? Bool ?? false
+            linkLog("ring: phone says \(on ? "ringing" : failed ? "could not play a sound" : "stopped")")
+            if failed { post(id: "ring", title: "\(phoneName) couldn't ring", body: "The phone has no alarm sound it can play. Check its alarm volume and alarm tone.") }
+            if on != phoneRinging { phoneRinging = on
+                if isViewLoadedHub { hub.note(on ? "Ringing \(phoneName) for 20 seconds. Click Ring again to stop." : "\(phoneName) stopped ringing") } }
         case "call_result": if m["ok"] as? Bool == false { post(id: "call", title: "The phone couldn't do that", body: "Allow calls in Ferry on the phone (Phone and Call log permissions).") }
         case "otp":
             guard let code = m["code"] as? String else { return }
@@ -921,7 +927,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     // MARK: actions
 
-    @objc func ring() { session?.send(["t": "ring"]) }
+    /// Ring: rings the phone for 20 s at full alarm volume; a second click stops it. The hub says which.
+    var phoneRinging = false
+    @objc func ring() {
+        if phoneRinging { phoneRinging = false; session?.send(["t": "ring_stop"]); hub.note("\(phoneName) stopped ringing"); return }
+        session?.send(["t": "ring"])
+    }
 
     @objc func sendClipboard() {
         let pb = NSPasteboard.general
@@ -1431,6 +1442,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         RunLoop.main.perform(inModes: [.common]) { [self] in     // see quickShareService: never a modal inside a main-queue block
             if c.hasPrefix("files:") { filesTestHook?(String(c.dropFirst(6))) }
             else if c == "ring" { ring() }
+            else if c.hasPrefix("press:") { let t = String(c.dropFirst(6)); linkLog("test: pressed hub tile \(t): \(hub.press(t))") }
             else if c == "wifishare" { shareWifi() }
             else if c.hasPrefix("wifiadd:") {        // test: wifiadd:<ssid>##<password> (a made-up network)
                 let kv = String(c.dropFirst(8)).components(separatedBy: "##")

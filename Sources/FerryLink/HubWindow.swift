@@ -239,6 +239,17 @@ final class HubWindowController: NSWindowController {
     private let transferTitle = NSTextField(labelWithString: "")
     private let transferDetail = NSTextField(labelWithString: "")
 
+    /// Test: press a tile by its title, the way VoiceOver or a click does.
+    func press(_ t: String) -> Bool {
+        func find(_ v: NSView) -> HubTile? {
+            if let h = v as? HubTile, h.accessibilityLabel() == t { return h }
+            for s in v.subviews { if let f = find(s) { return f } }
+            return nil
+        }
+        guard let v = window?.contentView, let h = find(v) else { return false }
+        return h.accessibilityPerformPress()
+    }
+
     func note(_ text: String) {
         activity.removeAll { $0.1 == text }        // the same event again moves to the top instead of piling up
         activity.insert((Date(), text), at: 0)

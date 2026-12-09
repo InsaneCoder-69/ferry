@@ -530,6 +530,7 @@ public class LinkService extends Service implements Link.Listener {
                 Log.i(TAG, "clip from Mac: " + text.length() + " chars");
                 break;
             case "ring": main.post(this::ring); break;
+            case "ring_stop": main.post(this::stopRing); break;
             case "wifi_add": {                 // Wi-Fi password sharing from the Mac (never logged: it carries the password)
                 Intent go = new Intent(this, WifiAddActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         .putExtra("ssid", m.optString("ssid")).putExtra("pass", m.optString("pass")).putExtra("sec", m.optString("sec"));
@@ -1040,7 +1041,13 @@ public class LinkService extends Service implements Link.Listener {
             ringer.setLooping(true);
             ringer.prepare();
             ringer.start();
-        } catch (Exception e) { Log.w(TAG, "ring failed", e); }
+        } catch (Exception e) {
+            Log.w(TAG, "ring failed", e);
+            ringer.release(); ringer = null;
+            am.setStreamVolume(AudioManager.STREAM_ALARM, savedAlarmVolume, 0); savedAlarmVolume = -1;
+            try { send(json("ring_state").put2("on", false).put2("failed", true)); } catch (Exception ignored) { }
+            return;
+        }
         PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, LinkService.class).setAction(ACTION_STOP_RING), PendingIntent.FLAG_IMMUTABLE);
         // Its own group (never bundled with file notifications); tap, Stop or swipe away all stop it.
         getSystemService(NotificationManager.class).notify(RING_NOTIF, new Notification.Builder(this, CH_EVENTS)
@@ -1050,13 +1057,18 @@ public class LinkService extends Service implements Link.Listener {
         main.removeCallbacks(stopRingRunnable);
         main.postDelayed(stopRingRunnable, 20_000);
         Log.i(TAG, "ringing");
+        try { send(json("ring_state").put2("on", true)); } catch (Exception ignored) { }
     }
 
     private final Runnable stopRingRunnable = this::stopRing;
     private static final int RING_NOTIF = 102;
 
     private void stopRing() {
-        if (ringer != null) { try { ringer.stop(); } catch (Exception ignored) { } ringer.release(); ringer = null; Log.i(TAG, "ring stopped"); }
+        if (ringer != null) {
+            try { ringer.stop(); } catch (Exception ignored) { }
+            ringer.release(); ringer = null; Log.i(TAG, "ring stopped");
+            try { send(json("ring_state").put2("on", false)); } catch (Exception ignored) { }
+        }
         if (savedAlarmVolume >= 0) {
             getSystemService(AudioManager.class).setStreamVolume(AudioManager.STREAM_ALARM, savedAlarmVolume, 0);
             savedAlarmVolume = -1;
