@@ -146,6 +146,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func back() { if useAir { airKey("back"); return }; hid.button(0x224) }
     @objc func home() { if useAir { airKey("home"); return }; hid.button(0x223) }
+    /// Test hook: which way input goes now, and one tap at the top edge (status bar; opens nothing).
+    func testInput() { linkLog("mirror input: \(useAir ? "phone control (Wi-Fi or cable)" : hid.available ? "USB keyboard/touch" : "none")"); touch(true, CGPoint(x: 0.5, y: 0.005)); touch(false, CGPoint(x: 0.5, y: 0.005)) }
 
     /// Control through the phone's accessibility service (cable or Wi-Fi); the USB keyboard/touch path is the fallback.
     var airControl = false { didSet { updateSubtitle() } }
