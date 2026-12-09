@@ -69,7 +69,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var phoneAppOld = false
     var phoneLock: [String: Any]?
     var camera: CameraWindowController?
-    lazy var adbCtl = AdbControl(log: { linkLog("adb: " + $0) })
     var hotspotJoin: HotspotJoin?
     lazy var hub = HubWindowController(link: self)
     private var isViewLoadedHub = false
@@ -513,7 +512,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         s.onVideo = { [weak self] flags, data in DispatchQueue.main.async {
             if flags & 4 != 0 { self?.camera?.video(flags: flags & 3, data: data) } else { self?.mirror?.video(flags: flags, data: data) }
         } }
-        if mirror != nil, mirror?.direct == nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
+        if mirror != nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
         if lockWhenAway { startPresence(s) }
         if let c = camera { s.send(c.startMessage) }
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
@@ -1019,32 +1018,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.airControl = phoneInput
         m.phoneAppOld = phoneAppOld
         if let l = phoneLock { m.lockState(l) }
-        if adbCtl.isConnected { m.adb = adbCtl; m.adbSize = adbSize; m.scrcpy = scrcpy }
         m.show()
-        // Prefer scrcpy over adb (USB debugging, or Wi-Fi control): no "start casting?" prompt, full control.
-        // Fall back to the phone app's MediaProjection stream only when adb can't reach the phone.
-        let wifiSerial = adbCtl.connectedSerial
-        DispatchQueue.global().async { [weak self] in
-            let serial = UserDefaults.standard.bool(forKey: "mirrorNoAdb") ? nil : (AdbControl.usbSerial() ?? wifiSerial)
-            DispatchQueue.main.async {
-                guard let self, self.mirror === m else { return }
-                guard let adb = AdbControl.adbPath(), let serial,
-                      let jar = Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else {
-                    linkLog("mirror: over \(self.overUsb ? "the cable" : "Wi-Fi") (phone control \(self.phoneInput ? "on" : "off"))")
-                    self.session?.send(["t": "mirror_start"])
-                    // A 0.4.5+ phone brings up its control switch itself before asking to share; older ones need the nudge.
-                    if !self.phoneInput && !self.hid.available && self.phoneAppOld { self.session?.send(["t": "input_setup"]) }
-                    return
-                }
-                let sc = ScrcpyControl(adbPath: adb, serial: serial, serverJar: jar, version: "5.0.1", video: true, log: { linkLog("mirror scrcpy: " + $0) })
-                sc.onVideo = { [weak m] f, d in m?.video(flags: f, data: d) }
-                sc.start { [weak self] ok, msg in
-                    guard let self, self.mirror === m else { sc.stop(); return }
-                    if ok { m.direct = sc; linkLog("mirror: direct via \(serial)") }
-                    else { linkLog("mirror: scrcpy failed (\(msg)), using the screen-share prompt"); self.session?.send(["t": "mirror_start"]) }
-                }
-            }
-        }
+        linkLog("mirror: over \(overUsb ? "the cable" : "Wi-Fi") (phone control \(phoneInput ? "on" : "off"))")
+        session?.send(["t": "mirror_start"])
+        // A 0.4.5+ phone brings up its control switch itself before asking to share; older ones need the nudge.
+        if !phoneInput && !hid.available && phoneAppOld { session?.send(["t": "input_setup"]) }
     }
 
     var contacts: ContactsWindowController?
@@ -1374,74 +1352,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         post(id: "hotspot", title: "Leaving the phone's hotspot", body: "The phone turns it off; this Mac goes back to its usual Wi-Fi.")
     }
 
-    // MARK: Wi-Fi control (adb)
-
-    var adbSize: (Int, Int)?
-    var scrcpy: ScrcpyControl?
-
-    /// Mouse and keyboard control without the USB cable, through Android's Wireless debugging. Needs adb on the Mac.
-    @objc func wifiControl() {
-        NSApp.activate(ignoringOtherApps: true)
-        guard AdbControl.adbPath() != nil else {
-            let a = NSAlert(); a.messageText = "Control over Wi-Fi needs adb"
-            a.informativeText = "Install Android's platform tools (for example: brew install android-platform-tools), then try again."
-            a.runModal(); return
-        }
-        let a = NSAlert()
-        a.messageText = "Control \(phoneName.isEmpty ? "your phone" : phoneName) over Wi-Fi"
-        a.informativeText = "On the phone: Settings → Developer options → Wireless debugging → on.\nAddress: the IP address & port shown there.\nFirst time only: tap \"Pair device with pairing code\" and enter its code and address below."
-        func field(_ y: CGFloat, _ ph: String, _ v: String = "") -> NSTextField {
-            let f = NSTextField(frame: NSRect(x: 0, y: y, width: 300, height: 24)); f.placeholderString = ph; f.stringValue = v; return f
-        }
-        let addr = field(64, "Address, e.g. 192.168.1.20:41235", UserDefaults.standard.string(forKey: "adbHost") ?? "")
-        let code = field(32, "Pairing code (first time only)"), pairAddr = field(0, "Pairing address (first time only)")
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 88)); [addr, code, pairAddr].forEach(box.addSubview)
-        a.accessoryView = box
-        a.addButton(withTitle: "Connect"); a.addButton(withTitle: "Cancel")
-        if adbCtl.isConnected { a.addButton(withTitle: "Disconnect") }
-        a.window.initialFirstResponder = addr
-        let r = a.runModal()
-        if r == .alertThirdButtonReturn { scrcpy?.stop(); scrcpy = nil; mirror?.scrcpy = nil; adbCtl.disconnect(); mirror?.adb = nil; rebuildMenu(); return }
-        guard r == .alertFirstButtonReturn else { return }
-        let host = addr.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !host.isEmpty else { return }
-        let connect = { [weak self] in self?.adbConnect(host) }
-        if !code.stringValue.isEmpty && !pairAddr.stringValue.isEmpty {
-            adbCtl.pair(hostPort: pairAddr.stringValue.trimmingCharacters(in: .whitespaces), code: code.stringValue.trimmingCharacters(in: .whitespaces)) { [weak self] ok, msg in
-                if ok { connect() } else { self?.post(id: "adb", title: "Pairing failed", body: msg) }
-            }
-        } else { connect() }
-    }
-
-    /// Bundled scrcpy server (Apache-2.0, vendor/scrcpy): low-latency touch and keys over the adb connection.
-    func startScrcpy() {
-        scrcpy?.stop(); scrcpy = nil
-        guard let adb = AdbControl.adbPath(), let serial = adbCtl.connectedSerial,
-              let jar = Bundle.main.url(forResource: "scrcpy-server", withExtension: "jar") else { return linkLog("scrcpy: not available") }
-        let sc = ScrcpyControl(adbPath: adb, serial: serial, serverJar: jar, version: "5.0.1", log: { linkLog("scrcpy: " + $0) })
-        sc.start { [weak self] ok, msg in
-            linkLog("scrcpy: \(ok ? "control ready" : "failed: " + msg)")
-            guard ok, let self else { return }
-            self.scrcpy = sc; self.mirror?.scrcpy = sc
-        }
-    }
-
-    func adbConnect(_ host: String) {
-        adbCtl.connect(host: host) { [weak self] ok, msg in
-            guard let self else { return }
-            guard ok else { return self.post(id: "adb", title: "Couldn't connect over Wi-Fi", body: msg) }
-            UserDefaults.standard.set(host, forKey: "adbHost")
-            self.adbCtl.screenSize { size in
-                self.adbSize = size
-                self.mirror?.adbSize = size; self.mirror?.adb = self.adbCtl
-                linkLog("adb: connected \(host), screen \(size.map { "\($0.0)x\($0.1)" } ?? "?")")
-                self.startScrcpy()
-                self.rebuildMenu()
-                self.post(id: "adb", title: "Controlling the phone over Wi-Fi", body: "Open Show Phone Screen; the mouse and keyboard work without the cable.")
-            }
-        }
-    }
-
     @objc func toggleQuickShare() {
         quickShareOn.toggle()
         if quickShareOn { quickShare.start() } else { quickShare.stop() }
@@ -1689,12 +1599,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "camstate" { linkLog("camera: " + (camera?.debugState ?? "closed")) }
             else if c == "camerastats" { linkLog("camera stats: open=\(camera != nil) shown=\(camera?.framesShown ?? 0) size=\(camera?.streamSize ?? .zero) front=\(camera?.front ?? false) subtitle=\(camera?.window?.subtitle ?? "")") }
             else if c.hasPrefix("camerasnap:") { camera?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "camera_key"]) }
-            else if c.hasPrefix("adbconnect:") { adbConnect(String(c.dropFirst(11))) }
-            else if c == "adbdisconnect" { scrcpy?.stop(); scrcpy = nil; mirror?.scrcpy = nil; adbCtl.disconnect(); mirror?.adb = nil }
-            else if c.hasPrefix("adbtap:"), let m = mirror {        // adbtap:x,y picture coords → mirror's adb path (forced)
-                let v = c.dropFirst(7).split(separator: ",").compactMap { Double($0) }
-                if v.count == 2 { m.testAdbTap(v[0], v[1]) }
-            }
             else if c == "hotspotjoin" { joinHotspot() }
             else if c == "locstate" { hotspotLocationCheck() }
             else if c == "contacts" { openContacts() }
@@ -1746,9 +1650,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "mirrorclose" { mirror?.close() }
             else if c.hasPrefix("pushapk:") { send(file: URL(fileURLWithPath: String(c.dropFirst(8)))) }
-            else if c == "mirrorwifi" { UserDefaults.standard.set(true, forKey: "mirrorNoAdb"); openMirror() }
-            else if c == "mirrorusb" { UserDefaults.standard.removeObject(forKey: "mirrorNoAdb") }
-            else if c == "mirrorlegacy" { UserDefaults.standard.set(true, forKey: "mirrorNoAdb"); openMirror() }
             else if c == "swipeL" { mirror?.swipeTest(from: 0.85, to: 0.15, y: 0.45) }
             else if c == "swipeR" { mirror?.swipeTest(from: 0.15, to: 0.85, y: 0.45) }
             else if c.hasPrefix("mirrorlat:") {
@@ -1993,8 +1894,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if case .on = wired.state { wi.state = .on } else { wi.state = .off }
         wi.toolTip = "Uses your phone's internet over the USB cable, like wired Ethernet. On the phone: Ferry → Share internet with Mac (or turn on USB tethering)."
         m.addItem(wi)
-        let wc = NSMenuItem(title: adbCtl.isConnected ? "Control Phone over Wi-Fi ✓" : "Control Phone over Wi-Fi…", action: #selector(wifiControl), keyEquivalent: "")
-        wc.target = self; m.addItem(wc)
         m.addItem(.separator())
         let f = NSMenuItem(title: "Browse Phone Files (USB)…", action: #selector(openFiles), keyEquivalent: ""); f.target = self; m.addItem(f)
         let p = NSMenuItem(title: "Pair New Phone…", action: #selector(pair), keyEquivalent: ""); p.target = self; m.addItem(p)

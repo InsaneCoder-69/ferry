@@ -22,7 +22,6 @@
 | Battery and status | status line | — |
 | Pair | Pair a Phone tile | Pair a Mac tile |
 | Share this Mac's Wi-Fi (needs the Mac's admin password) | menu only (owner's trust rule) | — |
-| Control over Wi-Fi with adb (developers) | menu only | — |
 | Contacts (live, nothing kept): search, Call, Text | Contacts tile | Contacts tile (opens on the Mac) |
 
 Permissions (owner's decision, 2026-12-09): the phone asks for one switch, Accessibility → "Ferry: use from Mac"; with it Ferry
@@ -50,8 +49,8 @@ Nothing in Ferry imitates an Apple device or uses Apple Account keys. Each featu
 | Lock when the phone leaves | Bluetooth LE distance | Bluetooth, first use |
 | Wired Internet | the phone's standard USB tethering + Ferry's network helper | the Mac password, once |
 | Share this Mac's Wi-Fi (menu only) | reads the Wi-Fi password from the keychain | the Mac password, each time |
-| Control with adb (menu only, developers) | needs Developer options on the phone; never asked of normal users | nothing |
 
 Soft spots, told to the owner: two private macOS calls (lock the screen now; hide the pointer while it is on the phone) can
 change with a macOS update; both fall back safely (display sleep; pointer stays visible). Wired Internet and Wi-Fi sharing
-need the Mac password, which the trust rule counts as a cost.
+need the Mac password, which the trust rule counts as a cost. Ferry needs no Developer options on the phone: the adb/scrcpy
+paths were removed 2026-12-09 (owner: users never turn Developer options on).

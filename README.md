@@ -31,7 +31,7 @@ Pair once, and the phone and the Mac work together over Wi-Fi (and USB when it's
 | Clipboard | Copy on the Mac, paste on the phone; send the phone's clipboard to the Mac with one tap |
 | Files | Both ways: drop files on the menu-bar icon, Finder → Services → Send to Phone, or the phone's share sheet |
 | Quick Share | Any Android phone can send files, text and links to the Mac from its Quick Share sheet; the Mac can send to phones in Quick Share receive mode |
-| Phone screen | See the phone on the Mac and control it with mouse and keyboard (USB), or over Wi-Fi with Wireless debugging (bundled scrcpy server) |
+| Phone screen | See the phone on the Mac and control it with mouse and keyboard, over the cable or Wi-Fi (the phone's one Ferry switch; no Developer options) |
 | Camera | The phone's camera in a Mac window; capture it with OBS Virtual Camera to use it as a webcam |
 | Calls and texts | Incoming-call banner with Answer / Decline; call or text from the Mac; SMS one-time codes appear with a Copy button |
 | Hotspot | One click: the phone is asked to turn its hotspot on and the Mac joins it |
