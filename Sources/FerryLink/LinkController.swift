@@ -1555,6 +1555,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "abortmodal" { if NSApp.modalWindow != nil { linkLog("test: closing dialog \(NSApp.modalWindow?.title ?? "")"); NSApp.abortModal() } }
             else if c == "ucstart" { if universal.canStartNow { universal.start() } }
+            else if c.hasPrefix("ucstart:"), let y = Double(c.dropFirst(8)) { if universal.canStartNow { universal.start(y: CGFloat(y)) } }
             else if c == "ucstop" { universal.stop() }
             else if c.hasPrefix("url:") { if let u = URL(string: String(c.dropFirst(4))) { open(url: u) } }
             else if c == "focusstate" { linkLog("test: phone focus \(phoneFocus)") }

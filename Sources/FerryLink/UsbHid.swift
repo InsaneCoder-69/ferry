@@ -156,7 +156,7 @@ final class UsbHid {
         }
     }
 
-    private var mq: [(dx: Int, dy: Int, wheel: Int, b: UInt8)] = []
+    private var mq: [(dx: Int, dy: Int, wheel: Int, b: UInt8, keep: Bool)] = []
     private var mButtons: UInt8 = 0, mDraining = false
 
     /// Relative motion (phone pixels before Android's own pointer speed), wheel notches (+ up), buttons (1 left, 2 right).
@@ -164,9 +164,21 @@ final class UsbHid {
     func mouse(dx: Int = 0, dy: Int = 0, wheel: Int = 0, buttons: UInt8? = nil) {
         lock.lock()
         let b = buttons ?? mButtons
-        if let last = mq.last, last.b == b { mq[mq.count - 1] = (last.dx + dx, last.dy + dy, last.wheel + wheel, b) }
-        else { mq.append((dx, dy, wheel, b)) }
+        if let last = mq.last, last.b == b, !last.keep { mq[mq.count - 1] = (last.dx + dx, last.dy + dy, last.wheel + wheel, b, false) }
+        else { mq.append((dx, dy, wheel, b, false)) }
         mButtons = b
+        let start = !mDraining; mDraining = true
+        lock.unlock()
+        if start { q.async { [self] in drainMouse() } }
+    }
+
+    /// Vertical motion at an even, unhurried pace (16 units every 8 ms, about 2000 a second), so Android's pointer
+    /// acceleration is the same every time and Ferry can learn it. Used to put the pointer at a given height.
+    func mouseSteady(dy: Int) {
+        guard dy != 0 else { return }
+        lock.lock()
+        var left = dy
+        while left != 0 { let c = max(-16, min(16, left)); mq.append((0, c, 0, mButtons, true)); left -= c }
         let start = !mDraining; mDraining = true
         lock.unlock()
         if start { q.async { [self] in drainMouse() } }
@@ -180,8 +192,10 @@ final class UsbHid {
             lock.unlock()
             repeat {
                 let x = max(-127, min(127, e.dx)), y = max(-127, min(127, e.dy)), w = max(-127, min(127, e.wheel))
+                let t0 = Date()
                 send(mouseId, [e.b, UInt8(bitPattern: Int8(x)), UInt8(bitPattern: Int8(y)), UInt8(bitPattern: Int8(w))])
                 e.dx -= x; e.dy -= y; e.wheel -= w
+                if e.keep { let left = 0.008 - Date().timeIntervalSince(t0); if left > 0 { Thread.sleep(forTimeInterval: left) } }
             } while (e.dx != 0 || e.dy != 0 || e.wheel != 0) && mouseId != 0
         }
     }

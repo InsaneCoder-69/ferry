@@ -391,6 +391,13 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
   pairing): owner's choice. Phone 0.4.97. Tested 13:57 over Wi-Fi (owner's OK, Ferry's own screen): crossed in 1.2 s from the hook, a
   300-point trackpad scroll moved the list by about a third of the screen, a short push left came back. Cable part
   (edge sensor, height, wheel) not tested: the cable dropped data at 13:56 ("needs a re-plug").
+  Cable, 14:02–14:13 (re-plugged, Ferry's own screen): edge sensor ✅ (reports within ~250 ms); wheel ✅ (phone
+  reported a scroll, the list visibly moved back to the top: the 13:36 failure was the pointer resting somewhere
+  unscrollable); short push back ✅; pointer steps 6 px off the strip after crossing (a scroll or click there landed on
+  the strip). Height matching ✅ when Android's speed was learned (0.80/0.35/0.65 exact) but unreliable: Android's pointer
+  acceleration multiplies fast moves 2–12×, so steps overshot to the top or bottom. Now: into the top-left corner (exact
+  whatever the acceleration), then down at an even pace (16 units every 8 ms) so the speed-up is constant and learned.
+  Phone 0.4.98 (edge reports always send the last position). Built, not yet tested: the owner was using the handoff.
 - 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
   "usb seen: nothing". Still comes and goes; cable/port check is on the owner's list.
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
