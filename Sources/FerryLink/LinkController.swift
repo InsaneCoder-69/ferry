@@ -48,6 +48,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var lastChange = NSPasteboard.general.changeCount
     var lastSentHash = 0
     var incoming: [UInt32: (FileHandle, URL, Int64)] = [:]
+    /// The name an incoming file gets in Downloads once it is complete; until then it is a hidden ".ferry-….part" file.
+    private var incomingName: [UInt32: String] = [:]
     var lockTimer: Timer?
     var lockDryRun = false
     var testFarUntil = Date.distantPast      // test hook blefar:<s>: Bluetooth reads "far" until then
@@ -95,6 +97,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Called by the app delegate on quit: leaves no HID devices registered on the phone.
     public func stop() {
         hid.stopNow()
+        dropPartialDownloads()
         // Quitting: the phone stops the mirror at once and retries only slowly until we wake it again.
         if let s = session { s.send(["t": "bye"]); Thread.sleep(forTimeInterval: 0.2) }
         // Give the phone back its normal USB mode (files over MTP) for other apps. Not while the Mac is locked: macOS then
@@ -386,6 +389,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     public func start() {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in self?.stop() }
+        removeLeftoverParts()
         _ = universal                                        // starts watching the screen edge
         let d = UserDefaults.standard
         if d.string(forKey: "macId") == nil { d.set(UUID().uuidString, forKey: "macId") }
@@ -710,26 +714,34 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if clip, let old = try? FileManager.default.contentsOfDirectory(at: clipDir(out: false), includingPropertiesForKeys: nil) {
                 old.forEach { try? FileManager.default.removeItem(at: $0) }
             }
-            let url = clip ? clipDir(out: false).appendingPathComponent((name as NSString).lastPathComponent)
-                           : uniqueDownload((name as NSString).lastPathComponent)
+            let final = (name as NSString).lastPathComponent
+            let url = clip ? clipDir(out: false).appendingPathComponent(final) : Self.partURL(id: id, name: final)
+            if !clip { incomingName[id] = final }
             if clip { incomingClip.insert(id) }
             else if photos?.claim((name as NSString).lastPathComponent) == true { incomingPhoto.insert(id) }
             FileManager.default.createFile(atPath: url.path, contents: nil)
             if let h = try? FileHandle(forWritingTo: url) {
                 incoming[id] = (h, url, (m["size"] as? NSNumber)?.int64Value ?? -1)
-                TransferBoard.shared.start("in:\(id)", name: url.lastPathComponent, size: (m["size"] as? NSNumber)?.int64Value ?? 0, toPhone: false)
+                TransferBoard.shared.start("in:\(id)", name: final, size: (m["size"] as? NSNumber)?.int64Value ?? 0, toPhone: false)
             }
         case "file_end":
-            guard let id = (m["id"] as? NSNumber)?.uint32Value, let f = incoming.removeValue(forKey: id) else { return }
+            guard let id = (m["id"] as? NSNumber)?.uint32Value, let f0 = incoming.removeValue(forKey: id) else { return }
+            var f = f0
+            let final = incomingName.removeValue(forKey: id)
             let got = (try? f.0.offset()).map { Int64($0) } ?? -1
             try? f.0.close()
             TransferBoard.shared.end("in:\(id)", ok: !(f.2 >= 0 && got != f.2))
             if f.2 >= 0 && got != f.2 {      // short or long: never leave a corrupt file looking complete
                 try? FileManager.default.removeItem(at: f.1)
-                linkLog("file DISCARDED: \(f.1.lastPathComponent) got \(got) of \(f.2) bytes")
+                linkLog("file DISCARDED: \(final ?? f.1.lastPathComponent) got \(got) of \(f.2) bytes")
                 return
             }
             if incomingClip.remove(id) != nil { return putClipFile(f.1) }
+            if let final {          // complete: only now does it take its real name in Downloads
+                let dest = uniqueDownload(final)
+                do { try FileManager.default.moveItem(at: f.1, to: dest); f.1 = dest }
+                catch { linkLog("file: could not name \(final) in Downloads: \(error)"); try? FileManager.default.removeItem(at: f.1); return }
+            }
             linkLog("file received: \(f.1.lastPathComponent) (\(got) bytes)")
             if f.1.lastPathComponent.hasPrefix("ferrytest-") { let u = f.1; DispatchQueue.global().async { linkLog("test: \(u.lastPathComponent) sha256 \(Self.sha256(of: u))") } }
             if incomingPhoto.remove(id) != nil { photos?.received(f.1); return }
@@ -789,11 +801,27 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// A transfer cut off by a disconnect leaves no half-written file behind.
     func dropPartialDownloads() {
-        for (_, f) in incoming {
+        for (id, f) in incoming {
             try? f.0.close(); try? FileManager.default.removeItem(at: f.1)
-            linkLog("partial file removed: \(f.1.lastPathComponent)")
+            linkLog("partial file removed: \(incomingName[id] ?? f.1.lastPathComponent)")
         }
-        incoming.removeAll()
+        incoming.removeAll(); incomingName.removeAll()
+    }
+
+    /// Where a file from the phone is written while it arrives: hidden, in Downloads (same disk, so the final rename is
+    /// instant). A crash or a forced quit can leave one behind; the next launch removes it. Never a real-looking half file.
+    static func partURL(id: UInt32, name: String) -> URL {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent(".ferry-\(id)-\(String(name.prefix(120))).part")
+    }
+
+    private func removeLeftoverParts() {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        guard let all = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
+        for n in all where n.hasPrefix(".ferry-") && n.hasSuffix(".part") {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(n))
+            linkLog("removed a half-received file left from before: \(n)")
+        }
     }
 
     func uniqueDownload(_ name: String) -> URL {
