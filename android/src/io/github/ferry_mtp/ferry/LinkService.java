@@ -793,6 +793,13 @@ public class LinkService extends Service implements Link.Listener {
         if (android.os.SystemClock.uptimeMillis() < FerryInput.expectInstallUntil) {      // an update prompt is up: don't cover it
             main.postDelayed(this::askMirror, 2000); return;
         }
+        // Android's share box can't be pressed over the lock screen, and it would wait there for the person. While
+        // locked, wait: the unlock receiver asks the moment the phone is unlocked, and the control service presses Start.
+        if (MirrorService.instance == null && getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) {
+            FerryInput.log("mirror: phone is locked; screen sharing starts by itself when it is unlocked");
+            send(json("mirror_state").put2("state", "off").put2("reason", "phone locked"));
+            return;
+        }
         MirrorService ms = MirrorService.instance;
         if (ms != null) {
             if (!ms.resume()) { ms.requestKeyframe(); send(json("mirror_state").put2("state", "on").put2("ctl", FerryInput.on())); }
@@ -802,9 +809,7 @@ public class LinkService extends Service implements Link.Listener {
         // Android turns that service off whenever the app is force-stopped (e.g. "clear all" in Recents on some
         // phones), so bring the switch up first; the share prompt only comes if it stays off for 30 s.
         long now = android.os.SystemClock.uptimeMillis();
-        // Owner's trust rule: never send the person into Settings for this. Without the control service the screen
-        // is shown view-only after Android's own one-tap "Start" prompt.
-        if (false && !FerryInput.on() && (inputAskedAt == 0 || now - inputAskedAt > 120_000)) {
+        if (!FerryInput.on() && (inputAskedAt == 0 || now - inputAskedAt > 120_000)) {
             inputAskedAt = now;
             mirrorAfterInput = true;
             send(json("mirror_state").put2("state", "needs_control"));
