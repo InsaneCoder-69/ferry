@@ -402,7 +402,7 @@ Hooks only, no phone screen, no taps. Every test file deleted afterwards by exac
 | Cut mid-send on the cable, 1 run (the port then dropped, so the next 3 "cuts" did nothing: plain Wi-Fi sends) | ✅ the cut run re-sent and finished identical in 7 s; the 3 plain Wi-Fi sends identical |
 | Cut mid-read on Wi-Fi, 3 runs (40 MB `fsget`, `linkclose` at 2, 5, 9 s) | ✅ 3/3 identical, link back in about 1 s |
 | Phone's own "Send to Mac" share (100 MB, `share:` hook starts the service path the share sheet uses) | ✅ identical, 47 s over Wi-Fi |
-| Same, link cut mid-way (`linkclose`) | 0.4.104: 3/3; 0.4.105: 0/2, the send stopped silently (a race, see 3.16); 0.4.106: ✅ 4/4 (cuts at 3, 8, 3, 12 s): half file removed, link back in 1 s, re-sent from the kept handle, identical |
+| Same, link cut mid-way (`linkclose`) | 0.4.104: 3/3; 0.4.105: 0/2, the send stopped silently (a race, see 3.22); 0.4.106: ✅ 4/4 (cuts at 3, 8, 3, 12 s): half file removed, link back in 1 s, re-sent from the kept handle, identical |
 | Files window upload, list, download, rename, delete (`files:` hook, 2 MB) | ✅ identical (over Wi-Fi: the Files window works without the cable) |
 | Same, 40 MB with the link cut 6 s into the upload | ✅ the upload carried on after the relink and finished identical |
 | Phone updates 0.4.103 → 0.4.106 over Wi-Fi (3 updates) | ✅ about 2–4 s each, control service still on |
@@ -491,13 +491,13 @@ Script: ~/Ferry-backups/reports/cutloop3-2026-12-09.sh.
   (seen working twice: 45 leftover bytes skipped, session open at once). Was: seen once (20:54:51): a cut in the middle of a 100 MB read left no link for 21 s: four Wi-Fi sessions timed out
   (POSIX 60) and the first cable handshake timed out; the read still finished identical. Wi-Fi to the phone was slow at the
   time (ping 47–141 ms). Five repeats right after: relink about 1 s each.
-- 3.14 ✅ fixed 12-09 evening (Mac + phone 0.4.103): Ferry's own software re-plug (after an update) brings the phone up in its
+- 3.20 ✅ fixed 12-09 evening (Mac + phone 0.4.103): Ferry's own software re-plug (after an update) brings the phone up in its
   default File transfer mode, which the phone reported as the person's pick, so Ferry stayed on Wi-Fi "until unplugged",
   and the phone repeated the pick to every new session. Now the Mac marks its own re-plug and tells the phone it wasn't a
   pick; the phone reports whether it still holds one in each session's info.
-- 3.15 ✅ fixed 12-09 evening (Mac): a test cable drop within 180 s of an update over the cable started a second, needless software
+- 3.21 ✅ fixed 12-09 evening (Mac): a test cable drop within 180 s of an update over the cable started a second, needless software
   re-plug ("the phone app restarted after its update"). The update marker is now cleared once the cable is back.
-- 3.16 ✅ fixed (phone 0.4.104–0.4.106): a file sent from the phone (share to "Send to Mac") was lost if the link changed
+- 3.22 ✅ fixed (phone 0.4.104–0.4.106): a file sent from the phone (share to "Send to Mac") was lost if the link changed
   mid-way; the Mac removed the half file and nothing re-sent it. The phone now waits up to 2 minutes for the link and sends
   it again (up to 5 attempts). Two more fixes found by testing: (a) a write that fails before the link's reader notices the
   end was taken as "some other failure" and the send stopped silently (0/2 on 0.4.105); a failed write now counts as a cut
