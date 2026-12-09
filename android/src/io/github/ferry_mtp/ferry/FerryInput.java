@@ -438,7 +438,7 @@ public class FerryInput extends AccessibilityService {
     static void hotspotSet(android.content.Context c, boolean on) {
         if (instance == null) { log("hotspot: control service off, asking on the phone"); return; }
         if (c.getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) log("hotspot: phone is locked, Settings opens after unlock");
-        instance.switchPattern = java.util.regex.Pattern.compile("(?i).*hotspot.*");
+        instance.switchPattern = HOTSPOT;
         instance.switchName = "hotspot"; instance.onlySwitch = false; instance.switchWant = on; instance.tether = false;
         expectHotspotUntil = SystemClock.uptimeMillis() + 15_000;
         instance.hotspotSteps = 0;
@@ -498,7 +498,10 @@ public class FerryInput extends AccessibilityService {
     private boolean tether;
     private boolean switchWant = true;
     private int hotspotSteps;
-    private java.util.regex.Pattern switchPattern = java.util.regex.Pattern.compile("(?i).*hotspot.*");
+    /** "Hotspot" as Settings says it in the main phone languages (never "tethering": that word is on the USB and
+     *  Bluetooth rows too). Most languages simply keep the English word. */
+    static final java.util.regex.Pattern HOTSPOT = java.util.regex.Pattern.compile("(?iu).*(hot ?spot|point d.acc[eè]s|punto de acceso|zona wi-?fi|ponto de acesso|ponto de acceso|roteador wi-?fi|punto di accesso|punkt dost[eę]pu|точка доступа|热点|熱點|ホットスポット|핫스팟|हॉटस्पॉट|হটস্পট|ஹாட்ஸ்பாட்|హాట్‌స్పాట్|erişim noktası|điểm phát|ฮอตสปอต|نقطة اتصال|נקודה חמה|σημείο πρόσβασης|titik akses).*");
+    private java.util.regex.Pattern switchPattern = HOTSPOT;
     private String switchName = "hotspot";
     private boolean onlySwitch;
     private final Runnable hotspot = () -> {
@@ -523,6 +526,7 @@ public class FerryInput extends AccessibilityService {
                     log(switchName + ": switched " + (switchWant ? "on" : "off") + " in Settings: " + ok);
                 }
             } else log(switchName + ": already " + (switchWant ? "on" : "off"));
+            if (switchWant && !tether && !onlySwitch && switchPattern == HOTSPOT) sendHotspotCreds(root);
             expectHotspotUntil = 0;
             int back = hotspotSteps + 1;
             // Back only while Settings is in front: never close Ferry or whatever the person was in before.
@@ -539,6 +543,49 @@ public class FerryInput extends AccessibilityService {
             if (row != null && selfClick(row)) { hotspotSteps++; log("hotspot: opened " + row.getText()); }
         }
     };
+
+    // ------------------------------------------------------------------ hotspot name and password
+
+    private static final String NAME_L = "(?:hotspot name|wi-?fi hotspot name|network name|name|ssid|nombre de (?:la )?red|nombre|nom du réseau|nom|nome da rede|nome della rete|nome|netzwerkname|name des netzwerks|nazwa sieci|имя сети|название сети|网络名称|名称|ネットワーク名|네트워크 이름|नेटवर्क का नाम|ağ adı|tên mạng)";
+    private static final String PASS_L = "(?:hotspot password|wi-?fi hotspot password|password|passwort|kennwort|mot de passe|contraseña|senha|palavra-passe|hasło|пароль|密码|密碼|パスワード|비밀번호|पासवर्ड|şifre|parola|mật khẩu|kata sandi)";
+    private static final java.util.regex.Pattern NAME_ONLY = java.util.regex.Pattern.compile("(?iu)^\\s*" + NAME_L + "\\s*$");
+    private static final java.util.regex.Pattern PASS_ONLY = java.util.regex.Pattern.compile("(?iu)^\\s*" + PASS_L + "\\s*$");
+    private static final java.util.regex.Pattern NAME_KV = java.util.regex.Pattern.compile("(?iu)^\\s*" + NAME_L + "\\s*[:：]\\s*(.+?)\\s*$");
+    private static final java.util.regex.Pattern PASS_KV = java.util.regex.Pattern.compile("(?iu)^\\s*" + PASS_L + "\\s*[:：]\\s*(.+?)\\s*$");
+
+    /** Like Instant Hotspot: the hotspot page Ferry just used shows the hotspot's name and password; read them
+     *  ("Name: X" in one line, or a "Hotspot name" row with the value under it) and send them to the Mac over the
+     *  encrypted link so it can join with nothing typed. Never logged. A hidden password (dots) isn't sent. */
+    private void sendHotspotCreds(AccessibilityNodeInfo root) {
+        java.util.List<String> texts = new java.util.ArrayList<>();
+        textsInOrder(root, texts, 0);
+        String name = null, pass = null;
+        for (int i = 0; i < texts.size(); i++) {
+            for (String line : texts.get(i).split("\\n")) {
+                java.util.regex.Matcher m;
+                if (name == null && (m = NAME_KV.matcher(line)).matches()) name = m.group(1);
+                if (pass == null && (m = PASS_KV.matcher(line)).matches()) pass = m.group(1);
+            }
+            String next = i + 1 < texts.size() ? texts.get(i + 1).trim() : null;
+            if (next != null && !next.isEmpty()) {
+                if (name == null && NAME_ONLY.matcher(texts.get(i)).matches() && !PASS_ONLY.matcher(next).matches()) name = next;
+                if (pass == null && PASS_ONLY.matcher(texts.get(i)).matches() && !NAME_ONLY.matcher(next).matches()) pass = next;
+            }
+        }
+        boolean hidden = pass != null && pass.matches("[•●*·∙\\u2022\\s]+");
+        LinkService s = LinkService.instance;
+        if (name != null && pass != null && !hidden && pass.length() >= 8 && s != null) {
+            s.send(LinkService.json("hotspot_creds").put2("ssid", name).put2("pass", pass));
+            log("hotspot: sent its name and password to the Mac");
+        } else log("hotspot: couldn't read its name and password here (" + (name == null ? "no name" : "name ok") + ", "
+                + (pass == null ? "no password" : hidden ? "password hidden" : "password ok") + ")");
+    }
+    private static void textsInOrder(AccessibilityNodeInfo n, java.util.List<String> out, int depth) {
+        if (n == null || depth > 40 || out.size() > 300) return;
+        CharSequence t = n.getText();
+        if (t != null && t.length() > 0 && !n.isPassword()) out.add(t.toString());
+        for (int i = 0; i < n.getChildCount(); i++) textsInOrder(n.getChild(i), out, depth + 1);
+    }
 
     /** A switch, whatever the maker calls it (realme's USB tethering switch doesn't even say it's checkable). */
     static boolean switchLike(AccessibilityNodeInfo n) {

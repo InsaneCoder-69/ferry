@@ -1,4 +1,5 @@
 import AppKit
+import CoreLocation
 import CryptoKit
 import UniformTypeIdentifiers
 import Carbon.HIToolbox
@@ -713,6 +714,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if incomingPhoto.remove(id) != nil { photos?.received(f.1); return }
             post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
         case "mirror_state": mirror?.phoneState(m)
+        case "hotspot_creds":
+            if let ssid = m["ssid"] as? String, let pw = m["pass"] as? String, !ssid.isEmpty { phoneHotspotCreds(ssid: ssid, password: pw) }
         case "hotspot_state":
             let on = m["on"] as? Bool ?? false
             linkLog("hotspot: phone reports it is \(on ? "on" : "off")")
@@ -1221,27 +1224,92 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
     }
     func joinHotspotWith(saved: (ssid: String, password: String)?, ask: Bool) {
-        var creds = saved
-        if creds == nil, UserDefaults.standard.string(forKey: HotspotJoin.defaultsKey) != nil, !ask {
-            linkLog("hotspot: the saved password couldn't be read (macOS keychain prompt refused or not answered)")
-        }
-        if creds == nil || ask {
+        if ask {                                  // Option-click: type them by hand
             NSApp.activate(ignoringOtherApps: true)
-            guard let (ssid, pw) = HotspotJoin.askCredentials(defaultSSID: creds?.ssid ?? phoneName), !ssid.isEmpty else { return }
+            guard let (ssid, pw) = HotspotJoin.askCredentials(defaultSSID: saved?.ssid), !ssid.isEmpty else { return }
             HotspotJoin.save(ssid: ssid, password: pw)
-            creds = (ssid, pw)
+            return startHotspotJoin(ssid: ssid, password: pw)
         }
-        guard let (ssid, pw) = creds else { return }
+        // macOS shows new Wi-Fi names only to apps allowed Location: ask once (a single click), explained.
+        let st = hotspotLocation.authorizationStatus
+        if st == .notDetermined {
+            post(id: "hotspotloc", title: "Allow Location for Ferry, once", body: "macOS shows Wi-Fi network names only to apps with Location. Ferry needs it to find your phone's hotspot; it never reads where you are.")
+            NSApp.activate(ignoringOtherApps: true)          // macOS asks only for the app in front
+            hotspotLocation.requestWhenInUseAuthorization()
+        } else if st == .denied || st == .restricted {
+            post(id: "hotspotloc", title: "Ferry needs Location to find the hotspot", body: "System Settings → Privacy & Security → Location Services → Ferry on. macOS shows Wi-Fi names only to apps with it.")
+        }
+        // Like Instant Hotspot: the phone turns its hotspot on and reads its name and password off its own Settings
+        // page, then sends them over the encrypted link. Nothing to type. A saved pair is used meanwhile.
         session?.send(["t": "hotspot_prompt"])
-        post(id: "hotspot", title: "Turn on your phone's hotspot", body: "Ferry joins \(ssid) as soon as it appears (up to 2 minutes).")
+        post(id: "hotspot", title: "Turning on your phone's hotspot", body: "This Mac joins it by itself in a few seconds.")
+        hotspotWaitingCreds = true
+        if let (ssid, pw) = saved { startHotspotJoin(ssid: ssid, password: pw, prompted: true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
+            guard let self, self.hotspotWaitingCreds else { return }
+            self.hotspotWaitingCreds = false
+            if self.hotspotJoin == nil { self.askHotspotAgain(wrong: nil) }
+        }
+    }
+    var hotspotWaitingCreds = false
+    let hotspotLocation = CLLocationManager()
+    /// The phone read its hotspot's name and password (never logged).
+    func phoneHotspotCreds(ssid: String, password: String) {
+        let wasWaiting = hotspotWaitingCreds; hotspotWaitingCreds = false
+        linkLog("hotspot: the phone sent its hotspot name and password")
+        DispatchQueue.global(qos: .utility).async {
+            let old = HotspotJoin.saved()
+            if old?.ssid != ssid || old?.password != password { HotspotJoin.save(ssid: ssid, password: password) }
+            DispatchQueue.main.async {
+                guard wasWaiting || self.hotspotJoin != nil else { return }
+                if let j = self.hotspotJoin, old?.ssid == ssid, old?.password == password { _ = j; return }   // already joining these
+                self.hotspotJoin?.cancelled = true
+                self.startHotspotJoin(ssid: ssid, password: password, prompted: true)
+            }
+        }
+    }
+    func startHotspotJoin(ssid: String, password pw: String, prompted: Bool = false) {
+        if !prompted { session?.send(["t": "hotspot_prompt"]) }
         let j = HotspotJoin()
         hotspotJoin = j
         j.join(ssid: ssid, password: pw, timeout: 120, log: { linkLog("hotspot: " + $0) }) { [weak self] ok, msg in
-            self?.hotspotJoin = nil
-            if ok { self?.hotspotGateway = HotspotJoin.defaultGateway() }
-            self?.refreshHotspotState()
-            self?.post(id: "hotspot", title: ok ? "Connected to \(ssid)" : "Couldn't join \(ssid)", body: msg)
+            guard let self, !j.cancelled else { return }
+            self.hotspotJoin = nil
+            if ok { self.hotspotGateway = HotspotJoin.defaultGateway() }
+            self.refreshHotspotState()
+            if !ok, msg == HotspotJoin.notFound {
+                if self.hotspotWaitingCreds { return }        // the phone's own name and password are on their way
+                if !HotspotJoin.canSeeNames { return self.showLocationNeeded() }
+                return self.askHotspotAgain(wrong: ssid)
+            }
+            self.post(id: "hotspot", title: ok ? "Connected to \(ssid)" : "Couldn't join \(ssid)", body: msg)
         }
+    }
+
+    /// Without Location macOS hides new Wi-Fi names, so the hotspot can't be found: say so and open the right page.
+    func showLocationNeeded() {
+        linkLog("hotspot: can't see Wi-Fi names without Location; opened its settings")
+        session?.send(["t": "hotspot_stop"])
+        post(id: "hotspotloc", title: "Turn on Location for Ferry", body: "macOS shows Wi-Fi network names only to apps with Location. Turn Ferry on in the list that just opened, then click Join Phone Hotspot again.")
+        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") { NSWorkspace.shared.open(u) }
+    }
+    @objc func hotspotLocationCheck() { linkLog("hotspot: location \(hotspotLocation.authorizationStatus.rawValue) canSeeNames=\(HotspotJoin.canSeeNames)") }
+
+    /// The saved hotspot name isn't on the air: ask for the right name and password once, then join.
+    func askHotspotAgain(wrong: String?) {
+        linkLog("hotspot: no network named as saved; asking for the hotspot's name and password")
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in      // modals from the run loop, never a main-queue block
+            guard let self else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            let note = wrong.map { "Your phone's hotspot is on, but this Mac can't see a network called “\($0)”. Type the name and password exactly as your phone shows them (phone: Settings → Hotspot)." }
+                ?? "Your phone couldn't read its hotspot's name and password by itself. Type them as your phone shows them (phone: Settings → Hotspot)."
+            guard let (ssid, pw) = HotspotJoin.askCredentials(defaultSSID: nil, note: note) else {
+                self.session?.send(["t": "hotspot_stop"]); return linkLog("hotspot: cancelled; asked the phone to turn it off")
+            }
+            HotspotJoin.save(ssid: ssid, password: pw)
+            self.startHotspotJoin(ssid: ssid, password: pw)
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 
     /// The Mac is on the phone's hotspot right now.
@@ -1585,6 +1653,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if v.count == 2 { m.testAdbTap(v[0], v[1]) }
             }
             else if c == "hotspotjoin" { joinHotspot() }
+            else if c == "locstate" { hotspotLocationCheck() }
             else if c == "hotspoton" { linkLog("hotspot test: on=\(onPhoneHotspot) gw=\(HotspotJoin.defaultGateway() ?? "nil") peer=\(session?.peerHost ?? "nil")") }
             else if c == "hotspotleave" { leaveHotspot() }
             else if c == "hotspotprompt" { session?.send(["t": "hotspot_prompt"]) }
