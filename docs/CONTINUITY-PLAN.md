@@ -32,7 +32,7 @@ Goals
 | Zero bugs in both apps, every feature end to end, both ways, Wi-Fi and cable, tested as a real user | 🟡 ledger in 2b–2d |
 | Phases: 1 build, 2 test, 3 fix all at once, 4 rigorous real-world tests (the priority), 5 UI/UX | 🟡 phase 4 partly run |
 | Real users: Wi-Fi only, no USB debugging; but cable first when plugged in | ✅ (0.1, 0.2) |
-| Tiny apps: Mac ≤ 5 MB, Android ≤ 7–8 MB, light on RAM | ✅ 3.1 MB / 107 KB |
+| Tiny apps: Mac ≤ 5 MB, Android ≤ 7–8 MB, light on RAM | ✅ 2.4 MB / 113 KB (12-09) |
 | Works with any Android brand | 🔴 only realme tested (0.7) |
 | Mirroring: Mac controls the phone, no cast prompt ever, ≥ 60 fps, low latency, touch like real touch | ✅ picture 72–90 fps, no prompt; 🟡 control feel |
 | Use a locked phone from the Mac: PIN typed on the Mac, phone screen stays dark (phone in another room) | 🟡 / ⛔ (1.3): Android stops capture on lock; PIN on Mac built, untested with a real PIN |
@@ -326,6 +326,37 @@ when the port loses the data with the cable in, says once (at most every 15 min)
   (verified: held at 13:42:41, sent 2 s after a 500 MB send finished), and a refused install (realme's verifier,
   INSTALL_FAILED_VERIFICATION_FAILURE, seen once) is retried after a minute, up to 3 times.
 - Speeds: see 3.7.
+
+## 2j. Final pass of every tile (2026-12-09 11:00–11:25, Wi-Fi only, phone 0.4.86 → 0.4.91)
+
+The owner asked for an end-to-end pass of every tile on both main screens. The cable carried no data, so this is Wi-Fi only.
+Mac tiles were clicked with the real mouse once the hub was on a normal desktop (Ring, Pair a Phone, Quick Share, Do Not Disturb, Files picker);
+earlier presses went through the tile's accessibility press (the `press:<title>` hook), the same action a click sends.
+Phone tiles were tapped through Phone Screen's control (`atap`) with Ferry in front (`phonemain` hook). USB debugging was still on on the phone; Ferry no longer uses it.
+
+| Tile | Side | Result |
+|---|---|---|
+| Ring | Mac | ✅ after fix: the phone now reports ringing/stopped, the hub says "Ringing … Click Ring again to stop", a second click stops it, a phone with no playable alarm says so. Before: no sign on the Mac at all. Real mouse clicks verified. |
+| Clipboard | Mac | ✅ after fix: the phone confirms the text is on its clipboard ("Clipboard sent to …"); an empty Mac clipboard says "Nothing copied on the Mac". Before: silent either way. |
+| Phone Screen | Mac | ✅ no prompt (Cast auto-pressed), 306 frames in 5 s, no adb |
+| Files | Mac | ✅ real picker → 200 KB test file sent in 0.04 s, sha256 identical on the phone, deleted on both sides |
+| Phone's Page | Mac | ✅ "Nothing open on the phone" when nothing is open (an open page was not tried: it would open the owner's page) |
+| Pair a Phone | Mac | ✅ code dialog with instructions and 2-minute expiry; Cancel closes it |
+| Quick Share | Mac | 🟡 window opens and searches with clear instructions; the realme was not visible to Quick Share, and making it visible needs the phone's notification shade (off-limits to the tester) |
+| Phone Files, Photos, Messages, Contacts | Mac + phone | ⏸ not opened: the session's safety check blocks loading the owner's private data. Passed in earlier runs (W3, 1.14, 1.22); owner to click once |
+| Hotspot | Mac + phone | ⏸ skipped: moves the Mac off its Wi-Fi; phone tile opens the hotspot settings page (not to be captured) |
+| Wired Internet | Mac + phone | ⏸ waits for a cable that carries data |
+| Do Not Disturb switch | Mac | ✅ on → phone DND on in the same second; off → off |
+| Lock this Mac when the phone leaves | Mac | ⏸ needs the owner's Allow on the Bluetooth prompt, and the test locks the Mac |
+| Hub scrolling | Mac | ✅ after fix: tiles slid under a see-through title bar and overlapped the title; now the system title bar covers them |
+| Clipboard | phone | ✅ phone → Mac, 13 bytes arrived (content not viewed) |
+| This screen | phone | ✅ after fix: it now asks the Mac to open Phone Screen (picture in under 1 s). Before: a no-op when a paused capture was kept, and even a fresh capture showed nothing because the Mac had no window |
+| Quick Share | phone | 🟡 opens Google's Quick Share; Android hides that screen from capture (black), so only the opening was seen |
+| Pair a Mac | phone | ✅ shows this Mac by name, IP field, code field |
+| Files | phone | ⏸ not opened (the picker lists the owner's files); passed earlier (W2) |
+| Incoming call | phone → Mac | ✅ a real incoming call during the pass showed as "call: ringing" on the Mac within a second; not touched |
+
+Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right after Phone Screen use.
 
 ## 3. Known issues to fix
 
