@@ -324,12 +324,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         var a: [(String, String?, Selector?)] = []
         if let f = fastLaneAsk { a.append((f, nil, nil)) }
         if gateNoted { a.append(("The cable's data connection dropped. Unplug the cable from the Mac and plug it back in; Wi-Fi carries on meanwhile.", nil, nil)) }
-        if session != nil && !phoneInput {
-            a.append(("On the phone, turn on “Ferry: use from Mac”. Controlling the phone, Universal Control, Wi-Fi sharing and 2× faster big copies need it.", "Show on Phone", #selector(askPhoneInput)))
-        }
-        if session != nil && phoneFiles == false {
-            a.append(("On the phone, allow Ferry “All files access” so Phone Files can show its folders.", "Show on Phone", #selector(askPhoneFiles)))
-        }
+        // Owner's trust rule: optional extras (phone control, all-files access) are never nagged for here; a feature
+        // that needs one says so when it is used.
         return a
     }
     @objc func askPhoneInput() { session?.send(["t": "input_setup"]) }

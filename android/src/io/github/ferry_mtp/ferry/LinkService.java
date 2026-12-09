@@ -802,7 +802,9 @@ public class LinkService extends Service implements Link.Listener {
         // Android turns that service off whenever the app is force-stopped (e.g. "clear all" in Recents on some
         // phones), so bring the switch up first; the share prompt only comes if it stays off for 30 s.
         long now = android.os.SystemClock.uptimeMillis();
-        if (!FerryInput.on() && (inputAskedAt == 0 || now - inputAskedAt > 120_000)) {
+        // Owner's trust rule: never send the person into Settings for this. Without the control service the screen
+        // is shown view-only after Android's own one-tap "Start" prompt.
+        if (false && !FerryInput.on() && (inputAskedAt == 0 || now - inputAskedAt > 120_000)) {
             inputAskedAt = now;
             mirrorAfterInput = true;
             send(json("mirror_state").put2("state", "needs_control"));
