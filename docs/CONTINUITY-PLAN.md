@@ -362,9 +362,11 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
 
 ## 3. Known issues to fix
 
-- 3.12 🟡 Right-edge handoff (pointer to phone) fired by accident and made the trackpad feel laggy (12-09 11:51). Fixed on
+- 3.12 ✅ (12:44) Right-edge handoff (pointer to phone) fired by accident and made the trackpad feel laggy (12-09 11:51). Fixed on
   the Mac: deliberate push only (0.3 s, 160 pt), not during a call, pointer taken only after the phone answers. Built and
-  installed, not retested with the phone (owner was on a call); switched off on this Mac until retested. Gap: a Mac
+  installed. Retested 12:44 with the owner's OK: start hook → on only after the phone answered, pointer moved, off; a
+  48 pt flick in 60 ms at the edge (the old trigger) → nothing; a 270 pt push over 450 ms → handed over, then back. Switched
+  back on. Gap: a Mac
   restarted mid-call didn't know about the call (a resumed session kept the old call monitor); phone 0.4.93 resends an
   ongoing call to each new session (built; the 'idle' report on session start was seen, the mid-call case needs a call). The guard sees phone-network calls only, not app calls (WhatsApp etc.).
 - 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
