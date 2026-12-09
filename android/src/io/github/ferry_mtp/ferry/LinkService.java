@@ -49,6 +49,7 @@ import org.json.JSONObject;
 public class LinkService extends Service implements Link.Listener {
     static final String TAG = "FerryLink";
     static final String CH_LINK = "link", CH_EVENTS = "events", CH_XFER = "transfers";
+    private android.os.PowerManager.WakeLock keepScreen;
     static final String ACTION_PAIR = "pair", ACTION_SEND_TEXT = "send_text", ACTION_SEND_FILE = "send_file", ACTION_STOP_RING = "stop_ring";
     static volatile LinkService instance;
     static volatile String status = "Not connected";
@@ -619,6 +620,15 @@ public class LinkService extends Service implements Link.Listener {
             case "wifi_q": {                      // fast lane preflight: same Wi-Fi? can the phone switch to file mode now?
                 String why = FerryInput.usbFilesBlocker(this);
                 send(json("wifi_a").put2("ip", wifiIp()).put2("can", why.isEmpty()).put2("why", why).put2("auto", FerryInput.canTapUsbFiles()));
+                break;
+            }
+            case "test_keep_screen": {     // test (owner's request): hold the screen on, dimmed, for "min" minutes (0 = let go)
+                android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+                if (keepScreen != null && keepScreen.isHeld()) keepScreen.release();
+                int min = m.optInt("min", 0);
+                if (min > 0) { keepScreen = pm.newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK, "ferry:keepscreen"); keepScreen.acquire(min * 60_000L); }
+                FerryInput.log("test: screen kept on for " + min + " min (locked=" + getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()
+                        + " screen=" + pm.isInteractive() + ")", true);
                 break;
             }
             case "test_share": {                  // test: hand a ferrytest- file in Download to the share path, as the share sheet does
