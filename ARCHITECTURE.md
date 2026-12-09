@@ -376,6 +376,27 @@ Problems found and fixed on the way:
   - nothing recorded why a copy stopped; the app now writes one line per connection or transfer error to stderr (`ferry HH:MM:SS upload of X failed after N bytes: …`).
   The leftover folder was deleted by name with `mtpcli` (the same one-time read of top-level names as above, nothing printed) and confirmed gone.
 
+## 11. Ferry link (the phone features)
+
+Everything above is about file transfer over MTP. Ferry link adds the rest (notifications, clipboard, files, phone
+screen, messages, contacts and calls, photos, hotspot, Wired Internet, Quick Share, the pointer past the right edge).
+In short:
+
+- **Two apps, one link.** The phone app (`android/`, plain Java, no Gradle, about 115 KB) and the Mac
+  (`Sources/FerryLink`, `Sources/LinkCore`) speak an encrypted framed protocol: [docs/LINK-PROTOCOL.md](docs/LINK-PROTOCOL.md).
+- **Two roads.** Wi-Fi (Bonjour + TCP) and the USB cable (Android Open Accessory). The link moves between them by
+  itself; the cable wins when it is up. Big files can take the faster MTP lane when the phone is in File transfer mode.
+- **No Developer options, no Apple account.** The phone needs one switch (Accessibility); each feature goes through
+  Ferry's own link or a standard door macOS opens to any device. The full table is in
+  [docs/FEATURES-ON-SCREEN.md](docs/FEATURES-ON-SCREEN.md).
+- **Pointer past the right edge.** Over the cable the Mac plugs a virtual USB mouse (AOA HID) into the phone, so Android
+  shows its own pointer; a 2-pixel strip at the phone's left edge reports where it is, and the Mac moves it to the height
+  it left the Mac at a steady pace, learning Android's pointer speed-up. Over Wi-Fi the phone draws Ferry's own pointer.
+- **The Mac updates the phone.** `scripts/bundle.sh` puts the phone app inside Ferry.app; the Mac installs newer
+  versions over the link.
+- **Decisions and tests.** Every design choice is in [docs/decision.md](docs/decision.md); the test plan and bug log in
+  [docs/CONTINUITY-PLAN.md](docs/CONTINUITY-PLAN.md).
+
 ## Sources
 
 - Apple SDK headers (macOS 27.2): `IOUSBHost.framework/Headers/IOUSBHostDefinitions.h` and `IOUSBHostObject.h` (seize/capture options), `ImageCaptureCore.framework/Headers/ICCameraDevice.h` (`requestSendPTPCommand`, `ptpEventHandler`)
