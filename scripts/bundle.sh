@@ -73,10 +73,6 @@ if [ -z "${NO_APK:-}" ] && [ -f android/build/Ferry.apk ]; then
     cp android/build/Ferry.apk "$APP/Contents/Resources/Ferry.apk"
     sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' android/AndroidManifest.xml | head -1 > "$APP/Contents/Resources/phone-version.txt"
 fi
-# scrcpy server (Apache-2.0) for low-latency control over Wi-Fi; see vendor/scrcpy/NOTICE.md
-cp vendor/scrcpy/scrcpy-server-v5.0.1 "$APP/Contents/Resources/scrcpy-server.jar"
-cp vendor/scrcpy/NOTICE.md "$APP/Contents/Resources/scrcpy-NOTICE.md"
-cp vendor/scrcpy/LICENSE "$APP/Contents/Resources/scrcpy-LICENSE"
 
 ICONSET="build/AppIcon.iconset"
 rm -rf "$ICONSET"

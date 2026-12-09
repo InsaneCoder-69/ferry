@@ -258,7 +258,6 @@ final class HubWindowController: NSWindowController {
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if on { chips.addArrangedSubview(chip("● Connected", .systemGreen)) }
         if link.hid.available { chips.addArrangedSubview(chip("USB control", .systemBlue)) }
-        if link.adbCtl.isConnected { chips.addArrangedSubview(chip("Wi-Fi control", .systemBlue)) }
         if link.quickShareOn { chips.addArrangedSubview(chip("Quick Share receiving", .systemPurple)) }
         if link.lockWhenAway { chips.addArrangedSubview(chip("Walk-away lock", .systemOrange)) }
         phoneTiles.forEach { $0.isEnabled = on }
