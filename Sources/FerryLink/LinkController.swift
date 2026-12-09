@@ -1649,6 +1649,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 }
             }
             else if c == "mirrorclose" { mirror?.close() }
+            else if c == "mirrorinput" { mirror?.testInput() }
             else if c.hasPrefix("pushapk:") { send(file: URL(fileURLWithPath: String(c.dropFirst(8)))) }
             else if c == "swipeL" { mirror?.swipeTest(from: 0.85, to: 0.15, y: 0.45) }
             else if c == "swipeR" { mirror?.swipeTest(from: 0.15, to: 0.85, y: 0.45) }
