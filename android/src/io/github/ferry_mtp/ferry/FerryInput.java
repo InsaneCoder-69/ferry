@@ -841,7 +841,11 @@ public class FerryInput extends AccessibilityService {
         if (inFlight || !down || stroke == null) return;
         if (!moved && !upPending) return;
         long now = SystemClock.uptimeMillis();
-        long dur = Math.max(1, Math.min(upPending ? 400 : 50, now - lastAt));
+        // The finger has been held on the phone the whole time already, so a segment must not replay that time again
+        // (it used to: every click arrived late by its own length, and a slow click became a long-press).
+        // Standing still: lift (or stay) at once. Moving: a short segment, long enough for Android to read the speed.
+        boolean still = tgtX == lastX && tgtY == lastY;
+        long dur = still ? 1 : Math.max(8, Math.min(upPending ? 40 : 24, now - lastAt));
         Path path = new Path();
         path.moveTo(lastX, lastY);
         path.lineTo(tgtX, tgtY);
@@ -913,8 +917,8 @@ public class FerryInput extends AccessibilityService {
                     float u = getWidth() / 28f;
                     arrow.reset(); arrow.moveTo(2 * u, 2 * u); arrow.lineTo(2 * u, 22 * u); arrow.lineTo(7.5f * u, 17 * u);
                     arrow.lineTo(11 * u, 25 * u); arrow.lineTo(14.5f * u, 23.5f * u); arrow.lineTo(11 * u, 16 * u); arrow.lineTo(18 * u, 16 * u); arrow.close();
-                    fill.setStyle(android.graphics.Paint.Style.FILL); fill.setColor(0xFF000000); c.drawPath(arrow, fill);
-                    fill.setStyle(android.graphics.Paint.Style.STROKE); fill.setStrokeWidth(1.6f * u); fill.setColor(0xFFFFFFFF); c.drawPath(arrow, fill);
+                    fill.setStyle(android.graphics.Paint.Style.FILL); fill.setColor(0xFFFFFFFF); c.drawPath(arrow, fill);   // Android's own pointer: white, dark edge
+                    fill.setStyle(android.graphics.Paint.Style.STROKE); fill.setStrokeWidth(1.3f * u); fill.setColor(0xFF202020); c.drawPath(arrow, fill);
                 }
             };
             android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(size, size,
