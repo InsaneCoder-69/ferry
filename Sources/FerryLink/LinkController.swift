@@ -1524,7 +1524,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c.hasPrefix("dismiss:") { session?.send(["t": "dismiss", "key": String(c.dropFirst(8))]) }
             else if c == "state" {
-                linkLog("state: connected=\(session != nil) phone=\(phoneName) battery=\(battery) lockWhenAway=\(lockWhenAway) lockArmed=\(lockTimer?.isValid ?? false)")
+                linkLog("state: connected=\(session != nil) phone=\(phoneName) battery=\(battery) lockWhenAway=\(lockWhenAway) lockArmed=\(lockTimer?.isValid ?? false) phoneLock=\(phoneLock.map { "locked \($0["locked"] ?? "?") screen \($0["screen"] ?? "?")" } ?? "unknown")")
             }
             else if c == "delivered" {
                 center.getDeliveredNotifications { ns in
@@ -1586,6 +1586,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     } catch { linkLog("fs \(path): \(error)") }
                 }
             }
+            else if c.hasPrefix("keepscreen:"), let n = Int(c.dropFirst(11)) { session?.send(["t": "test_keep_screen", "min": n]) }
             else if c.hasPrefix("share:") { session?.send(["t": "test_share", "name": String(c.dropFirst(6))]) }   // test: the phone's share path
             else if c.hasPrefix("rmdl:") {           // test: delete one of Ferry's own ferrytest- files from Downloads, exact name
                 let n = String(c.dropFirst(5)), dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
