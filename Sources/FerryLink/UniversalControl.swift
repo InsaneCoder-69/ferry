@@ -32,6 +32,11 @@ final class UniversalControl {
     private var down = false
     private var scrollAt: CGPoint?, scrollEnd: Timer?
     private var pending = false
+    /// On the cable: a USB mouse plugged into the phone, so Android shows its own pointer and takes real clicks.
+    /// Otherwise (Wi-Fi, or a phone that refuses it) Ferry draws the pointer and taps for you.
+    var hid: UsbHid? { didSet { hid?.onMouseLost = { [weak self] in self?.mouseLost() } } }
+    private(set) var usbMouse = false
+    private var fx: CGFloat = 0, fy: CGFloat = 0, wheelAcc: CGFloat = 0
 
     var canStartNow: Bool { canStart() }
 
@@ -98,17 +103,29 @@ final class UniversalControl {
         active = true
         // A little way in, so the pointer is plainly on the phone and a small wobble back doesn't end it.
         px = w * 0.08; py = max(0, min(1, entryY)) * h; leftPush = 0; down = false; engagedAt = Date()
-        guard startTap() else { active = false; return }
+        usbMouse = hid?.mouseStart() ?? false
+        guard startTap() else { active = false; if usbMouse { hid?.mouseStop(); usbMouse = false }; return }
         hideCursor(true)
         CGAssociateMouseAndMouseCursorPosition(0)
-        movePointer()
-        linkLog("universal control: on")
+        fx = 0; fy = 0; wheelAcc = 0
+        if usbMouse {
+            // Android's pointer starts wherever it was: push it to the left edge, then a little way in, so Ferry knows where it is.
+            hid?.mouse(dx: -127 * 24)
+            hid?.mouse(dx: Int(px))
+        } else {
+            movePointer()
+        }
+        linkLog("universal control: on (\(usbMouse ? "Android's own pointer, USB mouse" : "drawn pointer"))")
     }
 
     func stop() {
         guard active else { return }
         active = false
-        if down { touch(2) }
+        if usbMouse {
+            hid?.mouse(buttons: 0)
+            hid?.mouseStop(); usbMouse = false
+        } else if down { touch(2) }
+        down = false
         endScroll()
         send(["t": "uc", "on": 0])
         stopTap()
@@ -212,9 +229,30 @@ final class UniversalControl {
             leftPush += -nx
             if leftPush > 160 && Date().timeIntervalSince(engagedAt) > 0.8 { return stop() }
         } else if nx > 2 { leftPush = 0 }
+        if usbMouse {
+            // Whole units to the phone, the remainder kept. Ferry's own estimate of where the pointer is decides the way back.
+            fx += dx * usbScale; fy += dy * usbScale
+            let ix = Int(fx.rounded(.towardZero)), iy = Int(fy.rounded(.towardZero))
+            fx -= CGFloat(ix); fy -= CGFloat(iy)
+            if ix != 0 || iy != 0 { hid?.mouse(dx: ix, dy: iy) }
+            px = max(0, min(w - 1, px + CGFloat(ix))); py = max(0, min(h - 1, py + CGFloat(iy)))
+            if nx < 0 && px > 0 { px = 0 }
+            return
+        }
         px = max(0, min(w - 1, nx)); py = max(0, min(h - 1, py + dy * scale))
         movePointer()
         if down { touch(1) }
+    }
+
+    /// Mac points → mouse units (Android then applies its own pointer speed and acceleration).
+    private let usbScale: CGFloat = 1.6
+
+    /// The cable stopped taking mouse reports: carry on with the drawn pointer.
+    private func mouseLost() {
+        guard active, usbMouse else { return }
+        usbMouse = false; down = false
+        linkLog("universal control: USB mouse lost, drawing the pointer instead")
+        movePointer()
     }
 
     private func movePointer() {
@@ -233,12 +271,22 @@ final class UniversalControl {
         send(["t": "in_touch", "a": a, "x": Double(max(0, min(1, q.x / w))), "y": Double(max(0, min(1, q.y / h)))])
     }
 
-    func mouseDown() { endScroll(); down = true; touch(0) }
-    func mouseUp() { guard down else { return }; down = false; touch(2) }
-    func rightClick() { send(["t": "in_key", "k": "back"]) }
+    func mouseDown() { endScroll(); down = true; if usbMouse { hid?.mouse(buttons: 1) } else { touch(0) } }
+    func mouseUp() { guard down else { return }; down = false; if usbMouse { hid?.mouse(buttons: 0) } else { touch(2) } }
+    func rightClick() {
+        if usbMouse { hid?.mouse(buttons: 2); hid?.mouse(buttons: 0); return }      // Android's own right click (Back, or a menu)
+        send(["t": "in_key", "k": "back"])
+    }
 
     /// Scrolling drags a finger from the pointer, the content following it (as on the trackpad).
     func scrolled(_ e: NSEvent) {
+        if usbMouse {
+            // The wheel: a notch per ~20 points of a trackpad swipe, or per line of a mouse wheel, in the direction the content moves.
+            wheelAcc += e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 20 : e.scrollingDeltaY
+            let n = Int(wheelAcc.rounded(.towardZero))
+            if n != 0 { wheelAcc -= CGFloat(n); hid?.mouse(wheel: n) }
+            return
+        }
         guard !down else { return }
         let k: CGFloat = e.hasPreciseScrollingDeltas ? 2.2 : 24
         lastScroll = "precise=\(e.hasPreciseScrollingDeltas) dy=\(e.scrollingDeltaY) at=\(Int(scrollAt?.y ?? -1))"

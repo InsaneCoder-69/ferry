@@ -375,7 +375,8 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
   Fixed, plus a deeper entry, a firmer way back and a hint on the phone (0.4.94). Two handoffs in a row: pointer shown both.
 - 3.16 🟡 Clicks from the Mac slow (owner, 12:50): gesture segments replayed held time (a click late by its own length,
   slow clicks became long-presses). Fixed in 0.4.95, not yet measured (phone locked). Owner also wants Android's real
-  pointer: only a hardware-like mouse gives it (AOA HID over the cable); not built, owner to choose.
+  pointer: built 13:15 as a USB mouse over the cable (AOA HID) for the handoff; accepted by the phone, feel to be
+  judged by the owner.
 - 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
   "usb seen: nothing". Still comes and goes; cable/port check is on the owner's list.
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
