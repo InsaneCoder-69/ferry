@@ -365,7 +365,10 @@ Sizes after the pass: Mac app 2.4 MB, phone app 113 KB; Mac memory ~112 MB right
 - 3.12 🟡 Right-edge handoff (pointer to phone) fired by accident and made the trackpad feel laggy (12-09 11:51). Fixed on
   the Mac: deliberate push only (0.3 s, 160 pt), not during a call, pointer taken only after the phone answers. Built and
   installed, not retested with the phone (owner was on a call); switched off on this Mac until retested. Gap: a Mac
-  restarted mid-call doesn't know about the call (the phone reports calls only on a change).
+  restarted mid-call doesn't know about the call (the phone reports calls only on a change; a resumed session keeps
+  the old call monitor). The guard sees phone-network calls only, not app calls (WhatsApp etc.).
+- 3.13 🟡 Cable: carried data 06:26–06:33Z (Phone Screen ran "over the cable" at 06:31Z), then "accessory gone" and
+  "usb seen: nothing". Still comes and goes; cable/port check is on the owner's list.
 - 3.8 ~~Phone Files failed when the link moved between cable and Wi-Fi mid-copy~~ fixed 12-08 22:15 (Mac): writes re-sent on the new
   session, reads asked again (also when the phone answers "link gone"), requests between sessions wait up to 15 s. Cuts at 1,
   2, 4, 5, 7 and 9 s into a 100 MB upload: all identical; a cut mid 200 MB download: identical.
