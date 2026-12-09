@@ -1048,6 +1048,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     var contacts: ContactsWindowController?
+    lazy var handsFree = HandsFree()
     /// The phone's contacts, live: search, Call (the phone dials) or Text (Messages opens to that number).
     @objc func openContacts() {
         guard session != nil else { return }
@@ -1592,6 +1593,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "blestats" { linkLog("ble stats: state=\(ble.state) near=\(ble.isNear().map { "\($0)" } ?? "nil") lastSeen=\(ble.lastSeen.map { "\(Int(-$0.timeIntervalSinceNow))s ago" } ?? "never")") }
             else if c.hasPrefix("qssend:") { qsPicker.run(files: [URL(fileURLWithPath: String(c.dropFirst(7)))], text: nil, autoPick: true) }
             else if c.hasPrefix("qstext:") { qsPicker.run(files: [], text: String(c.dropFirst(7)), autoPick: true) }
+            else if c.hasPrefix("hfp:") {                                   // test: Bluetooth hands-free probe
+                let a = String(c.dropFirst(4))
+                switch a {
+                case "list": handsFree.list()
+                case "connect": handsFree.connect()
+                case "sco": handsFree.sco(true)
+                case "unsco": handsFree.sco(false)
+                case "hang": handsFree.hang()
+                case "off": handsFree.off()
+                case "status": handsFree.status()
+                default: if a.hasPrefix("dial:") { handsFree.dial(String(a.dropFirst(5))) }
+                }
+            }
             else if c.hasPrefix("dial:") { session?.send(["t": "call_dial", "number": String(c.dropFirst(5))]) }
             else if c == "callanswer" || c == "calldecline" { session?.send(["t": c == "callanswer" ? "call_answer" : "call_decline"]) }
             else if c == "sleepsim" { sleeping = true; session?.send(["t": "mac_sleep"]); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.sleeping = false } }
