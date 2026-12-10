@@ -364,6 +364,83 @@ test("Mac beacon token: fixed vector shared with the phone (MacTokenTest.java)")
     check(MacBeaconToken.slot(at: Date(timeIntervalSince1970: 899)) == 0 && MacBeaconToken.slot(at: Date(timeIntervalSince1970: 900)) == 1, "15-minute slots")
 }
 
+func hex(_ d: Data) -> String { d.map { String(format: "%02x", $0) }.joined() }
+func unhex(_ s: String) -> Data { Data(stride(from: 0, to: s.count, by: 2).map { UInt8(s[s.index(s.startIndex, offsetBy: $0)..<s.index(s.startIndex, offsetBy: $0 + 2)], radix: 16)! }) }
+let bleLT = Data(0..<32), blePhoneSalt = Data(0x40..<0x50), bleMacSalt = Data(0x50..<0x60)
+
+test("BLE side channel: key vector shared with the phone (BleWireTest.java)") {
+    // K, p2m, m2p and the want token were computed independently with Python's hmac/hashlib; the sealed frames come
+    // from CryptoKit here and are checked against javax.crypto by android/test/BleWireTest.java at every phone build.
+    check(hex(BleWire.key(lt: bleLT)) == "16f5c4122cbdbd245192ded1c4785fad755c63645f7051dc3e4d0dc7181e4b37", "K = HKDF(LT, ferry-ble-v1)")
+    let k = BleWire.sessionKeys(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt)
+    check(hex(LinkCrypto.bytes(k.p2m)) == "4aade6415621ada1caf62cfce13b0389587fedbadb4241d780485f543a2f921c", "p2m key")
+    check(hex(LinkCrypto.bytes(k.m2p)) == "6a31fb36b99fbc0a0e0274eb9c2a056bedf9dd10d9155a1f1ef550211e55f3e6", "m2p key")
+    check(hex(BleWire.wantToken(secret: bleLT, slot: 1_984_000)) == "7a1f0005fc6e6163f04e2d760b7048de", "want token")
+    let u = BleWire.uuids(secret: bleLT, slot: 1_984_000)
+    check(hex(u.service) == "7a1f00027dd695805896e3bdc750d89c" && hex(u.write) == "7a1f00037dd695805896e3bdc750d89c"
+          && hex(u.notify) == "7a1f00047dd695805896e3bdc750d89c", "service = beacon token; characteristics share its secret bytes")
+    var phone = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: false)
+    var mac = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: true)
+    let ring = phone.seal(Data(#"{"t":"ring"}"#.utf8))!, wake = mac.seal(Data(#"{"t":"wake"}"#.utf8))!
+    check(hex(ring) == "00000000000000000000000098e0ba7999a374709b79c9a0b87a209f221851cfd86c5bbca9233910", "phone's first frame: " + hex(ring))
+    check(hex(wake) == "000000000000000000000000f93449acbdb5324eaee2ef61841983519726f734a948407e26a79839", "Mac's first frame: " + hex(wake))
+    check((try? mac.open(ring)) == Data(#"{"t":"ring"}"#.utf8) && (try? phone.open(wake)) == Data(#"{"t":"wake"}"#.utf8), "each side opens the other's")
+    check(BleWire.hello(salt: blePhoneSalt).count == 18 && BleWire.parseHello(BleWire.hello(salt: blePhoneSalt)) == blePhoneSalt, "hello round trip")
+    check(BleWire.parseHello(Data([0x01, 0x02]) + blePhoneSalt) == nil && BleWire.parseHello(Data([0x01, 0x01]) + blePhoneSalt.prefix(15)) == nil, "bad hello refused")
+}
+
+test("BLE side channel: chunking to the MTU and reassembly, 4 KB cap") {
+    for size in [20, 23, 182, 244, 509] {
+        for n in [0, 1, 17, 100, 600, BleWire.maxMessage] {
+            var a = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: false)
+            var b = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: true)
+            let msg = random(n, UInt64(n + size))
+            let sealed = a.seal(msg)!
+            let ps = BleWire.packets(sealed, size: size)
+            check(ps.allSatisfy { $0.count <= size }, "packets fit \(size)")
+            var r = BleReassembler(), got: Data?
+            for (i, p) in ps.enumerated() {
+                let o = r.feed(p)
+                if i < ps.count - 1 { check(o == .none, "no message before the last packet") }
+                else if case .message(let m) = o { got = m }
+            }
+            check(got == sealed && (try? b.open(got!)) == msg, "\(n) bytes over \(size)-byte packets")
+        }
+    }
+    var s = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: false)
+    check(s.seal(Data(count: BleWire.maxMessage + 1)) == nil, "over 4 KB refused by the sender")
+    var r = BleReassembler()
+    if case .refused = r.feed(Data([BleWire.kFirst, 0x10, 0x1D]) + Data(count: 10)) { check(true, "") } else { check(false, "4125 announced: refused") }
+    if case .refused = r.feed(Data([BleWire.kMore, 1, 2])) { check(true, "") } else { check(false, "continuation without a start refused") }
+    _ = r.feed(Data([BleWire.kFirst, 0x00, 0x20]) + Data(count: 30))
+    if case .refused = r.feed(Data([BleWire.kMore]) + Data(count: 5)) { check(true, "") } else { check(false, "longer than announced refused") }
+    if case .refused = r.feed(Data([0x09, 1])) { check(true, "") } else { check(false, "unknown kind refused") }
+}
+
+test("BLE side channel: replays, gaps, other connections and tampering rejected") {
+    var phone = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: false)
+    var mac = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: true)
+    let f0 = phone.seal(Data(#"{"t":"clip","text":"a"}"#.utf8))!, f1 = phone.seal(Data(#"{"t":"clip","text":"b"}"#.utf8))!
+    let f2 = phone.seal(Data(#"{"t":"clip","text":"c"}"#.utf8))!
+    check((try? mac.open(f0)) != nil, "first frame opens")
+    check((try? mac.open(f0)) == nil, "the same frame again: replay rejected")
+    check((try? mac.open(f2)) == nil, "skipping a frame: rejected")
+    check((try? mac.open(f1)) != nil && (try? mac.open(f2)) != nil, "in order: accepted")
+    // A recorded frame replayed on a later connection: that connection has new salts, so new keys.
+    var mac2 = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: Data(repeating: 0x77, count: 16), isMac: true)
+    check((try? mac2.open(f0)) == nil, "frame from another connection rejected")
+    var wrong = BleSession(lt: Data(repeating: 9, count: 32), phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: true)
+    var p3 = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: false)
+    check((try? wrong.open(p3.seal(Data("{}".utf8))!)) == nil, "another pairing's key rejected")
+    var p4 = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: false)
+    var m4 = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: true)
+    var t = p4.seal(Data("{}".utf8))!; t[t.count - 1] ^= 1
+    check((try? m4.open(t)) == nil, "tampered frame rejected")
+    var p5 = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: false)
+    let own = p5.seal(Data("{}".utf8))!
+    check((try? p5.open(own)) == nil, "a reflected frame (own direction) rejected")
+}
+
 try? FileManager.default.removeItem(at: tmp)
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
