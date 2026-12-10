@@ -73,6 +73,9 @@ public final class LinkServer {
     /// When set, a new session does not read until its owner calls `startReading()`, so the phone's first messages
     /// (info, battery, notifications) can't arrive before the handlers are in place.
     public var holdNewSessions = false
+    /// Test only (the Mac's `door:<s>` hook): until then, new link connections are dropped at once, as if the Mac
+    /// were not on this network, so the phone's link stays down (unlike solo's "bye", which it answers by reconnecting).
+    public var refuseUntil: Date?
 
     public init(macId: String, macName: String, store: PairStore) {
         self.macId = macId; self.macName = macName; self.store = store
@@ -88,6 +91,7 @@ public final class LinkServer {
         l.stateUpdateHandler = { linkLog("listener: \($0)") }
         l.newConnectionHandler = { [weak self] c in
             guard let self else { return }
+            if let u = self.refuseUntil, u > Date() { c.cancel(); return }
             let s = Session(transport: NWTransport(c), server: self)
             s.start()
         }
