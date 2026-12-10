@@ -92,6 +92,36 @@ With several phones paired, the Mac advertises the token of the phone that conne
 
 The phone uses it once: Android's companion association dialog (`CompanionDeviceManager.associate`, no device profile) filters on the UUIDs for slots s−1, s and s+1, so only its own Mac matches. Afterwards Android watches the associated device for presence and binds `MacPresenceService`, which reconnects the link at once.
 
+## Bluetooth side channel (ecosystem step 2, not on the link)
+
+A small encrypted channel over Bluetooth LE GATT for when the phone and the Mac share no network and no cable (café, office, phone on mobile data). It carries only these, as the link's own JSON messages:
+
+| t | Direction | Notes |
+|---|---|---|
+| `wake` | Mac→phone | try the normal link now (sent when the Mac wakes and 5 s after Ferry starts, if no session) |
+| `clip` / `clip_ok` | both | clipboard text with the link's rules (concealed/transient Mac copies and Android-sensitive copies never sent); a Mac copy still waits for the link too and is dropped there once the phone sends `clip_ok` |
+| `notif` | phone→Mac | `key`, `app`, `appName`, `title` only: never the text, a code or reply actions (both sides strip them) |
+| `ring` / `ring_stop` / `ring_state` | Mac→phone / answer | as on the link |
+
+Anything else is ignored. It is used only while there is no session; when the link comes back the phone closes Bluetooth, and the Mac drops what was waiting.
+
+**GATT.** The Mac publishes a primary service whose UUID is its beacon token (see "Mac beacon") for the current and the previous slot, so a connection made just before the 15-minute change survives it; older slots are removed. Characteristics: `7A1F0003 ‖ token[4..16]` (write with response, phone → Mac) and `7A1F0004 ‖ token[4..16]` (notify, Mac → phone). No Bluetooth pairing or bonding: the channel is encrypted by Ferry.
+
+**Keys.** `K = HKDF(LT, "ferry-ble-v1")` (the link's HKDF, salt `"ferrylink-v1"`). After subscribing to notify, the phone writes a hello `01 ‖ 01 (version) ‖ salt_phone(16)`; the Mac answers with its own hello `01 ‖ 01 ‖ salt_mac(16)`, both fresh random. Then `ikm = K ‖ salt_phone ‖ salt_mac`, `k_p2m = HKDF(ikm, "ferry-ble-p2m")`, `k_m2p = HKDF(ikm, "ferry-ble-m2p")`. Each message is sealed whole with the link's frame cipher (AES-256-GCM, nonce = 4 zero bytes ‖ u64 counter from 0 per direction, the receiver requires the exact next counter). A replayed, skipped, reordered or tampered frame fails and ends the channel; a frame recorded on another connection opens on none (both salts are new each time).
+
+**Framing.** A sealed message (at most 4096 bytes of JSON + 28) is cut to the ATT payload (MTU − 3; the phone asks for 517): first packet `02 ‖ u16be total ‖ bytes`, then `03 ‖ bytes`. A message over 4 KB is refused by the sender and logged (`refused clip, N bytes`), and a receiver refuses an announced size over 4124, a continuation without a start or more bytes than announced.
+
+**Who connects, and when** (battery). The phone is the only one who connects (macOS cannot connect to a phone that is not advertising a service). It connects only while its link is down, it has the companion association, and Android's presence says the Mac is near (or presence has said nothing since Ferry started: one try per 10 min), and one of these happens:
+- the phone has a clip or a notification to send;
+- the screen comes on (after 4 s, or at once if the link has been down over 30 s), or the link went down with the screen on; the connection is then held while the screen stays on, so a Mac copy is ready to paste;
+- the Mac asked: with something waiting and no phone connected, the Mac advertises `want = 7A1F0005 ‖ HMAC-SHA256(LT, "ferry-mac-want" ‖ u64be(slot))[0..12]` instead of its token, for at most 2 minutes. While its link is down and the Mac is near, the phone keeps one low-power filtered scan for the want tokens of slots s−1..s+1 (registered with a PendingIntent, matched by the Bluetooth chip, renewed every slot and on the link's retry alarm).
+
+Finding the Mac is a single 8 s scan for the token (or want) UUIDs of slots s−1..s+1, never continuous. The phone disconnects after 60 s without a message (with the screen off) and asks for the connection's low-power interval once set up. Test vector: LT = 0x00…0x1F, salt_phone = 0x40…0x4F, salt_mac = 0x50…0x5F → K = `16f5c412…181e4b37`, k_p2m = `4aade641…3a2f921c`; the phone's first frame for `{"t":"ring"}` and the want token for slot 1984000 (`7A1F0005-FC6E-6163-F04E-2D760B7048DE`) are checked by ferry-harness and android/test/BleWireTest.java at every phone build.
+
+**Permissions.** Phone: Nearby devices (scan, already held for the beacon probe; connect, asked once the first time the channel is needed, with one line of why: never a setup step). Mac: the Bluetooth permission the beacon already has.
+
+**Logs** (never content): `Bluetooth channel: phone connected / phone disconnected / in clip / out ring / clip waits for the phone / refused …` on the Mac; `ble: connected (why) / disconnected (why) / in wake / out notif / listening for the Mac / Mac not found in 8 s` on the phone.
+
 ## USB control (not on the link)
 
 Mouse and keyboard control goes over the USB cable, not the network: the Mac registers three HID devices on the phone with Android Open Accessory 2.0 (`ACCESSORY_REGISTER_HID` = 54, `SET_HID_REPORT_DESC` = 56, `SEND_HID_EVENT` = 57, `UNREGISTER_HID` = 55): a one-finger touchscreen (absolute 0–32767, the phone's natural orientation), a boot keyboard, and a consumer-control device (Home 0x223, Back 0x224). No phone app, ADB or permission is involved, and MTP keeps working. Ids are random per run: re-registering an id the phone still held wedged this phone's USB stack in testing.
