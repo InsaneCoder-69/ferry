@@ -1052,8 +1052,8 @@ public class LinkService extends Service implements Link.Listener {
                 .setContentTitle(wasOn ? "Turn Ferry's Mac control back on" : "Use this phone from your Mac")
                 .setStyle(new Notification.BigTextStyle().bigText(restricted ? RESTRICTED_HINT + ": Accessibility → Ferry: use from Mac." : wasOn
                         ? FerryInput.stuck(this) ? "Android stopped Ferry's Mac control though its switch is still on. Turn \"Ferry: use from Mac\" off and on again."
-                        : "Android switched it off because Ferry was force-stopped. Turn on \"Ferry: use from Mac\". "
-                          + "Tip: lock Ferry in Recent apps so clearing them doesn't stop it."
+                        : "Android switched it off because Ferry was force-stopped (Force stop in Settings, or a cleaner app). "
+                          + "Turn on \"Ferry: use from Mac\" again."
                         : "One time: turn on \"Ferry: use from Mac\"."))
                 .setContentText(wasOn ? "Android switched it off; tap to turn it on" : "One time: turn on \"Ferry: use from Mac\"")
                 .setAutoCancel(true).setTimeoutAfter(120_000)

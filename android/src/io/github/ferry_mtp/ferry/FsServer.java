@@ -50,9 +50,11 @@ final class FsServer {
             if (maxAgeMs > 0 && now - at < maxAgeMs) continue;
             if (writePaths.containsValue(e.getKey())) continue;
             File p = new File(e.getKey());
-            if (p.getName().startsWith(".ferry-part-") && (!p.exists() || p.delete())) {
+            if (!p.getName().startsWith(".ferry-part-")) continue;
+            boolean was = p.exists();
+            if (!was || p.delete()) {
                 parts().edit().remove(e.getKey()).apply();
-                FerryInput.log("files: removed an upload the Mac never finished: " + p.getName().substring(12));
+                if (was) FerryInput.log("files: removed an upload the Mac never finished: " + p.getName().substring(12));
             }
         }
     }
