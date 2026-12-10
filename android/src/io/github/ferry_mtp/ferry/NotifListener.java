@@ -79,13 +79,34 @@ public class NotifListener extends NotificationListenerService {
 
     private boolean callNotif(LinkService s, StatusBarNotification sbn) {
         Notification n = sbn.getNotification();
-        if (android.os.Build.VERSION.SDK_INT < 31 || !Notification.CATEGORY_CALL.equals(n.category)) return false;
-        int type = n.extras.getInt(Notification.EXTRA_CALL_TYPE, 0);
-        if (type == 0) return false;
+        if (android.os.Build.VERSION.SDK_INT < 31) return false;
+        int type = Notification.CATEGORY_CALL.equals(n.category) ? n.extras.getInt(Notification.EXTRA_CALL_TYPE, 0) : 0;
+        if (type != 0) {
+            answerPi = n.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, android.app.PendingIntent.class);
+            declinePi = n.extras.getParcelable(type == Notification.CallStyle.CALL_TYPE_INCOMING || type == Notification.CallStyle.CALL_TYPE_SCREENING
+                    ? Notification.EXTRA_DECLINE_INTENT : Notification.EXTRA_HANG_UP_INTENT, android.app.PendingIntent.class);
+        } else {
+            // Dialers that skip Android's call template (seen: Google Dialer on the Android 14 image; many makers' dialers):
+            // a call-category or call-channel notification with plain Answer / Decline buttons. Never a missed-call one.
+            String ch = n.getChannelId() == null ? "" : n.getChannelId().toLowerCase(java.util.Locale.ROOT);
+            boolean call = Notification.CATEGORY_CALL.equals(n.category) || (ch.contains("call") && !ch.contains("miss"));
+            if (!call || ch.contains("miss")) return false;
+            boolean ringing = n.fullScreenIntent != null || ch.contains("incoming");
+            boolean ongoing = (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
+            if (!ringing && !ongoing) return false;
+            type = ringing ? Notification.CallStyle.CALL_TYPE_INCOMING : Notification.CallStyle.CALL_TYPE_ONGOING;
+            answerPi = null; declinePi = null;
+            if (n.actions != null) for (Notification.Action a : n.actions) {
+                String t = a.title == null ? "" : a.title.toString().toLowerCase(java.util.Locale.ROOT);
+                if (t.matches(".*(answer|accept|pick up|répondre|repondre|annehmen|contestar|atender|rispondi|antwoord|接听|接聽|応答|उत्तर|উত্তর|cevapla|ответить|odbierz).*")) answerPi = a.actionIntent;
+                else if (t.matches(".*(decline|reject|hang up|end call|refuser|raccrocher|ablehnen|auflegen|rechazar|colgar|recusar|desligar|rifiuta|riaggancia|weiger|拒绝|拒絕|挂断|掛斷|拒否|終了|अस्वीकार|reddet|отклонить|завершить|odrzuć|rozłącz).*")) declinePi = a.actionIntent;
+            }
+            if (n.actions != null && n.actions.length == 2) {         // one recognised: the other button is its opposite
+                if (answerPi != null && declinePi == null) declinePi = n.actions[0].actionIntent == answerPi ? n.actions[1].actionIntent : n.actions[0].actionIntent;
+                else if (declinePi != null && answerPi == null && ringing) answerPi = n.actions[0].actionIntent == declinePi ? n.actions[1].actionIntent : n.actions[0].actionIntent;
+            }
+        }
         callKey = sbn.getKey();
-        answerPi = n.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, android.app.PendingIntent.class);
-        declinePi = n.extras.getParcelable(type == Notification.CallStyle.CALL_TYPE_INCOMING || type == Notification.CallStyle.CALL_TYPE_SCREENING
-                ? Notification.EXTRA_DECLINE_INTENT : Notification.EXTRA_HANG_UP_INTENT, android.app.PendingIntent.class);
         if (CallMonitor.watching()) return true;
         String st = type == Notification.CallStyle.CALL_TYPE_ONGOING ? "offhook" : "ringing";
         if (st.equals(callState)) return true;
