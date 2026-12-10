@@ -330,6 +330,7 @@ final class BleChannel {
             switch (t) {
                 case "wake": LinkService.reconnect(app, "the Mac asked over Bluetooth"); break;
                 case "clip": case "ring": case "ring_stop": if (s != null) s.onMessage(m); break;
+                case "privnet_start": case "privnet_busy": case "privnet_stop": PrivNet.onMessage(app, m, BleChannel::offer); break;   // step 4 over step 2
                 default: FerryInput.log("ble: ignored " + t);
             }
         } catch (Exception e) {
