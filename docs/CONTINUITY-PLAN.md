@@ -431,7 +431,24 @@ What happened after that (from Ferry's log, the phone's own log lines and macOS'
 - 15:51 the Mac woke and the link was back over Wi-Fi in 2 s. At 15:52 the cable went in and Ferry moved to it in 9 s, with no taps.
 New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:<name>`, `keepscreen:<min>` (phone holds its screen on, dimmed), `state` now shows the phone's lock and screen.
 
+## 2n. Afternoon run (2026-12-10 15:52–16:50, phone 0.4.107 → 0.4.108, Mac + phone)
+
+| What | Result |
+|---|---|
+| Overnight timeline re-checked against the Mac's power log (`pmset -g log`) | The "13 h down" was the Mac asleep (lid closed on battery 02:03 → 15:51). Phone-side gap stays 00:27–02:00 (3.25). |
+| Owner picked File transfer on the phone during the cable link (15:57), Developer options off | Phone Files over USB never opened: "phone not answering" every 10 s for 7 min. The phone reported `mtp` without `unlocked` (every earlier working MTP session showed `mtp unlocked`, all with adb on); its MTP service answered not even USB status requests; PTP Device Reset refused. 3.26. |
+| My USB reset of the stuck phone (16:04) | Wrong call: the phone left the Mac's USB data (battery kept charging, the phone still says `connected configured mtp`) and needs a re-plug. Ferry's "data lost with cable in" check said no: a gap in that check. |
+| Phone 0.4.108 delivered over Wi-Fi by the Mac | 2 s from send to the new version's session |
+| Files window round trip, 40 MB, Wi-Fi (new hidden-part path) | upload 3.9 MB/s, listed at full size under its real name, download identical, rename and delete OK |
+| Mac app killed (-9) 12 s into a 200 MB Files upload (3.24) | phone: real name absent (ENOENT), only `.ferry-part-…` (34.9 MB); relaunch relinked in under 1 s. Test files removed both sides. |
+| New phone report line | `battery: unrestricted, standby bucket 5, battery saver on` |
+
 ## 3. Known issues to fix
+- 3.26 🟡 (12-10 15:57) File transfer picked on the phone while the cable link ran, Developer options off: the phone's MTP
+  service never answered (not even USB status requests; Device Reset refused) and the Mac's Phone Files retried USB every
+  10 s forever. Root cause on the phone unknown (it reported `mtp` without `unlocked`). Mac fix built (67318a5): a USB
+  phone that doesn't answer is set aside and Phone Files uses the Ferry link until a re-plug or 5 min. Not yet seen live
+  (the cable needs a re-plug). Open: the "data lost with cable in" check missed a port with USB2 active but no device.
 
 - 3.12 ✅ (12:44) Right-edge handoff (pointer to phone) fired by accident and made the trackpad feel laggy (12-09 11:51). Fixed on
   the Mac: deliberate push only (0.3 s, 160 pt), not during a call, pointer taken only after the phone answers. Built and
@@ -511,7 +528,7 @@ New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:
   (seen working twice: 45 leftover bytes skipped, session open at once). Was: seen once (20:54:51): a cut in the middle of a 100 MB read left no link for 21 s: four Wi-Fi sessions timed out
   (POSIX 60) and the first cable handshake timed out; the read still finished identical. Wi-Fi to the phone was slow at the
   time (ping 47–141 ms). Five repeats right after: relink about 1 s each.
-- 3.25 🔴 open (12-10 00:27–02:00): the link stayed down for 92 min overnight with the phone locked, on battery and idle, while the
+- 3.25 🟡 built, not seen (phone 0.4.108): (a) and (b) below are in: network lost/back/blocked, Doze and battery saver changes and the battery state are logged as held lines; an alarm allowed in Doze retries (30 s, 5 min once the Mac has been away 2 min); screen on, charger, Doze ending and network unblocked retry at once; a 'back after N min, slept M min' line on return. Needs an unplugged, locked night with the Mac awake (lid open or on power). Was: 🔴 open (12-10 00:27–02:00): the link stayed down for 92 min overnight with the phone locked, on battery and idle, while the
   Mac was awake (lid closed, dark wake, on charge). The phone's own log shows the connection aborting at 00:27:42 and nothing more
   until the link came back at 02:00:05, the second the phone's alarm woke it. Ferry was not killed in between (the force-stops
   were later). The Mac sends a wake packet every 20 s while it has no link, and the phone reconnects at once when Wi-Fi comes
@@ -521,7 +538,7 @@ New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:
   (a) the phone logs network lost and back, and whether Ferry is exempt from battery optimisation, as 'earlier' lines;
   (b) retries while the link is down use an alarm that fires in Doze (setAndAllowWhileIdle) as well as the handler;
   (c) if (a) shows the network cut, Ferry's setup screen points to the phone maker's night power setting (universal wording, with a per-brand hint).
-- 3.24 🔴 open (found 22:50 by reading the code, not seen): a Files-window upload whose Mac app dies mid-way leaves the part
+- 3.24 ✅ fixed 12-10 16:48 (phone 0.4.108 + Mac): uploads are written as `.ferry-part-<name>` and renamed at the end (EndEdit or a whole SendObject); verified by killing the Mac app mid-upload (2n). Was: a Files-window upload whose Mac app dies mid-way leaves the part
   already written on the phone under its real name (a failed upload with Ferry still running deletes it: MTPKit's
   "don't leave a partial file"). Fix: the phone's file server writes a new file under a hidden temporary name and renames it
   when the Mac's upload ends, and removes stale temporaries on start. Needs a phone update: not installed overnight because a
