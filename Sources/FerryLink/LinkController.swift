@@ -823,6 +823,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if incomingPhoto.remove(id) != nil { photos?.received(f.1); return }
             post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
         case "mirror_state": mirror?.phoneState(m)
+        case "mirror_cover": mirror?.coverState(m["on"] as? Bool ?? false)
         case "hotspot_creds":
             if let ssid = m["ssid"] as? String, let pw = m["pass"] as? String, !ssid.isEmpty { phoneHotspotCreds(ssid: ssid, password: pw) }
         case "hotspot_state":

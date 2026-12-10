@@ -282,6 +282,36 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         send(["t": "unlock", "code": code])
     }
 
+    // MARK: Android's own panel
+
+    /// Android leaves its notification panel and quick settings out of screen sharing: the phone says when one is open,
+    /// and the black picture gets a note and a way to close it.
+    private var coverPanel: NSVisualEffectView?
+    func coverState(_ on: Bool) {
+        guard on, lockPanel == nil else { coverPanel?.removeFromSuperview(); coverPanel = nil; return }
+        guard coverPanel == nil else { return }
+        let p = NSVisualEffectView()
+        p.material = .hudWindow; p.blendingMode = .withinWindow; p.state = .active
+        p.wantsLayer = true; p.layer?.cornerRadius = 14
+        p.translatesAutoresizingMaskIntoConstraints = false
+        let label = NSTextField(wrappingLabelWithString: "Your phone's notification panel is open. Android doesn't share it, so it shows black here.")
+        label.alignment = .center; label.textColor = .white
+        let close = NSButton(title: "Close It", target: self, action: #selector(closeCover))
+        close.bezelStyle = .rounded
+        let st = NSStackView(views: [label, close])
+        st.orientation = .vertical; st.spacing = 10; st.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        st.translatesAutoresizingMaskIntoConstraints = false
+        p.addSubview(st)
+        NSLayoutConstraint.activate([st.leadingAnchor.constraint(equalTo: p.leadingAnchor), st.trailingAnchor.constraint(equalTo: p.trailingAnchor),
+                                     st.topAnchor.constraint(equalTo: p.topAnchor), st.bottomAnchor.constraint(equalTo: p.bottomAnchor),
+                                     label.widthAnchor.constraint(equalToConstant: 220)])
+        view.addSubview(p)
+        NSLayoutConstraint.activate([p.centerXAnchor.constraint(equalTo: view.centerXAnchor), p.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
+        coverPanel = p
+        linkLog("mirror: phone's own panel is open; note shown")
+    }
+    @objc private func closeCover() { airKey("closeshade") }
+
     // MARK: stream
 
     func phoneState(_ m: [String: Any]) {
@@ -291,6 +321,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
                 ? "On the phone, tap Ferry's notification “… wants to show your screen”, then Start"
                 : airControl ? "Starting…" : "Allow sharing on your phone"
         case "on":
+            coverState(false)
             phoneState = "Live"
             // Android stops sharing while the phone is locked, so a live picture means it is unlocked.
             if phoneLocked { phoneLocked = false; showLockPanel(false) }
@@ -300,6 +331,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             phoneState = m["reason"] as? String == "phone locked" ? "Phone locked: the picture comes back when it's unlocked"
                        : "Not sharing" + ((m["reason"] as? String).map { " (\($0))" } ?? "")
             view.display.flushAndRemoveImage()
+            coverState(false)
             needKey = true
         default: break
         }
