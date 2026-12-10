@@ -566,10 +566,24 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         return true
     }
 
+    private var busyLogged: [String: Date] = [:]
+
     func attach(_ s: Session) {
         if soloActive, let only = soloPhone, s.peerId != only {
             linkLog("solo: turned away \(s.peerName) (\(s.transportKind)) while testing another phone")
             s.send(["t": "bye"]); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { s.close("solo test") }
+            return
+        }
+        // One phone at a time (several phones per Mac is a later step). A second phone used to replace the first, which
+        // then reconnected and replaced it back, every second, forever. Now the phone already here keeps the Mac and the
+        // other waits its turn (its "bye" makes it retry once a minute), unless it came on the cable: plugging in is a choice.
+        if let cur = session, !cur.peerId.isEmpty, !s.peerId.isEmpty, cur.peerId != s.peerId,
+           !(s.transportKind == "usb" && cur.transportKind != "usb") {
+            if busyLogged[s.peerId].map({ Date().timeIntervalSince($0) > 600 }) ?? true {
+                busyLogged[s.peerId] = Date()
+                linkLog("phones: \(s.peerName) waits its turn; the Mac is serving \(cur.peerName) (\(s.transportKind))")
+            }
+            s.send(["t": "bye", "why": "busy", "with": cur.peerName]); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { s.close("busy with another phone") }
             return
         }
         // The phone only dials Wi-Fi when its cable link is gone, so a Wi-Fi session always wins over a stale cable one.

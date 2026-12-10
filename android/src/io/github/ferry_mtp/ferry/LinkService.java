@@ -185,6 +185,7 @@ public class LinkService extends Service implements Link.Listener {
 
     /** The Mac app quit: retry slowly (it sends a wake when it starts again). */
     private volatile boolean macQuit;
+    private volatile String busyWith;       // the phone the Mac served instead of this one (log once per change)
     private MediaPlayer ringer;
     private final Map<Integer, OutputStream> incoming = new HashMap<>();
     private final Map<Integer, String> incomingNames = new HashMap<>();
@@ -835,10 +836,17 @@ public class LinkService extends Service implements Link.Listener {
             }
             case "presence_stop": main.post(() -> PresenceBeacon.stop(this)); break;
             case "mac_beacon_state": { String st = m.optString("state"); main.post(() -> Companion.macBeaconState(this, st)); break; }
-            case "bye": {                         // the Mac app is quitting: stop everything, then retry only slowly
-                Log.i(TAG, "Mac app quit");
+            case "bye": {                         // the Mac app is quitting (or serving another phone): stop, then retry only slowly
+                boolean busy = "busy".equals(m.optString("why"));
+                Log.i(TAG, busy ? "Mac is serving another phone" : "Mac app quit");
                 macQuit = true; backoff = 30_000; stopNow = true;
                 Link l = link; if (l != null) l.close();
+                if (busy) {
+                    String with = m.optString("with", "another phone"), mac = prefs(this).getString("macName", "Your Mac");
+                    if (!with.equals(busyWith)) FerryInput.log("link: " + mac + " is serving " + with + "; this phone waits its turn");
+                    busyWith = with;
+                    main.postDelayed(() -> setStatus(mac + " is connected to " + with + ". This phone connects when it's free."), 300);
+                }
                 break;
             }
             case "mac_sleep": {                   // the Mac is about to sleep: drop the link now and retry soon after
