@@ -94,7 +94,12 @@ final class BleChannel {
             if (up) { close("the link is back"); wantScan(false); pending.clear(); return; }
             linkDownAt = SystemClock.elapsedRealtime();
             // A Wi-Fi blip or a cable/Wi-Fi switch usually heals within seconds: decide after 10 s.
-            h.postDelayed(() -> { if (!linkUp) { refreshWant(); if (screenOn) connect("screen on, link down"); } }, 10_000);
+            h.postDelayed(() -> {
+                if (linkUp) return;
+                FerryInput.log("ble: link down 10 s: near " + (nearKnown ? near : "unknown") + ", association " + (Companion.mine(app) != null)
+                        + ", Bluetooth " + (adapter() != null) + ", scan permission " + granted(Manifest.permission.BLUETOOTH_SCAN) + ", screen " + (screenOn ? "on" : "off"));
+                refreshWant(); if (screenOn) connect("screen on, link down");
+            }, 10_000);
         });
     }
 
@@ -390,7 +395,10 @@ final class BleChannel {
     private static void wantScan(boolean on) {
         BluetoothAdapter a = adapter();
         BluetoothLeScanner sc = a == null ? null : a.getBluetoothLeScanner();
-        if (sc == null || !granted(Manifest.permission.BLUETOOTH_SCAN)) return;
+        if (sc == null || !granted(Manifest.permission.BLUETOOTH_SCAN)) {
+            if (on) FerryInput.log("ble: can't listen for the Mac (" + (sc == null ? "Bluetooth off or no scanner" : "no scan permission") + ")");
+            return;
+        }
         // The same PendingIntent each time, so this also stops a scan left registered by an earlier Ferry process.
         PendingIntent pi = PendingIntent.getBroadcast(app, 31, new Intent(app, Want.class), PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         try { sc.stopScan(pi); } catch (Throwable ignored) { }
