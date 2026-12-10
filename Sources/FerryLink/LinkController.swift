@@ -298,11 +298,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private func checkAccessoryGate() {
         if !UsbAoa.candidates().isEmpty || UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true
             || WiredInternet.phoneIsSharing() || overUsb { phoneOnUsbAt = Date() }
-        guard let port = UsbAoa.dataLostWithCableIn() else {
+        // Second sign, for ports whose USB2 state stays "active" with nothing behind it (seen 12-10 16:04): the phone says
+        // over Wi-Fi that it is on a USB host, yet the Mac sees no USB device but its own.
+        let phoneSaysHostButMacSeesNone = phoneSaysUsb && session != nil && !overUsb
+            && UsbAoa.describeAll().allSatisfy { $0.hasPrefix("05ac:") }
+        guard let port = UsbAoa.dataLostWithCableIn() ?? (phoneSaysHostButMacSeesNone ? "USB port" : nil) else {
             if gateNoted { linkLog("usb: the phone's USB data is back"); gateNoted = false; rebuildMenu() }
             dataLostSince = nil; return
         }
-        guard gateNoted || Date().timeIntervalSince(phoneOnUsbAt) < 600 else { return }
+        // A port with only a charger in is not our business: only a phone seen on this Mac's USB lately (10 min; 6 h when
+        // the phone itself says it sits on a USB host that this Mac can't see) counts.
+        guard gateNoted || Date().timeIntervalSince(phoneOnUsbAt) < (phoneSaysHostButMacSeesNone ? 6 * 3600 : 600) else { return }
         if dataLostSince == nil { dataLostSince = Date() }
         guard !gateNoted, Date().timeIntervalSince(dataLostSince!) > 8 else { return }
         gateNoted = true; rebuildMenu()
@@ -1683,7 +1689,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "wiredstate" { linkLog("wired: state=\(wired.state) enabled=\(wired.enabled) in=\(wired.bytesIn) out=\(wired.bytesOut) sharing=\(WiredInternet.phoneIsSharing()) helper=\(NetHelper.installed)") }
             else if c == "wiredoff" { wired.stop("test") }
             else if c == "tetheron" { wired.enabled = true; tetherHoldUntil = Date().addingTimeInterval(30); session?.send(["t": "tether", "on": true]) }
-            else if c == "usbgate" { linkLog("usb: data lost with cable in: \(UsbAoa.dataLostWithCableIn() ?? "no")") }
+            else if c == "usbgate" {
+                let others = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }
+                linkLog("usb: data lost with cable in: \(UsbAoa.dataLostWithCableIn() ?? "no"); phone says on a USB host: \(phoneSaysUsb); other USB devices: \(others.isEmpty ? "none" : others.joined(separator: ", ")); phone last on this Mac's USB \(Int(Date().timeIntervalSince(phoneOnUsbAt) / 60)) min ago; noted: \(gateNoted)")
+            }
             else if c == "hotspotjoin" { joinHotspot() }
             else if c == "locstate" { hotspotLocationCheck() }
             else if c == "contacts" { openContacts() }
