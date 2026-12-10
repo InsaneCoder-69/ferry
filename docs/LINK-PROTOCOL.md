@@ -92,6 +92,32 @@ With several phones paired, the Mac advertises the token of the phone that conne
 
 The phone uses it once: Android's companion association dialog (`CompanionDeviceManager.associate`, no device profile) filters on the UUIDs for slots s−1, s and s+1, so only its own Mac matches. Afterwards Android watches the associated device for presence and binds `MacPresenceService`, which reconnects the link at once.
 
+## Private network (ecosystem step 4)
+
+When the Mac and the phone share no Wi-Fi and the person asks for a big job (a file of 5 MB or more, or Phone Screen), the Mac asks the phone for Android's local-only hotspot (`WifiManager.startLocalOnlyHotspot`: no internet, Android picks the name and password), joins it, and the link comes up over it. These are plain link JSON messages, so either carrier can send them: the link today, the Bluetooth side channel (step 2) once it sets `PrivateNet.sideChannel` on the Mac and passes incoming `privnet_*` messages to `LinkController.privnet.handle` / `PrivNet.onMessage` on the phone (answers go back the way the request came).
+
+| t | Direction | Fields |
+|---|---|---|
+| `privnet_start` | Mac→phone | `why`: `file`, `screen` or `test`. Start the hotspot (or answer again with the running one). |
+| `privnet_state` | phone→Mac | `state`: `asking`: the phone is asking for "Nearby devices" (`NEARBY_WIFI_DEVICES`, never for location; first use only). The Mac waits up to 75 s instead of 25. |
+| `privnet_ready` | phone→Mac | `ssid`, `pass` (never logged), `sec` (`wpa2`, `wpa3-transition`, `wpa3`, `open`), `band` (`2.4`, `2.4+5`, … or `any`) |
+| `privnet_fail` | phone→Mac | `why`: `permission`, `unsupported`, `incompatible` (the phone's own hotspot is on), `background` (Android refused: not in the foreground), `disallowed`, `no_channel`, `generic` |
+| `privnet_busy` | Mac→phone | the Mac still uses the hotspot; sent every 30 s from joining until it leaves |
+| `privnet_stop` | Mac→phone | the Mac is done (sent just before it leaves): turn the hotspot off |
+| `privnet_stopped` | phone→Mac | `why`: `idle` (no `privnet_start`/`privnet_busy` for 2 min), `mac_left` (the Mac's link over the hotspot ended and didn't come back in 10 s), `system` (Android stopped it). The Mac goes home. |
+
+Wake: once joined, the Mac sends the UDP datagram `ferry-wake privnet` to port 47131 of its router on that network (the phone) every second until the link is up. The phone, with its hotspot on, connects back to the sender (closing a Wi-Fi session it still holds to the Mac's old address). A session from that address never becomes the Mac's saved phone address.
+
+The Mac's side of a round (LinkCore/PrivNet.swift, tested by ferry-harness): ask (25 s) → one line ("Your Mac will leave <Wi-Fi> for about a minute to reach the phone directly."; for Phone Screen "while Phone Screen is open") → 2 s later save the marker ("must return to <ssid>", UserDefaults `privnetMarker`) and join (40 s) → wake until the link is up (20 s) → run the job → 2 s after the last job ends: `privnet_stop`, then back to the Mac's own Wi-Fi (rejoin it by name, else Wi-Fi off and on so macOS picks its usual network). It also goes back when the phone's link is gone 10 s, the phone stops the hotspot, the cable link comes, after 15 min (2 h for Phone Screen), on the menu's "Back to <Wi-Fi> Now", at quit (Wi-Fi off and on), and at the next launch when the marker is still there (crash).
+
+It is used only when there is no link but a side channel to ask over: a link over a shared network or the cable is already the better path. Off switch: `defaults write io.github.ferry-mtp.Ferry privnetOff -bool YES`.
+
+Test hooks (Mac, `linkTestHook` only, `dev.ferrylink.cmd`):
+- `privnet:test`: one round now, even on a shared Wi-Fi (the request goes over the link). The private link is held while something runs on it (send a file, open Phone Screen), else about 30 s, then the Mac goes home.
+- `privnet:test:<path>`: one round that sends that file over the phone's network, then goes home.
+- `privnet:abort`: back to the Mac's own Wi-Fi at once.
+- `privnet:state`: logs the round's state.
+
 ## USB control (not on the link)
 
 Mouse and keyboard control goes over the USB cable, not the network: the Mac registers three HID devices on the phone with Android Open Accessory 2.0 (`ACCESSORY_REGISTER_HID` = 54, `SET_HID_REPORT_DESC` = 56, `SEND_HID_EVENT` = 57, `UNREGISTER_HID` = 55): a one-finger touchscreen (absolute 0–32767, the phone's natural orientation), a boot keyboard, and a consumer-control device (Home 0x223, Back 0x224). No phone app, ADB or permission is involved, and MTP keeps working. Ids are random per run: re-registering an id the phone still held wedged this phone's USB stack in testing.
