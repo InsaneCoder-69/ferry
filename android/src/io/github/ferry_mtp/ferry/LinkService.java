@@ -670,8 +670,10 @@ public class LinkService extends Service implements Link.Listener {
                 });
                 break;
             }
-            case "call_answer": { boolean ok = CallMonitor.answer(this); send(json("call_result").put2("ok", ok)); break; }
-            case "call_decline": { boolean ok = CallMonitor.decline(this); send(json("call_result").put2("ok", ok)); break; }
+            case "call_answer": { boolean ok = (permitted(new String[]{android.Manifest.permission.ANSWER_PHONE_CALLS}) && CallMonitor.answer(this))
+                    || NotifListener.pressCall(true); send(json("call_result").put2("ok", ok)); break; }
+            case "call_decline": { boolean ok = (permitted(new String[]{android.Manifest.permission.ANSWER_PHONE_CALLS}) && CallMonitor.decline(this))
+                    || NotifListener.pressCall(false); send(json("call_result").put2("ok", ok)); break; }
             case "call_dial": { boolean ok = CallMonitor.dial(this, m.optString("number")); send(json("call_result").put2("ok", ok));
                 if (!ok && !permitted(CallMonitor.permissions())) main.post(() -> askPerms(CallMonitor.permissions(), "Allow calls so the Mac can dial and show who's calling"));
                 break; }
