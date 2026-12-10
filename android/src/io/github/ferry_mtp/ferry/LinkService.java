@@ -698,6 +698,7 @@ public class LinkService extends Service implements Link.Listener {
             case "sms_threads": fileSender.execute(() -> SmsThreads.threads(this, m.optInt("n", 40))); break;
             case "sms_messages": { long tid = m.optLong("thread"); int k = m.optInt("n", 60); fileSender.execute(() -> SmsThreads.messages(this, tid, k)); break; }
             case "sms_ask": main.post(() -> SmsThreads.ask(this)); break;
+            case "probe": fileSender.execute(this::probe); break;
             case "contacts_list": fileSender.execute(() -> Contacts.list(this)); break;
             case "photo_get": { long pid = m.optLong("id"); fileSender.execute(() -> sendFile(RecentPhotos.uri(pid), false)); break; }
             case "file":
@@ -1125,6 +1126,47 @@ public class LinkService extends Service implements Link.Listener {
         catch (Exception e) { smsObserver = null; Log.w(TAG, "sms: can't watch the message store: " + e); }
     }
     private final Runnable smsChanged = () -> { if (!linkDown()) send(json("sms_changed")); };
+
+    /** Test: what this phone allows an ordinary app (facts for the ecosystem plan). Reads only; asks for nothing. */
+    private void probe() {
+        StringBuilder b = new StringBuilder("probe:");
+        String[] perms = {"android.permission.REQUEST_COMPANION_RUN_IN_BACKGROUND", "android.permission.REQUEST_COMPANION_USE_DATA_IN_BACKGROUND",
+                "android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND", "android.permission.REQUEST_COMPANION_PROFILE_COMPUTER",
+                "android.permission.REQUEST_COMPANION_PROFILE_WATCH", "android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE",
+                "android.permission.REQUEST_COMPANION_SELF_MANAGED", "android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_SCAN",
+                "android.permission.BLUETOOTH_ADVERTISE", "android.permission.NEARBY_WIFI_DEVICES"};
+        for (String p : perms) {
+            String lvl;
+            try {
+                android.content.pm.PermissionInfo pi = getPackageManager().getPermissionInfo(p, 0);
+                int base = pi.getProtection(), flags = pi.getProtectionFlags();
+                lvl = (base == 0 ? "normal" : base == 1 ? "dangerous" : base == 2 ? "signature" : "base" + base)
+                        + ((flags & android.content.pm.PermissionInfo.PROTECTION_FLAG_PRIVILEGED) != 0 ? "|privileged" : "")
+                        + ((flags & 0x4000000) != 0 ? "|role" : "") + (flags != 0 ? " (flags 0x" + Integer.toHexString(flags) + ")" : "");
+            } catch (Exception e) { lvl = "absent"; }
+            b.append(' ').append(p.substring(p.lastIndexOf('.') + 1)).append('=').append(lvl)
+             .append(checkSelfPermission(p) == 0 ? ",granted" : "").append(';');
+        }
+        try {
+            android.bluetooth.BluetoothAdapter ba = getSystemService(android.bluetooth.BluetoothManager.class).getAdapter();
+            b.append(" bt: on=").append(ba != null && ba.isEnabled()).append(" multiAdv=").append(ba != null && ba.isMultipleAdvertisementSupported())
+             .append(" extAdv=").append(ba != null && ba.isLeExtendedAdvertisingSupported()).append(" 2M=").append(ba != null && ba.isLe2MPhySupported())
+             .append(" codedPhy=").append(ba != null && ba.isLeCodedPhySupported()).append(';');
+        } catch (Throwable t) { b.append(" bt: ").append(t.getClass().getSimpleName()).append(';'); }
+        try {
+            android.net.wifi.WifiManager w = getSystemService(android.net.wifi.WifiManager.class);
+            b.append(" wifi: 5GHz=").append(w.is5GHzBandSupported()).append(" 6GHz=").append(w.is6GHzBandSupported())
+             .append(" staAp=").append(w.isStaApConcurrencySupported()).append(" aware=").append(getPackageManager().hasSystemFeature("android.hardware.wifi.aware"))
+             .append(" direct=").append(getPackageManager().hasSystemFeature("android.hardware.wifi.direct")).append(';');
+        } catch (Throwable t) { b.append(" wifi: ").append(t.getClass().getSimpleName()).append(';'); }
+        try {
+            android.companion.CompanionDeviceManager cdm = getSystemService(android.companion.CompanionDeviceManager.class);
+            b.append(" companion: feature=").append(getPackageManager().hasSystemFeature("android.software.companion_device_setup"))
+             .append(" mine=").append(cdm == null ? -1 : cdm.getMyAssociations().size()).append(';');
+        } catch (Throwable t) { b.append(" companion: ").append(t.getClass().getSimpleName()).append(';'); }
+        b.append(" android=").append(Build.VERSION.SDK_INT).append(" maker=").append(Build.MANUFACTURER);
+        FerryInput.log(b.toString());
+    }
 
     /** The SMS manager for the SIM a conversation uses; else the phone's default for texts; else the first SIM. */
     private android.telephony.SmsManager smsFor(int sim) {

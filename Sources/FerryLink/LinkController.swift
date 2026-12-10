@@ -1709,6 +1709,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "wiredstate" { linkLog("wired: state=\(wired.state) enabled=\(wired.enabled) in=\(wired.bytesIn) out=\(wired.bytesOut) sharing=\(WiredInternet.phoneIsSharing()) helper=\(NetHelper.installed)") }
             else if c == "wiredoff" { wired.stop("test") }
             else if c == "tetheron" { wired.enabled = true; tetherHoldUntil = Date().addingTimeInterval(30); session?.send(["t": "tether", "on": true]) }
+            else if c == "probe" { session?.send(["t": "probe"]) }
             else if c == "smscheck" { smsCheck = true; session?.send(["t": "sms_threads", "n": 40]) }
             else if c == "usbgate" {
                 let others = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }
