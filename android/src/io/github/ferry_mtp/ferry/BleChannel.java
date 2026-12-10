@@ -78,6 +78,9 @@ final class BleChannel {
         HandlerThread t = new HandlerThread("ferry-ble"); t.start();
         h = new Handler(t.getLooper());
         linkDownAt = SystemClock.elapsedRealtime();
+        // Ferry often starts with the screen already off (after an update, a crash, a boot): "on" until the next screen
+        // event held a Bluetooth connection open for good (seen: 10 min on the realme instead of 60 s).
+        try { screenOn = app.getSystemService(android.os.PowerManager.class).isInteractive(); } catch (Throwable ignored) { }
     }
 
     private static void post(Runnable r) { if (h != null) h.post(r); }
@@ -119,14 +122,17 @@ final class BleChannel {
     /** The link's sleep-proof retry alarm: renew the want scan's 15-minute tokens. */
     static void tick() { post(BleChannel::refreshWant); }
 
-    /** The want scan matched: the Mac has something for the phone. */
-    static void macAsked() {
+    /** The want scan matched: the Mac has something for the phone. The match names the Mac's device: connect to it
+     *  straight away (a second scan for the token cost about 2 s of the 3 s a cold Mac copy may take). */
+    static void macAsked(BluetoothDevice d) {
         post(() -> {
             long now = SystemClock.elapsedRealtime();
             if (gatt != null || scanCb != null || now - lastWantAt < 5_000) return;
             lastWantAt = now;
             FerryInput.log("ble: the Mac asked (want scan matched)");
-            connect("the Mac asked");
+            if (d != null && !linkUp && LinkService.isPaired(app) && mayTry() && granted(Manifest.permission.BLUETOOTH_CONNECT) && adapter() != null) {
+                lt = null; why = "the Mac asked"; open(d);
+            } else connect("the Mac asked");
         });
     }
 
@@ -238,6 +244,11 @@ final class BleChannel {
     private static void found(BluetoothDevice d) {
         if (scanCb == null || gatt != null) return;
         stopScan(false);
+        open(d);
+    }
+
+    private static void open(BluetoothDevice d) {
+        if (gatt != null) return;
         session = null; outQ.clear(); writing = false; packetSize = 20;
         try { gatt = d.connectGatt(app, false, cb, BluetoothDevice.TRANSPORT_LE); }
         catch (Throwable e) { FerryInput.log("ble: can't connect: " + e); gatt = null; }
@@ -393,7 +404,12 @@ final class BleChannel {
             if (i.getIntExtra(BluetoothLeScanner.EXTRA_ERROR_CODE, 0) != 0) return;
             LinkService.ensure(c);
             init(c);
-            macAsked();
+            BluetoothDevice d = null;
+            try {
+                java.util.ArrayList<ScanResult> rs = i.getParcelableArrayListExtra(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT, ScanResult.class);
+                if (rs != null && !rs.isEmpty()) d = rs.get(0).getDevice();
+            } catch (Throwable ignored) { }
+            macAsked(d);
         }
     }
 }
