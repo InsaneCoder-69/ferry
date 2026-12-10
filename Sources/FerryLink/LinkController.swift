@@ -765,7 +765,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let on = m["on"] as? Bool ?? false
             linkLog("hotspot: phone reports it is \(on ? "on" : "off")")
             if !on, hotspotJoin == nil { post(id: "hotspot", title: "Phone hotspot is off", body: "This Mac stays on its usual Wi-Fi.") }
-        case "call": callState(m); if m["state"] as? String == "ringing", isViewLoadedHub { hub.note("Incoming call: " + ((m["name"] as? String) ?? (m["number"] as? String) ?? "unknown")) }
+        case "call": callState(m)
         case "wifi_add_result":
             let ok = m["ok"] as? Bool == true
             linkLog("wifi share: phone says \(m["why"] as? String ?? "?")")
@@ -1161,7 +1161,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var messages: MessagesWindowController?
     /// The phone's text conversations: read, reply, start a new one.
     @objc func openMessages() {
-        guard session != nil else { return }
+        guard session != nil else { return linkLog("messages: not opened, no phone connected") }
         if messages == nil {
             messages = MessagesWindowController(phoneName: linkPhoneName,
                 send: { [weak self] m in self?.session?.send(m) },
@@ -1170,6 +1170,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         NSApp.activate(ignoringOtherApps: true)
         messages?.showWindow(nil)
+        linkLog("messages: window \(messages?.window?.isVisible == true ? "shown" : "NOT shown")")
     }
 
     @objc func sendText() {
@@ -1207,22 +1208,43 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// Ringing or on a call: the pointer never moves over to the phone then.
     var phoneInCall = false
+    // Android reports a ring twice: first with no number, a moment later with it. One banner, one sound, one Recent line.
+    private var ringAt: Date?, ringNoted = false, ringWait: DispatchWorkItem?
     func callState(_ m: [String: Any]) {
         let state = m["state"] as? String ?? "", number = m["number"] as? String ?? ""
         let who = (m["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (number.isEmpty ? "Unknown caller" : number)
         linkLog("call: \(state)")
         phoneInCall = state == "ringing" || state == "offhook"
+        if state != "ringing" { ringAt = nil; ringNoted = false; ringWait?.cancel(); ringWait = nil }
         switch state {
         case "ringing":
-            let c = UNMutableNotificationContent()
-            c.title = "Incoming call: \(who)"
-            c.body = (who == number || number.isEmpty) ? "On \(phoneName)" : "\(number) · on \(phoneName)"
-            c.categoryIdentifier = "CALL"; c.userInfo = ["call": true]; c.sound = .default
-            c.interruptionLevel = .timeSensitive
-            center.add(UNNotificationRequest(identifier: "call", content: c, trigger: nil))
+            let again = ringAt.map { Date().timeIntervalSince($0) < 30 } ?? false
+            if !again { ringAt = Date(); ringNoted = false }
+            if number.isEmpty && (m["name"] as? String ?? "").isEmpty {
+                if again { return }                      // the number is already showing
+                let w = DispatchWorkItem { [weak self] in self?.showRing(who: who, number: "", quiet: false) }
+                ringWait = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: w)
+                return
+            }
+            let wasShown = ringWait == nil && again
+            ringWait?.cancel(); ringWait = nil
+            showRing(who: who, number: number, quiet: wasShown)
         default:
             center.removeDeliveredNotifications(withIdentifiers: ["call"])
         }
+    }
+
+    private func showRing(who: String, number: String, quiet: Bool) {
+            ringWait = nil
+            if isViewLoadedHub && !ringNoted { hub.note("Incoming call: \(who)") }
+            ringNoted = true
+            let c = UNMutableNotificationContent()
+            c.title = "Incoming call: \(who)"
+            c.body = (who == number || number.isEmpty) ? "On \(phoneName)" : "\(number) · on \(phoneName)"
+            c.categoryIdentifier = "CALL"; c.userInfo = ["call": true]; c.sound = quiet ? nil : .default
+            c.interruptionLevel = .timeSensitive
+            center.add(UNNotificationRequest(identifier: "call", content: c, trigger: nil))
     }
 
     @objc func dialNumber() {
@@ -1709,6 +1731,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "wiredstate" { linkLog("wired: state=\(wired.state) enabled=\(wired.enabled) in=\(wired.bytesIn) out=\(wired.bytesOut) sharing=\(WiredInternet.phoneIsSharing()) helper=\(NetHelper.installed)") }
             else if c == "wiredoff" { wired.stop("test") }
             else if c == "tetheron" { wired.enabled = true; tetherHoldUntil = Date().addingTimeInterval(30); session?.send(["t": "tether", "on": true]) }
+            else if c == "ringsim" {      // test: Android's double ring (no number, then the number), then hang-up
+                callState(["state": "ringing"])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.callState(["state": "ringing", "number": "+10000000000", "name": "Ferry Test"]) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.callState(["state": "idle"]) }
+            }
             else if c == "probe" { session?.send(["t": "probe"]) }
             else if c == "smscheck" { smsCheck = true; session?.send(["t": "sms_threads", "n": 40]) }
             else if c == "usbgate" {
@@ -1792,6 +1819,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "photosdemo" { photosDemo() }
             else if c == "msgdemo" { messagesDemo() }
+            else if c.hasPrefix("msgselect:"), let r = Int(c.dropFirst(10)) { messages?.debugSelect(r) }
             else if c.hasPrefix("sms:") {             // sms:<number>##<text>
                 let kv = String(c.dropFirst(4)).components(separatedBy: "##")
                 if kv.count == 2 { session?.send(["t": "sms_send", "to": kv[0], "text": kv[1], "id": 1]) }

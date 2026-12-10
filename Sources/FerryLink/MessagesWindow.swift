@@ -179,8 +179,11 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
             newTo = nil
             header.stringValue = t.group ? t.name : t.name.isEmpty ? t.addr : "\(t.name)  ·  \(t.addr)"
             // A group reply would need a picture message (MMS), which only the phone's own messaging app can send.
-            field.isEnabled = !t.group; sendButton.isEnabled = !t.group
-            field.placeholderString = t.group ? "Group conversation: reply on the phone" : "Text message"
+            // Business senders (bank, shop, OTP names like "JM-IDFCFB-S") take no replies on any carrier.
+            let business = t.addr.contains { $0.isLetter }
+            field.isEnabled = !t.group && !business; sendButton.isEnabled = field.isEnabled
+            field.placeholderString = t.group ? "Group conversation: reply on the phone"
+                : business ? "This sender doesn't accept replies" : "Text message"
             talk.addArrangedSubview(NSTextField(labelWithString: "Loading…"))
             send(["t": "sms_messages", "thread": t.id, "n": 80])
             window?.makeFirstResponder(field)
