@@ -58,6 +58,8 @@ public class LinkService extends Service implements Link.Listener {
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
     /** Files go on their own thread so messages and pings are not stuck behind a large transfer. */
     private final ExecutorService fileSender = Executors.newSingleThreadExecutor();
+    /** Texts from the Mac never wait behind a file transfer on fileSender. */
+    private final ExecutorService smsWork = Executors.newSingleThreadExecutor();
     private int savedAlarmVolume = -1;
     private Handler worker;
     private volatile Link link;
@@ -86,8 +88,10 @@ public class LinkService extends Service implements Link.Listener {
     private boolean blockedNow;
     /** Try the Mac now, holding the CPU awake for the one try. A real change (screen on, charger, Doze ended, network
      *  back) starts the backoff over; the sleep-proof alarm only makes the next try happen, with no reset. */
+    /** Set while a pairing waits on the worker: a reconnect must not wipe it from the queue. */
+    private volatile boolean pairPending;
     private void reconnectNow(String why, boolean fresh) {
-        if (!isPaired(this) || !linkDown()) return;
+        if (pairPending || !isPaired(this) || !linkDown()) return;
         if (!fresh) alarmTries++;
         if (tryWake == null) { tryWake = getSystemService(android.os.PowerManager.class).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ferry:reconnect"); tryWake.setReferenceCounted(false); }
         tryWake.acquire(20_000);
@@ -380,7 +384,8 @@ public class LinkService extends Service implements Link.Listener {
             String host = i.getStringExtra("host"), code = i.getStringExtra("code");
             if (link != null) link.close();          // unblocks the worker if a session is running
             worker.removeCallbacksAndMessages(null);
-            worker.post(() -> pair(host, code));
+            pairPending = true;
+            worker.post(() -> { try { pair(host, code); } finally { pairPending = false; } });
         } else if (ACTION_SEND_TEXT.equals(a)) {
             String text = i.getStringExtra("text");
             if (text != null && !(i.getBooleanExtra("auto", false) && text.equals(lastClip))) {
@@ -406,6 +411,8 @@ public class LinkService extends Service implements Link.Listener {
         unregisterReceiver(battery);
         try { unregisterReceiver(screen); } catch (Exception ignored) { }
         stopDiscovery();
+        if (smsObserver != null) { try { getContentResolver().unregisterContentObserver(smsObserver); } catch (Exception ignored) { } smsObserver = null; }
+        smsWork.shutdown();
         super.onDestroy();
     }
 
@@ -787,7 +794,7 @@ public class LinkService extends Service implements Link.Listener {
                 FerryInput.hotspotSet(this, false);
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
-            case "sms_send": { long tid = m.optLong("thread"); fileSender.execute(() -> { int sim = SmsThreads.lastSim(this, tid);
+            case "sms_send": { long tid = m.optLong("thread"); smsWork.execute(() -> { int sim = SmsThreads.lastSim(this, tid);
                 main.post(() -> sendSms(m.optString("to"), m.optString("text"), m.optInt("id"), sim)); }); break; }
             default: break;
         }
@@ -1006,7 +1013,7 @@ public class LinkService extends Service implements Link.Listener {
                 .setContentIntent(PendingIntent.getActivity(this, FILES_ASK, FsServer.permissionPage(this), PendingIntent.FLAG_IMMUTABLE)).build());
         openFromBackground(FsServer.permissionPage(this), FILES_ASK);
     }
-    static final int FILES_ASK = 106;
+    static final int FILES_ASK = 108;
 
     /** Opens a screen from the background where Android allows it; false when only the notification can do it. */
     boolean openFromBackground(Intent ask, int notifId) {

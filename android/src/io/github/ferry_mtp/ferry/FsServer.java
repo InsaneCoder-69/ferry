@@ -43,9 +43,11 @@ final class FsServer {
     // removed when Ferry starts (no upload survives a restart) or once they are 6 hours old.
     private static File partFile(File f) { return new File(f.getParentFile(), ".ferry-part-" + f.getName()); }
     private android.content.SharedPreferences parts() { return link.getSharedPreferences("ferry_parts", Context.MODE_PRIVATE); }
-    private void dropStaleParts(long maxAgeMs) {
+    private void dropStaleParts(long maxAgeMs) { dropStaleParts(maxAgeMs, null); }
+    private void dropStaleParts(long maxAgeMs, String keep) {
         long now = System.currentTimeMillis();
         for (Map.Entry<String, ?> e : parts().getAll().entrySet()) {
+            if (e.getKey().equals(keep)) continue;
             long at = e.getValue() instanceof Long ? (Long) e.getValue() : 0;
             if (maxAgeMs > 0 && now - at < maxAgeMs) continue;
             if (writePaths.containsValue(e.getKey())) continue;
@@ -135,9 +137,11 @@ final class FsServer {
                         f = partFile(f);
                         // A later piece whose earlier ones are gone (the phone app restarted): fail the upload cleanly
                         // rather than writing a file with a hole in it.
+                        // "6 hours" means 6 hours without a piece: each piece refreshes the time, and the sweep never
+                        // touches the part being written (a long upload must not delete its own first pieces).
+                        parts().edit().putLong(f.getPath(), System.currentTimeMillis()).apply();
+                        dropStaleParts(6 * 3600_000L, f.getPath());
                         if (off > 0 && (!f.exists() || f.length() < off)) throw new Exception("the upload was interrupted; send the file again");
-                        if (!parts().contains(f.getPath())) parts().edit().putLong(f.getPath(), System.currentTimeMillis()).apply();
-                        dropStaleParts(6 * 3600_000L);
                     }
                     RandomAccessFile w = new RandomAccessFile(f, "rw");
                     if (m.optBoolean("trunc")) w.setLength(off);

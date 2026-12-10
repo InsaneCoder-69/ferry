@@ -237,10 +237,14 @@ public class MainActivity extends Activity {
         // Owner's rule: a step only the person can do must be obvious. While any is left it sits right under the
         // connection card; once all are done it moves to the bottom.
         if (col != null && setupHeader.getParent() == col) {
-            int want = done < all ? 2 : col.getChildCount() - 2;
+            int want = done < all ? (pairBox.getParent() == col && pairBox.getVisibility() == View.VISIBLE && !LinkService.isPaired(this)
+                    ? col.indexOfChild(pairBox) + 1 : 2) : col.getChildCount() - 2;
             if (col.indexOfChild(setupHeader) != want) {
                 col.removeView(setupHeader); col.removeView(setup); col.removeView(extrasHeader); col.removeView(extras);
-                if (done < all) { col.addView(setupHeader, 2); col.addView(setup, 3); col.addView(extrasHeader); col.addView(extras); }
+                // Not paired yet: the pairing box stays first, the steps go right under it.
+                int at = pairBox.getParent() == col && pairBox.getVisibility() == View.VISIBLE && !LinkService.isPaired(this)
+                        ? col.indexOfChild(pairBox) + 1 : 2;
+                if (done < all) { col.addView(setupHeader, at); col.addView(setup, at + 1); col.addView(extrasHeader); col.addView(extras); }
                 else { col.addView(setupHeader); col.addView(setup); col.addView(extrasHeader); col.addView(extras); }
             }
         }
