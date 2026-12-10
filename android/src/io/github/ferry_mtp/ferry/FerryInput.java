@@ -264,7 +264,7 @@ public class FerryInput extends AccessibilityService {
 
     private static long lastPull;
     private final Runnable pull = () -> {
-        if (!LinkService.linked()) return;
+        if (!LinkService.linked() && !BleChannel.usable()) return;      // no link: Bluetooth may still carry the text
         lastPull = SystemClock.uptimeMillis();
         try {
             startActivity(new Intent(this, ClipActivity.class).setAction(ClipActivity.ACTION_PULL)
