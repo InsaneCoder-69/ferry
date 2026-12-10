@@ -3,8 +3,8 @@ import AppKit
 /// The phone's text message conversations: read and reply from the Mac. Everything is fetched while the window is
 /// open and kept only in memory.
 final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
-    struct Thread { let id: Int64; let addr: String; let name: String; let text: String; let date: Date; let unread: Int }
-    struct Text { let text: String; let date: Date; let out: Bool; let failed: Bool; let pending: Bool }
+    struct Thread { let id: Int64; let addr: String; let name: String; let text: String; let date: Date; let unread: Int; var group = false }
+    struct Text { let text: String; let date: Date; let out: Bool; let failed: Bool; let pending: Bool; var from = "" }
 
     private let send: ([String: Any]) -> Void
     private let onClosed: () -> Void
@@ -18,6 +18,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     private let sendButton = NSButton(title: "Send", target: nil, action: nil)
     private let status = NSTextField(labelWithString: "Loading…")
     private var newTo: String?          // "New Message" without a thread yet
+    private var shownThread: Int64?     // the conversation the bubbles show now
 
     init(phoneName: String, send: @escaping ([String: Any]) -> Void, onClosed: @escaping () -> Void) {
         self.send = send; self.onClosed = onClosed
@@ -92,7 +93,8 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         threads = (m["items"] as? [[String: Any]] ?? []).compactMap { t in
             guard let id = (t["thread"] as? NSNumber)?.int64Value else { return nil }
             return Thread(id: id, addr: t["addr"] as? String ?? "", name: t["name"] as? String ?? "", text: t["text"] as? String ?? "",
-                          date: Date(timeIntervalSince1970: (t["date"] as? NSNumber)?.doubleValue ?? 0), unread: t["unread"] as? Int ?? 0)
+                          date: Date(timeIntervalSince1970: (t["date"] as? NSNumber)?.doubleValue ?? 0), unread: t["unread"] as? Int ?? 0,
+                          group: t["group"] as? Bool == true)
         }
         let keep = current?.id ?? newTo.flatMap { to in threads.first(where: { Self.same($0.addr, to) })?.id }
         list.reloadData()
@@ -109,8 +111,14 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         guard let id = (m["thread"] as? NSNumber)?.int64Value, id == current?.id else { return }
         let items: [Text] = (m["items"] as? [[String: Any]] ?? []).map { t in
             Text(text: t["text"] as? String ?? "", date: Date(timeIntervalSince1970: (t["date"] as? NSNumber)?.doubleValue ?? 0),
-                 out: t["out"] as? Bool == true, failed: t["failed"] as? Bool == true, pending: t["pending"] as? Bool == true)
+                 out: t["out"] as? Bool == true, failed: t["failed"] as? Bool == true, pending: t["pending"] as? Bool == true,
+                 from: current?.group == true ? t["from"] as? String ?? "" : "")
         }
+        // A refresh (a new text, a send) keeps your place when you've scrolled up to read; a newly opened one starts at the end.
+        let clip = talkScroll.contentView, docH = talkScroll.documentView?.bounds.height ?? 0
+        let atEnd = shownThread != id || clip.bounds.maxY >= docH - 40
+        let keepY = clip.bounds.origin.y
+        shownThread = id
         talk.arrangedSubviews.forEach { $0.removeFromSuperview() }
         var lastDay = ""
         for t in items {
@@ -126,7 +134,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         DispatchQueue.main.async { [weak self] in        // newest at the bottom, in view
             guard let self, let doc = self.talkScroll.documentView else { return }
             doc.layoutSubtreeIfNeeded()
-            doc.scroll(NSPoint(x: 0, y: max(0, doc.bounds.height - self.talkScroll.contentView.bounds.height)))
+            doc.scroll(NSPoint(x: 0, y: atEnd ? max(0, doc.bounds.height - self.talkScroll.contentView.bounds.height) : keepY))
         }
     }
 
@@ -143,7 +151,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     private func addBubble(_ t: Text) {
-        let label = NSTextField(wrappingLabelWithString: t.text)
+        let label = NSTextField(wrappingLabelWithString: t.from.isEmpty ? t.text : "\(t.from): \(t.text)")
         label.isSelectable = true
         label.textColor = t.out ? .white : .labelColor
         label.preferredMaxLayoutWidth = 380
@@ -169,14 +177,16 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         talk.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if let t {
             newTo = nil
-            header.stringValue = t.name.isEmpty ? t.addr : "\(t.name)  ·  \(t.addr)"
-            field.isEnabled = true; sendButton.isEnabled = true
+            header.stringValue = t.group ? t.name : t.name.isEmpty ? t.addr : "\(t.name)  ·  \(t.addr)"
+            // A group reply would need a picture message (MMS), which only the phone's own messaging app can send.
+            field.isEnabled = !t.group; sendButton.isEnabled = !t.group
+            field.placeholderString = t.group ? "Group conversation: reply on the phone" : "Text message"
             talk.addArrangedSubview(NSTextField(labelWithString: "Loading…"))
             send(["t": "sms_messages", "thread": t.id, "n": 80])
             window?.makeFirstResponder(field)
         } else if let to = newTo {
             header.stringValue = "To: \(to)"
-            field.isEnabled = true; sendButton.isEnabled = true
+            field.isEnabled = true; sendButton.isEnabled = true; field.placeholderString = "Text message"
             window?.makeFirstResponder(field)
         } else {
             header.stringValue = "Pick a conversation"
@@ -221,7 +231,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         guard !text.isEmpty, let to = current?.addr ?? newTo, !to.isEmpty else { return }
         sendButton.isEnabled = false
         status.stringValue = "Sending…"
-        send(["t": "sms_send", "to": to, "text": text, "id": Int.random(in: 1...1_000_000)])
+        send(["t": "sms_send", "to": to, "text": text, "id": Int.random(in: 1...1_000_000), "thread": current?.id ?? 0])
     }
 
     // MARK: table
