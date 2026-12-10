@@ -1229,7 +1229,7 @@ public class LinkService extends Service implements Link.Listener {
     private void sendSms(String to, String text, int id, int sim) {
         if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != 0) {
             send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "Allow text messages on your phone (Ferry just asked there), then send again"));
-            askPerms(new String[]{android.Manifest.permission.RECEIVE_SMS, android.Manifest.permission.SEND_SMS}, "Allow text messages so the Mac can send them");
+            askPerms(new String[]{android.Manifest.permission.READ_SMS, android.Manifest.permission.RECEIVE_SMS, android.Manifest.permission.SEND_SMS}, "Allow text messages so the Mac can send them");
             return;
         }
         if (to.trim().isEmpty() || text.isEmpty()) {

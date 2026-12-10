@@ -87,8 +87,8 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     /// The phone's answer to sms_threads.
     func gotThreads(_ m: [String: Any]) {
         if m["need"] as? Bool == true {
-            status.stringValue = "Allow Ferry to read text messages on the phone (it's asking now), then reopen this window."
-            send(["t": "sms_ask"])
+            status.stringValue = "Allow text messages on the phone (Ferry is asking there); your conversations then appear here by themselves."
+            if !askedPhone { askedPhone = true; send(["t": "sms_ask"]) }
             return
         }
         threads = (m["items"] as? [[String: Any]] ?? []).compactMap { t in
@@ -140,6 +140,8 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     /// A text arrived on the phone, or one was sent: read again what's showing.
+    /** Asked the phone for the permission once while this window is open (an answer reloads it: perms_changed). */
+    private var askedPhone = false
     func changed() {
         send(["t": "sms_threads", "n": 40])
         if let c = current { send(["t": "sms_messages", "thread": c.id, "n": 80]) }
