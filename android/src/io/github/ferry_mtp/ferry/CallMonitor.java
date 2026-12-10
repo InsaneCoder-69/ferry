@@ -158,6 +158,9 @@ final class CallMonitor {
         }
     }
 
+    /** True while the phone-state watcher runs (READ_PHONE_STATE granted); otherwise NotifListener reports calls. */
+    static boolean watching() { return telephonyCallback != null; }
+
     /** The runtime permissions this feature uses. Request the ones not yet granted. */
     static String[] permissions() {
         return new String[] {

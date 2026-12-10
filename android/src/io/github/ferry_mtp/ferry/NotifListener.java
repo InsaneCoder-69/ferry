@@ -47,6 +47,61 @@ public class NotifListener extends NotificationListenerService {
         }
     }
 
+    // ------------------------------------------------------------------ calls without the phone permission
+    // Android's own call notification (CallStyle, Android 12+) names the caller and carries Answer/Decline buttons, so the
+    // Mac can show a ring and answer or decline it with no extra permission. With READ_PHONE_STATE granted, CallMonitor
+    // reports calls instead (it also has the number); the buttons stay here as the fallback for Answer and Decline.
+    private static volatile android.app.PendingIntent answerPi, declinePi;
+    private static String callKey, callState;
+
+    private boolean callNotif(LinkService s, StatusBarNotification sbn) {
+        Notification n = sbn.getNotification();
+        if (android.os.Build.VERSION.SDK_INT < 31 || !Notification.CATEGORY_CALL.equals(n.category)) return false;
+        int type = n.extras.getInt(Notification.EXTRA_CALL_TYPE, 0);
+        if (type == 0) return false;
+        callKey = sbn.getKey();
+        answerPi = n.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, android.app.PendingIntent.class);
+        declinePi = n.extras.getParcelable(type == Notification.CallStyle.CALL_TYPE_INCOMING || type == Notification.CallStyle.CALL_TYPE_SCREENING
+                ? Notification.EXTRA_DECLINE_INTENT : Notification.EXTRA_HANG_UP_INTENT, android.app.PendingIntent.class);
+        if (CallMonitor.watching()) return true;
+        String st = type == Notification.CallStyle.CALL_TYPE_ONGOING ? "offhook" : "ringing";
+        if (st.equals(callState)) return true;
+        callState = st;
+        CharSequence t = n.extras.getCharSequence(Notification.EXTRA_TITLE);
+        String who = t == null ? "" : t.toString().replaceAll("[\\u202A-\\u202E\\u2066-\\u2069]", "").trim();
+        boolean num = who.matches("[+\\d ()\\-.]{3,}");
+        try {
+            s.sendObj(new org.json.JSONObject().put("t", "call").put("state", st).put("number", num ? who : "").put("name", num ? "" : who));
+        } catch (Exception ignored) { }
+        FerryInput.log("call: " + st + " (from the call notification; phone permission off)");
+        return true;
+    }
+
+    private static void callGone(String key) {
+        if (key == null || !key.equals(callKey)) return;
+        callKey = null; answerPi = null; declinePi = null;
+        LinkService s = LinkService.instance;
+        if (callState != null && !CallMonitor.watching() && s != null) {
+            try { s.sendObj(new org.json.JSONObject().put("t", "call").put("state", "idle").put("number", "")); } catch (Exception ignored) { }
+        }
+        callState = null;
+    }
+
+    /** Presses the call notification's Answer (or Decline / Hang up) button; false when there is none. */
+    static boolean pressCall(boolean answer) {
+        android.app.PendingIntent pi = answer ? answerPi : declinePi;
+        if (pi == null) return false;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                android.app.ActivityOptions o = android.app.ActivityOptions.makeBasic();
+                o.setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                pi.send(null, 0, null, null, null, null, o.toBundle());
+            } else pi.send();
+            FerryInput.log("call: pressed " + (answer ? "Answer" : "Decline") + " on the call notification");
+            return true;
+        } catch (Exception e) { FerryInput.log("call: the call notification's button failed: " + e); return false; }
+    }
+
     static boolean mirrorable(StatusBarNotification sbn) {
         Notification n = sbn.getNotification();
         return !sbn.getPackageName().equals("io.github.ferry_mtp.ferry")
@@ -102,6 +157,7 @@ public class NotifListener extends NotificationListenerService {
 
     @Override public void onNotificationPosted(StatusBarNotification sbn) {
         LinkService s = LinkService.instance;
+        if (s != null && callNotif(s, sbn)) return;
         if (s != null && live(sbn)) { sendLive(s, sbn); return; }
         if (s == null || !mirrorable(sbn)) return;
         // Android 15+ hides a text's content from Ferry when it holds a one-time code. With the SMS permission the code
@@ -138,6 +194,7 @@ public class NotifListener extends NotificationListenerService {
 
     @Override public void onNotificationRemoved(StatusBarNotification sbn) {
         LinkService s = LinkService.instance;
+        callGone(sbn.getKey());
         if (s != null && liveSent.remove(sbn.getKey()) != null) s.send(LinkService.json("live_rm").put2("key", sbn.getKey()));
         else if (s != null && mirrorable(sbn)) s.send(LinkService.json("notif_rm").put2("key", sbn.getKey()));
     }
