@@ -45,6 +45,19 @@ Verdict: **go for step 1** (association + presence works on Android 16 and costs
 Not covered: Android 13–15 (callbacks differ: by address below 36), other phone makers, Intel Macs.
 Seen during the test, not caused by it as far as the log shows: the cable data line dropped at 20:36, 20:44 and 20:53 (Wi-Fi took over each time; the last one in the same second the owner's call started).
 
+## Night run results (2026-12-10 22:00 → 12-11 02:00 IST; realme RMX3853 Android 16 + Android 13/14 emulators)
+
+| Step | State | Evidence |
+|---|---|---|
+| 0 | done (go) | section above |
+| 1 companion association + presence | works on the realme; on Android 14 a Mac not found ends with a toast and **one** more offer 24 h later | association id 6 since 20:33; presence event 3 (a Bluetooth connection ending) no longer counts as "out of range" (0.4.129) |
+| 2 Bluetooth side channel | **passes on the real phone** (clipboard Mac → phone, link door closed so only Bluetooth is left) | warm 10/10, 0.33–0.67 s; cold (after the 60 s idle disconnect) 10/10 delivered, median 2.57 s, 8/10 ≤ 3 s, worst 4.13 s (first send after an update, which refreshes Android's copy of the Mac's services). Measured from the Mac copy to the Mac's "out clip"; the phone answers clip_ok in the same second. Phone → Mac and ring over Bluetooth not run (ring would sound at night) |
+| 3 device keyring | works with one Mac: a phone removed is refused within 1 s, stops retrying, joins back without a code with one Add; the realme migrated to the keyring by itself on update | Android 14 emulator; Mac and realme lists match (version 6, digest 0bcc77df…). Not run: a second Mac (none here), two phones served at once (one at a time by design for now, see below) |
+| 4 private network | built and unit-tested; **not run live**: the realme has not allowed "Nearby devices → Wi-Fi" (NEARBY_WIFI_DEVICES), and that prompt needs the owner's tap | morning |
+| 5, 6 | owner decisions (watch wording; relay hosting) | not started |
+
+Fixes the live runs forced (all on the real phone unless said): Bluetooth channel never listened after a restart (Android sends no presence event while the Mac stays near); its own disconnect read as "Mac out of range"; a start with the screen off held the connection forever; Android's stale copy of the Mac's 15-minute services ("no Ferry channel", refreshed once per connection now); a failed connection retried every 6 s (now 30 s); two phones on one Mac swapped the link every second (now the first keeps it, the other waits with "busy" and retries once a minute, the cable still wins); a removed phone retried forever.
+
 ## The steps
 
 Hours are focused work plus the phone tests. The size figures are estimates from how much code each step adds (Java compiles to about 20–25 bytes per line, Swift to about 60–80).
