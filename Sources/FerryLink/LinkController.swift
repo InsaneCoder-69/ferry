@@ -229,7 +229,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var replugWhenUnlocked: String?
     private var lockNoted = false
 
+    /// Test only (`door:<seconds>`, at most 15 min): the Mac acts as if the phone could not reach it over Wi-Fi or the
+    /// cable, to test what works with Bluetooth alone. No wake packets, no cable switching, new connections dropped.
+    private var doorUntil: Date?
+    private var doorClosed: Bool {
+        guard let d = doorUntil else { return false }
+        if d > Date() { return true }
+        doorUntil = nil; linkLog("test: link door open again")
+        return false
+    }
+
     private func usbTick() {
+        if doorClosed { return }
         guard usbLinkOn, hasPairedPhone, !sleeping, !usbBusy, Date() > usbNextTry else { return }
         // Test switch on (a second, Wi-Fi-only test phone): leave the cable and whatever phone is on it completely alone.
         if soloActive { return }
@@ -413,7 +424,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var usbWatch: Timer?
     private var usbSeen: String?
     func wakePhone() {
-        guard session == nil, let host = UserDefaults.standard.string(forKey: "phoneHost") else { return }
+        guard session == nil, !doorClosed, let host = UserDefaults.standard.string(forKey: "phoneHost") else { return }
         wake(host: host)
         if case .on = wired.state, !wired.phoneAddress.isEmpty, wired.phoneAddress != host { wake(host: wired.phoneAddress) }
     }
@@ -1797,6 +1808,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 store.remove(phoneId: id); linkLog("unpair: forgot \(name) (\(id)); \(store.pairs.count) paired")
                 if session?.peerId == id { session?.close("unpaired") }
                 refreshMacBeacon(allowPrompt: false)      // never keep advertising a forgotten phone's token
+            }
+            else if c.hasPrefix("door:") {
+                let v = String(c.dropFirst(5)), secs = min(Double(v) ?? 0, 900)
+                doorUntil = secs > 0 ? Date().addingTimeInterval(secs) : nil
+                let until = doorUntil
+                server.queue.async { self.server.refuseUntil = until }
+                linkLog(secs > 0 ? "test: link door closed for \(Int(secs)) s (Wi-Fi and cable refused; Bluetooth only)" : "test: link door open")
+                if secs > 0, let s = session { s.close("test: link door closed") }
             }
             else if c.hasPrefix("solo:") {
                 let id = String(c.dropFirst(5)); soloPhone = id == "off" ? nil : id
