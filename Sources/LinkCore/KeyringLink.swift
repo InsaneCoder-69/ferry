@@ -37,6 +37,9 @@ struct JoinGate {
 }
 
 extension Session {
+    /// join_no "why" for a device whose key was removed before: it renews its key and asks again.
+    public static let newKeyNeeded = "removed before: new key needed"
+
     // MARK: join, server side (this Mac vouches)
 
     func joinHandshake(_ m: [String: Any], hello: Data) {
@@ -62,6 +65,13 @@ extension Session {
             let k = KeyringJoin.keys(dh: shared.withUnsafeBytes { Data($0) }, transcript: hello + reply + b)
             self.tx = FrameCipher(key: k.s2c); self.rx = FrameCipher(key: k.c2s)
             let member = KeyringMember(key: idk, id: self.peerId, name: self.peerName, kind: kind)
+            if kr.list.removed.contains(member.fingerprint) {
+                // Its old key was removed: it makes a new one and asks again by itself (the person sees one ask).
+                self.server.joinGate.pending = false
+                linkLog("keyring: \(member.name) asked with a removed key; it will ask again with a new one")
+                self.send(["t": "join_no", "why": Self.newKeyNeeded])
+                return self.server.queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.close("join: removed key") }
+            }
             var settled = false
             var req: JoinRequest?
             let settle: (Bool, String) -> Void = { [weak self] add, why in
@@ -123,6 +133,8 @@ public final class KeyringClient {
     var closed = false
     public private(set) var peerId = "", peerName = ""
     public var onMessage: (([String: Any]) -> Void)?
+    /// Secrets to try instead of the keyring's (telling a removed Mac it was removed).
+    public var secretsFor: ((String) -> [Data])?
 
     public init(transport: LinkTransport, queue: DispatchQueue, keyring: Keyring) {
         conn = transport; self.queue = queue; self.keyring = keyring
@@ -185,7 +197,7 @@ public final class KeyringClient {
                       let pk = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: ekS),
                       let sh = try? eph.sharedSecretFromKeyAgreement(with: pk) else { close(); return done(.failed("bad answer")) }
                 let dh = sh.withUnsafeBytes { Data($0) }, t = ek + ekS
-                guard let ikm = keyring.secrets(for: id).map({ $0 + dh })
+                guard let ikm = (secretsFor ?? keyring.secrets)(id).map({ $0 + dh })
                         .first(where: { LinkCrypto.equal(LinkCrypto.hmac(LinkCrypto.hkdf($0, "auth"), "mac", t), auth) }) else {
                     close(); return done(.failed("server failed authentication"))
                 }
@@ -307,13 +319,18 @@ public final class KeyringSync {
     public func kick() {
         queue.async { [self] in
             let digest = keyring.list.digest
-            let others = keyring.list.live.filter { $0.kind == "mac" && $0.id != keyring.selfId }
-            let want = !others.isEmpty || browsingForJoin
+            // A removed Mac stops comparing lists; the others are refusing it anyway.
+            let me = keyring.selfRemoved
+            let others = me ? [] : keyring.list.live.filter { $0.kind == "mac" && $0.id != keyring.selfId }
+            // A Mac that was just removed is told once (as long as it is reachable), so it lets go of its phones too.
+            let farewell = me ? [] : keyring.removedMacs.filter { compared[$0.id] != digest }
+            let want = !others.isEmpty || !farewell.isEmpty || browsingForJoin
             if want && browser == nil { startBrowsing() } else if !want && browser != nil { stopBrowsing() }
-            for m in others where compared[m.id] != digest && !dialing.contains(m.id) {
+            for m in others + farewell where compared[m.id] != digest && !dialing.contains(m.id) {
                 guard let ep = seen[m.id]?.endpoint else { continue }
                 dialing.insert(m.id)
                 let c = KeyringClient(transport: NWTransport(NWConnection(to: ep, using: Self.tcp())), queue: queue, keyring: keyring)
+                if keyring.list.member(id: m.id) == nil { c.secretsFor = keyring.farewellSecrets }
                 c.sync { [self] o in
                     queue.async { [self] in
                         dialing.remove(m.id)
@@ -363,13 +380,15 @@ public final class KeyringSync {
         seen = [:]
     }
 
-    /// Joins the keyring of a Ferry Mac found on the network.
-    public func join(_ endpoint: NWEndpoint, onNumber: @escaping (String, String) -> Void, _ done: @escaping (KeyringClient.Outcome) -> Void) {
+    /// Joins the keyring of a Ferry Mac found on the network. close() on the result gives up.
+    @discardableResult
+    public func join(_ endpoint: NWEndpoint, onNumber: @escaping (String, String) -> Void, _ done: @escaping (KeyringClient.Outcome) -> Void) -> KeyringClient {
         let c = KeyringClient(transport: NWTransport(NWConnection(to: endpoint, using: Self.tcp())), queue: queue, keyring: keyring)
         c.join(kind: "mac", onNumber: onNumber) { [self] o in
             if case .ok(let id) = o { queue.async { [self] in compared[id] = keyring.list.digest } }
             done(o)
         }
+        return c
     }
 }
 
