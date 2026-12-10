@@ -23,7 +23,10 @@ public class MacPresenceService extends CompanionDeviceService {
     @Override public void onDevicePresenceEvent(DevicePresenceEvent e) {
         int ev = e.getEvent();
         if (ev == DevicePresenceEvent.EVENT_BLE_APPEARED || ev == DevicePresenceEvent.EVENT_BT_CONNECTED) appeared("presence event " + ev, e.getAssociationId());
-        else if (ev == DevicePresenceEvent.EVENT_BLE_DISAPPEARED || ev == DevicePresenceEvent.EVENT_BT_DISCONNECTED) gone("presence event " + ev, e.getAssociationId());
+        else if (ev == DevicePresenceEvent.EVENT_BLE_DISAPPEARED) gone("presence event " + ev, e.getAssociationId());
+        // A Bluetooth connection to the Mac ended: Ferry's own Bluetooth channel closing after 60 s idle fires this, with
+        // the Mac still beside the phone. It used to count as "out of range", so the phone stopped listening for the Mac.
+        else if (ev == DevicePresenceEvent.EVENT_BT_DISCONNECTED) FerryInput.log("companion: Bluetooth connection to the Mac ended (presence event 3; not out of range)");
         else FerryInput.log("companion: presence event " + ev + " (association " + e.getAssociationId() + ")");
     }
 
