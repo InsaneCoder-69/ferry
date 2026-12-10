@@ -26,7 +26,12 @@ final class DeviceFamily: NSObject {
 
     func start(_ server: LinkServer) {
         server.keyring = keyring
-        server.onJoin = { [weak self] r in DispatchQueue.main.async { self?.ask(r) } }
+        server.onJoin = { [weak self] r in
+            // onCancel is set here, on the server queue, before the request can end; both hops reach main in order.
+            let id = "join:" + UUID().uuidString
+            r.onCancel = { DispatchQueue.main.async { self?.cancelled(id) } }
+            DispatchQueue.main.async { self?.ask(r, id) }
+        }
         server.onPeerSynced = { [weak self] id in self?.sync.compared(with: id) }
         keyring.onChange = { [weak self] gone in DispatchQueue.main.async { self?.changed(removed: gone) } }
         sync.kick()
@@ -68,13 +73,15 @@ final class DeviceFamily: NSObject {
 
     // MARK: someone asks to join
 
-    private func ask(_ r: JoinRequest) {
-        let id = "join:" + UUID().uuidString
+    /// The asking device went away, or 2 minutes passed: take the question down.
+    private func cancelled(_ id: String) {
+        guard pending.removeValue(forKey: id) != nil else { return }
+        link.center.removeDeliveredNotifications(withIdentifiers: [id])
+        linkLog("keyring: the join request ended without an answer")
+    }
+
+    private func ask(_ r: JoinRequest, _ id: String) {
         pending[id] = r
-        r.onCancel = { [weak self] in DispatchQueue.main.async {
-            guard let self, self.pending.removeValue(forKey: id) != nil else { return }
-            self.link.center.removeDeliveredNotifications(withIdentifiers: [id])
-        } }
         let c = UNMutableNotificationContent()
         c.title = "Add \(r.name) to your Ferry devices?"
         c.body = "Click Add only if \(r.name) shows \(spaced(r.sas)). It will connect to this Mac and your other Ferry devices."
