@@ -568,10 +568,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     private var busyLogged: [String: Date] = [:]
 
+    /** A phone turned away still says what it logged while it had no link (its held lines): keep those, nothing else. */
+    private func keepWaitingPhoneLogs(_ s: Session) {
+        let name = s.peerName
+        s.onMessage = { m in
+            guard m["t"] as? String == "log", let t = m["m"] as? String else { return }
+            linkLog("phone (waiting) \(name): \(t)")
+        }
+    }
+
     func attach(_ s: Session) {
         if soloActive, let only = soloPhone, s.peerId != only {
             linkLog("solo: turned away \(s.peerName) (\(s.transportKind)) while testing another phone")
-            s.send(["t": "bye"]); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { s.close("solo test") }
+            keepWaitingPhoneLogs(s)
+            s.send(["t": "bye"]); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { s.close("solo test") }
             return
         }
         // One phone at a time (several phones per Mac is a later step). A second phone used to replace the first, which
@@ -583,7 +593,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 busyLogged[s.peerId] = Date()
                 linkLog("phones: \(s.peerName) waits its turn; the Mac is serving \(cur.peerName) (\(s.transportKind))")
             }
-            s.send(["t": "bye", "why": "busy", "with": cur.peerName]); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { s.close("busy with another phone") }
+            keepWaitingPhoneLogs(s)
+            s.send(["t": "bye", "why": "busy", "with": cur.peerName]); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { s.close("busy with another phone") }
             return
         }
         // The phone only dials Wi-Fi when its cable link is gone, so a Wi-Fi session always wins over a stale cable one.
