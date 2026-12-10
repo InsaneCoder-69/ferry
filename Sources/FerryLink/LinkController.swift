@@ -434,7 +434,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         } }
         do { try server.start() } catch { linkLog("listen failed: \(error)") }
         macBeacon.onState = { [weak self] st in self?.session?.send(["t": "mac_beacon_state", "state": st]) }
+        macBeacon.onMessage = { [weak self] m in self?.bleMessage(m) }
         refreshMacBeacon(allowPrompt: false)
+        // Ferry just started (login, update, reboot): if the phone is near but not linked, ask it to try the link now.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.bleWake("Ferry started") }
         wired.onChange = { [weak self] in self?.rebuildMenu() }
         wired.onUp = { [weak self] phoneIp in
             // The cable now carries IP, not the accessory link: wake the phone on its cable address so the Ferry link
@@ -503,7 +506,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.sleeping = false
             linkLog("mac woke")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.wakePhone() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.wakePhone(); self?.bleWake("Mac woke") }
         }
         // Opening Ferry again while it runs: the second copy asks this one to show its window, then exits.
         DistributedNotificationCenter.default().addObserver(forName: .init("io.github.ferry-mtp.show"), object: nil, queue: .main) { [weak self] _ in
@@ -562,6 +565,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         session?.close("replaced by \(s.transportKind)")
         dropPartialDownloads()
         session = s
+        macBeacon.setLinkUp(true)
         phoneName = s.peerName
         if !s.peerId.isEmpty { UserDefaults.standard.set(s.peerId, forKey: "beaconPhoneId") }
         refreshMacBeacon(allowPrompt: false)
@@ -601,6 +605,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 self.replugInSoftware("the phone app restarted after its update")     // was ~40 s of failed tries first
             }
             self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
+            self.macBeacon.setLinkUp(false)
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
             if s?.transportKind == "usb" {
                 self.wakePhone()      // UDP over the phone's Wi-Fi can be lost (power save): several tries
@@ -1064,7 +1069,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         guard let text = pb.string(forType: .string), !text.isEmpty, text.utf8.count <= 256 * 1024,
               text.hashValue != lastSentHash else { return }
-        guard let s = session else { clipWaiting = text; return }      // sent when the phone is back
+        guard let s = session else {
+            clipWaiting = text                                         // sent when the phone is back
+            macBeacon.bleSend(["t": "clip", "text": text])             // and now over Bluetooth when it is near (≤ 4 KB)
+            return
+        }
         clipWaiting = nil
         lastSentHash = text.hashValue
         s.send(["t": "clip", "text": text])
@@ -1110,14 +1119,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Ring: rings the phone for 20 s at full alarm volume; a second click stops it. The hub says which.
     var phoneRinging = false
     @objc func ring() {
-        if phoneRinging { phoneRinging = false; session?.send(["t": "ring_stop"]); hub.note("\(phoneName) stopped ringing"); return }
-        session?.send(["t": "ring"])
+        if phoneRinging { phoneRinging = false; sendOrBle(["t": "ring_stop"]); hub.note("\(phoneName) stopped ringing"); return }
+        sendOrBle(["t": "ring"])
     }
 
     @objc func sendClipboard() {
         let pb = NSPasteboard.general
         if let url = Self.clipFile(pb) { lastSentHash = 0; return sendClipFile(url, name: url.lastPathComponent) }
-        if let t = pb.string(forType: .string), !t.isEmpty { session?.send(["t": "clip", "text": t]); return }
+        if let t = pb.string(forType: .string), !t.isEmpty { sendOrBle(["t": "clip", "text": t]); return }
         if let png = Self.clipImage(pb) {
             let url = clipDir(out: true).appendingPathComponent("Image.png")
             if (try? png.write(to: url)) != nil { lastSentHash = png.hashValue; sendClipFile(url, name: "Image.png") }
@@ -1609,6 +1618,41 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if !files.isEmpty {
             post(id: "file:" + files[0].path, title: files.count == 1 ? "Received with Quick Share" : "Received \(files.count) files with Quick Share",
                  body: files.map(\.lastPathComponent).joined(separator: ", "))
+        }
+    }
+
+    // MARK: Bluetooth side channel (ecosystem step 2)
+
+    /// Over the link when there is a session, else over Bluetooth (MacBeacon: now if the phone is connected, else when
+    /// it comes). Only for the side channel's uses: wake, clip, ring.
+    func sendOrBle(_ m: [String: Any]) {
+        if let s = session { s.send(m) } else { macBeacon.bleSend(m) }
+    }
+
+    /// Asks the phone over Bluetooth to try the normal link now (the Mac woke, Ferry started).
+    func bleWake(_ why: String) {
+        guard session == nil, hasPairedPhone else { return }
+        linkLog("Bluetooth channel: wake (\(why))")
+        macBeacon.bleSend(["t": "wake"])
+    }
+
+    /// A message from the phone over Bluetooth (MacBeacon allows only clip, clip_ok, notif and ring_state). Ignored
+    /// while the link is up: the link carries everything then.
+    func bleMessage(_ m: [String: Any]) {
+        guard session == nil else { return }
+        switch m["t"] as? String {
+        case "clip":
+            handle(m)
+        case "clip_ok":
+            clipWaiting = nil                     // the phone has the Mac's copy: don't send it again when the link is back
+            handle(m)
+        case "notif":
+            // App name and title only: never a body or a code over Bluetooth, even if a phone sent one.
+            var n = m; n["text"] = ""; n["code"] = nil; n["reply"] = false
+            handle(n)
+        case "ring_state":
+            handle(m)
+        default: break
         }
     }
 

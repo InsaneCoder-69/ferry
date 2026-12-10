@@ -59,6 +59,8 @@ final class HubWindowController: NSWindowController {
     private let statusLine = NSTextField(labelWithString: "")
     private let chips = NSStackView()
     private var phoneTiles: [HubTile] = []
+    /// Ring and Clipboard also work with no link, over the Bluetooth side channel, while the Mac's beacon runs.
+    private var bleTiles: [HubTile] = []
     private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch(), ucSwitch = NSSwitch(), dndSwitch = NSSwitch()
     private let needsBox = NSStackView()
     private let lockDetail = NSTextField(labelWithString: "")
@@ -93,6 +95,7 @@ final class HubWindowController: NSWindowController {
         func tile(_ t: String, _ d: String, _ sym: String, _ tint: NSColor, _ sel: Selector, phone: Bool) -> HubTile {
             let v = HubTile(t, d, symbol: sym, tint: tint, target: link, action: sel)
             if phone { phoneTiles.append(v) }
+            if sel == #selector(LinkController.ring) || sel == #selector(LinkController.sendClipboard) { bleTiles.append(v) }
             return v
         }
         let see = section("See and control", [
@@ -271,6 +274,7 @@ final class HubWindowController: NSWindowController {
         if link.quickShareOn { chips.addArrangedSubview(chip("Quick Share receiving", .systemPurple)) }
         if link.lockWhenAway { chips.addArrangedSubview(chip("Walk-away lock", .systemOrange)) }
         phoneTiles.forEach { $0.isEnabled = on }
+        if !on && link.macBeacon.state == "advertising" { bleTiles.forEach { $0.isEnabled = true } }
         qsSwitch.state = link.quickShareOn ? .on : .off
         lockSwitch.state = link.lockWhenAway ? .on : .off
         ucSwitch.state = UniversalControl.enabled ? .on : .off
