@@ -1356,7 +1356,7 @@ public class FerryInput extends AccessibilityService {
         Log.i(TAG, m);
         LinkService s = LinkService.instance;
         if (s != null && !dying && s.linkUp()) { s.send(LinkService.json("log").put2("m", m)); return; }
-        synchronized (held) { if (held.size() >= 20) held.poll(); held.add(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + m); }
+        synchronized (held) { if (held.size() >= 60) held.poll(); held.add(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + m); }
     }
     static void flushHeld() {
         LinkService s = LinkService.instance;

@@ -570,6 +570,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneAppOld = m["input"] == nil
             if phoneAppOld { linkLog("phone: Ferry on the phone is older than 0.3.0 (no Wi-Fi control)") }
             updatePhoneIfOld(version: (m["ver"] as? NSNumber)?.intValue ?? 0)
+            fs.phoneHasParts = ((m["ver"] as? NSNumber)?.intValue ?? 0) >= 121
             if !phoneInput, m["inputSwitched"] as? Bool == true { restartStuckControl() }
             // Newer phones say whether a person's File transfer pick still holds; a pick it no longer holds ends here.
             if m["userFiles"] as? Bool == false, userChoseFiles {

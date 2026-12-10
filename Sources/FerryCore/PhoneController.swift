@@ -125,6 +125,12 @@ public final class PhoneController {
             retry(after: 2)
         } catch MTPError.timeout {
             log("connect: phone not answering")
+            provider.notAnswering(p.id)
+            // Another route to the same phone (the Ferry link) takes over at once when there is one.
+            if let other = provider.phones().first, other.id != p.id {
+                log("connect: using \(other.name) instead until the phone is plugged in again")
+                return connect(other)
+            }
             publish(.failed(name: p.name, message: "The phone isn’t answering. Wake and unlock it. If that doesn’t help, unplug it, plug it back in and choose File transfer."))
             retry(after: 3)
         } catch {
