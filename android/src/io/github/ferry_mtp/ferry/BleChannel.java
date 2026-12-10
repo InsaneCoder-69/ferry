@@ -55,7 +55,7 @@ final class BleChannel {
     private static Context app;
     private static volatile boolean linkUp, screenOn = true;
     private static volatile boolean near, nearKnown;     // Android presence (debounced); known once it has said anything
-    private static long nearAt, lastMiss, linkDownAt, lastWantAt;
+    private static long nearAt, lastMiss, linkDownAt, lastWantAt, failedAt;
     private static BluetoothGatt gatt;
     private static BluetoothGattCharacteristic wr;
     private static BleWire.Session session;
@@ -122,17 +122,18 @@ final class BleChannel {
     /** The link's sleep-proof retry alarm: renew the want scan's 15-minute tokens. */
     static void tick() { post(BleChannel::refreshWant); }
 
-    /** The want scan matched: the Mac has something for the phone. The match names the Mac's device: connect to it
-     *  straight away (a second scan for the token cost about 2 s of the 3 s a cold Mac copy may take). */
+    /** The want scan matched: the Mac has something for the phone. */
     static void macAsked(BluetoothDevice d) {
         post(() -> {
             long now = SystemClock.elapsedRealtime();
             if (gatt != null || scanCb != null || now - lastWantAt < 5_000) return;
+            // A connection that just failed is not retried at every ask (the Mac keeps asking for 2 min): 30 s apart.
+            if (failedAt != 0 && now - failedAt < 30_000) return;
             lastWantAt = now;
             FerryInput.log("ble: the Mac asked (want scan matched)");
-            if (d != null && !linkUp && LinkService.isPaired(app) && mayTry() && granted(Manifest.permission.BLUETOOTH_CONNECT) && adapter() != null) {
-                lt = null; why = "the Mac asked"; open(d);
-            } else connect("the Mac asked");
+            // Not straight to d: on the realme that device had "no Ferry channel" every time (the address the match
+            // carries is not one Android can open the Mac's services on); the 8 s token scan finds the right one in ~1 s.
+            connect("the Mac asked");
         });
     }
 
@@ -264,6 +265,7 @@ final class BleChannel {
         gatt = null; wr = null; session = null; outQ.clear(); writing = false;
         try { g.disconnect(); g.close(); } catch (Throwable ignored) { }
         FerryInput.log("ble: disconnected (" + reason + ")");
+        if (reason.startsWith("no Ferry channel") || reason.startsWith("subscribe failed") || reason.startsWith("write failed")) failedAt = SystemClock.elapsedRealtime();
         refreshWant();
     }
 
