@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import CoreLocation
 import CoreWLAN
 import CryptoKit
@@ -290,6 +291,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
     }
     private var gateNoted = false
+    private var smsCheck = false
     private var normalModeSince: Date?
     private var normalModeSig = ""
     private var dataLostSince: Date?
@@ -521,9 +523,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if id >= 0x7000_0000 { fsc.chunk(id, data); return }
             DispatchQueue.main.async { self?.chunk(id, data) }
         }
-        s.onVideo = { [weak self] flags, data in DispatchQueue.main.async {
-            if flags & 4 == 0 { self?.mirror?.video(flags: flags, data: data) }
-        } }
+        s.onVideo = { [weak self] flags, data, age in
+            let arrived = CACurrentMediaTime()
+            DispatchQueue.main.async {
+                if flags & 4 == 0 { self?.mirror?.video(flags: flags, data: data, age: age, arrived: arrived) }
+            }
+        }
         if mirror != nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
         if lockWhenAway { startPresence(s) }
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
@@ -792,9 +797,22 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("sms result: \(ok) \(m["error"] ?? "")")
             if let w = messages { w.sent(ok: ok, error: m["error"] as? String) }
             else { post(id: "sms", title: ok ? "Text message sent" : "Text message not sent", body: ok ? "" : (m["error"] as? String ?? "")) }
-        case "sms_threads": messages?.gotThreads(m)
+        case "sms_threads":
+            if smsCheck {      // test hook: counts only, never names or text
+                let items = m["items"] as? [[String: Any]] ?? []
+                linkLog("sms check: \(m["need"] as? Bool == true ? "no access" : "\(items.count) conversations, \(items.filter { $0["group"] as? Bool == true }.count) group, \(items.filter { ($0["unread"] as? Int ?? 0) > 0 }.count) with unread, from \(items.contains { $0["out"] != nil } ? "texts only (fallback)" : "the conversation list")")")
+                if let first = items.first?["thread"] { session?.send(["t": "sms_messages", "thread": first, "n": 80]) } else { smsCheck = false }
+            }
+            messages?.gotThreads(m)
         case "contacts": contacts?.got(m)
-        case "sms_messages": messages?.gotMessages(m)
+        case "sms_messages":
+            if smsCheck {
+                smsCheck = false
+                let items = m["items"] as? [[String: Any]] ?? []
+                let dates = items.compactMap { ($0["date"] as? NSNumber)?.doubleValue }
+                linkLog("sms check: newest conversation \(items.count) messages, \(items.filter { $0["mms"] != nil }.count) picture/group, oldest first: \(dates == dates.sorted())")
+            }
+            messages?.gotMessages(m)
         case "sms_changed": messages?.changed()
         default: break
         }
@@ -1111,6 +1129,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                        onClosed: { [weak self] in self?.mirror = nil })
         mirror = m
         m.usbHidAllowed = { [weak self] in guard let self else { return false }; return self.usbLinkOn && !self.phoneInput }
+        m.viaCable = { [weak self] in self?.overUsb ?? false }
         m.airControl = phoneInput
         m.phoneAppOld = phoneAppOld
         if let l = phoneLock { m.lockState(l) }
@@ -1689,6 +1708,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "wiredstate" { linkLog("wired: state=\(wired.state) enabled=\(wired.enabled) in=\(wired.bytesIn) out=\(wired.bytesOut) sharing=\(WiredInternet.phoneIsSharing()) helper=\(NetHelper.installed)") }
             else if c == "wiredoff" { wired.stop("test") }
             else if c == "tetheron" { wired.enabled = true; tetherHoldUntil = Date().addingTimeInterval(30); session?.send(["t": "tether", "on": true]) }
+            else if c == "smscheck" { smsCheck = true; session?.send(["t": "sms_threads", "n": 40]) }
             else if c == "usbgate" {
                 let others = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }
                 linkLog("usb: data lost with cable in: \(UsbAoa.dataLostWithCableIn() ?? "no"); phone says on a USB host: \(phoneSaysUsb); other USB devices: \(others.isEmpty ? "none" : others.joined(separator: ", ")); phone last on this Mac's USB \(Int(Date().timeIntervalSince(phoneOnUsbAt) / 60)) min ago; noted: \(gateNoted)")

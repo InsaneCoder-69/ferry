@@ -125,7 +125,14 @@ public final class Session {
     public var onMessage: (([String: Any]) -> Void)?
     public var onChunk: ((UInt32, Data) -> Void)?
     /// Screen-mirror frames (type 0x03): flags (1 = stream header, 2 = keyframe) and H.264 Annex B data.
-    public var onVideo: ((UInt8, Data) -> Void)?
+    /// The third value: how old the frame is on arrival, in ms (phone capture → here), once the clocks are matched.
+    public var onVideo: ((UInt8, Data, Double?) -> Void)?
+    /// The phone's monotonic clock minus this Mac's, in µs, from the ping with the shortest round trip lately
+    /// (phones from 0.4.109 put their clock in each pong).
+    private var phoneClockOffsetUs: Int64?
+    private var pingSentUs: UInt64 = 0
+    private var bestRttUs: UInt64 = .max
+    private static func nowUs() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1000 }
     public var onClose: ((String) -> Void)?
 
     init(transport: LinkTransport, server: LinkServer) { self.conn = transport; self.server = server }
@@ -317,11 +324,20 @@ public final class Session {
                 switch p.first {
                 case 1: if let m = self.json(p.dropFirst()) {
                     let t = m["t"] as? String
+                    if t == "pong", let phone = (m["now"] as? NSNumber)?.int64Value, self.pingSentUs != 0 {
+                        let back = Self.nowUs(), rtt = back - self.pingSentUs
+                        self.pingSentUs = 0
+                        self.bestRttUs = self.bestRttUs == .max ? rtt : self.bestRttUs + 300     // let a newer, slightly slower sample in
+                        if rtt <= self.bestRttUs { self.bestRttUs = rtt; self.phoneClockOffsetUs = phone - Int64(back - rtt / 2) }
+                    }
                     if t != "ping" && t != "pong" { self.onMessage?(m) } }
                 case 2: if p.count >= 5 {
                     let id = p.dropFirst().prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
                     self.onChunk?(id, Data(p.dropFirst(5))) }
-                case 3: if p.count >= 10 { self.onVideo?(p[p.startIndex + 1], Data(p.dropFirst(10))) }
+                case 3: if p.count >= 10 {
+                    let pts = p.dropFirst(2).prefix(8).reduce(Int64(0)) { $0 << 8 | Int64($1) }
+                    let age = self.phoneClockOffsetUs.map { Double(Int64(Self.nowUs()) + $0 - pts) / 1000 }
+                    self.onVideo?(p[p.startIndex + 1], Data(p.dropFirst(10)), age) }
                 default: break
                 }
                 self.readLoop()
@@ -340,6 +356,7 @@ public final class Session {
         t.setEventHandler { [weak self] in
             guard let self else { return }
             if Date().timeIntervalSince(self.lastRx) > 30 { return self.close("timeout") }
+            self.pingSentUs = Self.nowUs()
             self.send(["t": "ping"])
         }
         t.resume(); timer = t

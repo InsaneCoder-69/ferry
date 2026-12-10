@@ -129,7 +129,8 @@ final class Link {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (lastPing != 0 && now - lastPing < 2500) fastPings = true;
                     lastPing = now;
-                    send(new JSONObject().put("t", "pong"));   // lets the Mac see we're here
+                    // lets the Mac see we're here; "now" (the clock video frames are stamped with) lets it time each frame
+                    send(new JSONObject().put("t", "pong").put("now", System.nanoTime() / 1000));
                 }
                 else l.onMessage(m);
             } else if (p[0] == 2 && p.length >= 5) {

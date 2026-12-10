@@ -773,7 +773,8 @@ public class LinkService extends Service implements Link.Listener {
                 FerryInput.hotspotSet(this, false);
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
             }); break;
-            case "sms_send": main.post(() -> sendSms(m.optString("to"), m.optString("text"), m.optInt("id"))); break;
+            case "sms_send": { long tid = m.optLong("thread"); fileSender.execute(() -> { int sim = SmsThreads.lastSim(this, tid);
+                main.post(() -> sendSms(m.optString("to"), m.optString("text"), m.optInt("id"), sim)); }); break; }
             default: break;
         }
     }
@@ -1096,7 +1097,37 @@ public class LinkService extends Service implements Link.Listener {
 
     // ---------------------------------------------------------------- SMS from the Mac
 
-    private void sendSms(String to, String text, int id) {
+    /** While the Mac reads messages: any change in Android's message store (a text sent from the phone itself, a picture
+     *  message, a deletion) refreshes the Mac's window, not only an incoming text. */
+    private android.database.ContentObserver smsObserver;
+    void watchMessages() {
+        if (smsObserver != null) return;
+        smsObserver = new android.database.ContentObserver(main) {
+            @Override public void onChange(boolean self) {
+                main.removeCallbacks(smsChanged);
+                main.postDelayed(smsChanged, 1200);          // one refresh per burst (a send writes several rows)
+            }
+        };
+        try { getContentResolver().registerContentObserver(Uri.parse("content://mms-sms/"), true, smsObserver); }
+        catch (Exception e) { smsObserver = null; Log.w(TAG, "sms: can't watch the message store: " + e); }
+    }
+    private final Runnable smsChanged = () -> { if (!linkDown()) send(json("sms_changed")); };
+
+    /** The SMS manager for the SIM a conversation uses; else the phone's default for texts; else the first SIM. */
+    private android.telephony.SmsManager smsFor(int sim) {
+        android.telephony.SmsManager base = getSystemService(android.telephony.SmsManager.class);
+        android.telephony.SubscriptionManager subs = getSystemService(android.telephony.SubscriptionManager.class);
+        java.util.List<android.telephony.SubscriptionInfo> active = null;
+        if (checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == 0)
+            try { active = subs.getActiveSubscriptionInfoList(); } catch (Exception ignored) { }
+        boolean known = sim >= 0 && (active == null || active.stream().anyMatch(i -> i.getSubscriptionId() == sim));
+        int pick = known ? sim : android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId();
+        if (pick < 0 && active != null && !active.isEmpty()) pick = active.get(0).getSubscriptionId();
+        Log.i(TAG, "sms: SIM " + (pick < 0 ? "default" : pick) + (known ? " (the conversation's)" : "") + (active == null ? "" : ", " + active.size() + " active"));
+        return pick < 0 ? base : base.createForSubscriptionId(pick);
+    }
+
+    private void sendSms(String to, String text, int id, int sim) {
         if (checkSelfPermission(android.Manifest.permission.SEND_SMS) != 0) {
             send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "Allow text messages on your phone (Ferry just asked there), then send again"));
             askPerms(new String[]{android.Manifest.permission.RECEIVE_SMS, android.Manifest.permission.SEND_SMS}, "Allow text messages so the Mac can send them");
@@ -1106,7 +1137,7 @@ public class LinkService extends Service implements Link.Listener {
             send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "Number or message is empty"));
             return;
         }
-        android.telephony.SmsManager sm = getSystemService(android.telephony.SmsManager.class);
+        android.telephony.SmsManager sm = smsFor(sim);
         java.util.ArrayList<String> parts = sm.divideMessage(text);
         String action = "io.github.ferry_mtp.ferry.SMS_SENT." + id;
         final int[] left = {parts.size()};
