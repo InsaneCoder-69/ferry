@@ -123,6 +123,38 @@ public class FerryInput extends AccessibilityService {
     }
 
     @Override public void onDestroy() { instance = null; super.onDestroy(); }
+
+    // ------------------------------------------------------------------ Android's own panels on Phone Screen
+
+    /** Android leaves its notification panel and quick settings out of any screen share, so the Mac sees black.
+     *  Spot one covering the screen (a System UI window at least half the screen tall, phone unlocked) and tell the Mac,
+     *  which explains the black and offers to close it. Only package names and sizes are read, never the panel's text. */
+    private boolean coverSent;
+    private final Runnable coverCheck = () -> {
+        boolean on = false; StringBuilder seen = new StringBuilder();
+        if (MirrorService.streaming() && !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) {
+            android.graphics.Point p = new android.graphics.Point();
+            getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRealSize(p);
+            int tall = Math.max(p.x, p.y);
+            for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) {
+                if (w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM) continue;
+                android.graphics.Rect r = new android.graphics.Rect(); w.getBoundsInScreen(r);
+                AccessibilityNodeInfo root = w.getRoot();
+                String pkg = root == null ? "unknown" : String.valueOf(root.getPackageName());
+                seen.append(pkg).append(' ').append(r.height()).append("px; ");
+                if (r.height() >= tall / 2 && pkg.equals("com.android.systemui")) on = true;
+            }
+        }
+        if (on == coverSent) return;
+        coverSent = on;
+        log("mirror: " + (on ? "Android's own panel covers the screen (" + seen.toString().trim() + ")" : "Android's panel closed"));
+        LinkService s = LinkService.instance;
+        if (s != null) s.send(LinkService.json("mirror_cover").put2("on", on));
+    };
+    static void recheckCover() {
+        FerryInput f = instance;
+        if (f != null) f.h.post(() -> { f.coverSent = false; f.h.removeCallbacks(f.coverCheck); f.h.postDelayed(f.coverCheck, 300); });
+    }
     @Override public void onInterrupt() { }
 
     // ------------------------------------------------------------------ the screen-share prompt
@@ -154,6 +186,9 @@ public class FerryInput extends AccessibilityService {
                 if (now - scrollBurstStart > 1000) { scrollBurstStart = now; scrollBurst = 0; }
                 if (++scrollBurst >= 3) MirrorService.userIsHere();
             }
+        }
+        if ((t == AccessibilityEvent.TYPE_WINDOWS_CHANGED || t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) && MirrorService.streaming()) {
+            h.removeCallbacks(coverCheck); h.postDelayed(coverCheck, 200);
         }
         if (getPackageName().equals(String.valueOf(e.getPackageName()))) return;
         if (looksLikeCopy(e)) pullClipSoon();
@@ -1057,6 +1092,7 @@ public class FerryInput extends AccessibilityService {
         switch (k) {
             case "back": performGlobalAction(GLOBAL_ACTION_BACK); return;
             case "home": performGlobalAction(GLOBAL_ACTION_HOME); return;
+            case "closeshade": performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE); return;
             case "recents": performGlobalAction(GLOBAL_ACTION_RECENTS); return;
             case "notifications": performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); return;
             case "lock": performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN); return;

@@ -40,6 +40,8 @@ public class MirrorService extends Service {
     private volatile byte[] config;          // SPS+PPS of the current stream, resent when the Mac asks for a keyframe
     private int w, h, rot = -1;
     private boolean stopping, paused;
+    /** Sharing a live picture right now (not paused or stopping). */
+    static boolean streaming() { MirrorService m = instance; return m != null && !m.paused && !m.stopping && m.projection != null; }
     private android.os.PowerManager.WakeLock wake;
     /** Wi-Fi power saving off while the Mac shows the phone: it adds tens of ms (and jitter) to every frame and touch. */
     private android.net.wifi.WifiManager.WifiLock wifi;
@@ -129,6 +131,7 @@ public class MirrorService extends Service {
             drain = new Thread(() -> drainLoop(c), "mirror-drain");
             drain.start();
             FerryInput.log("mirror: encoding " + w + "x" + h + " rotation " + rot);
+            FerryInput.recheckCover();      // the Mac clears its "panel open" note on a new picture: say it again if still open
             send(LinkService.json("mirror_state").put2("state", "on").put2("w", w).put2("h", h).put2("rot", rot)
                     .put2("ctl", FerryInput.on()));
         } catch (Exception e) {
