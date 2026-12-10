@@ -496,7 +496,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     // MARK: session
 
+    /// Test only (`solo:<phone id>`): while set, other phones are told the Mac quit, so a second test phone keeps the link.
+    var soloPhone: String?
+
     func attach(_ s: Session) {
+        if let only = soloPhone, s.peerId != only {
+            linkLog("solo: turned away \(s.peerName) (\(s.transportKind)) while testing another phone")
+            s.send(["t": "bye"]); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { s.close("solo test") }
+            return
+        }
         // The phone only dials Wi-Fi when its cable link is gone, so a Wi-Fi session always wins over a stale cable one.
         if s.transportKind == "usb" {
             updateOverUsbAt = nil       // the cable came back by itself after an update: no re-plug needed later
@@ -1593,6 +1601,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "clip" { sendClipboard() }
             else if c == "pair" { linkLog("pairing code: \(server.newPairingCode())") }
+            else if c.hasPrefix("solo:") {
+                let id = String(c.dropFirst(5)); soloPhone = id == "off" ? nil : id
+                linkLog("solo: \(soloPhone ?? "off"); paired: " + store.pairs.map { "\($0.key)=\($0.value["name"] ?? "")" }.joined(separator: ", "))
+                if let only = soloPhone, let s = session, s.peerId != only { s.send(["t": "bye"]); s.close("solo test") }
+            }
             else if c == "fastlane:reset" { UserDefaults.standard.removeObject(forKey: "fastLaneFailed"); linkLog("fast lane: test reset") }
             else if c.hasPrefix("sendfile:") { send(file: URL(fileURLWithPath: String(c.dropFirst(9)))) }
             else if c.hasPrefix("reply:") {           // reply:<key>##<text>, as the notification's Reply button does
