@@ -60,6 +60,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var lockDryRun = false
     var testFarUntil = Date.distantPast      // test hook blefar:<s>: Bluetooth reads "far" until then
     /// Notification key -> content already shown on the Mac. Kept across launches, or every restart re-banners everything.
+    /// The last one-time code bannered, so the SMS path and the notification path show it once.
+    private var lastCode: (code: String, at: Date)?
     var shown: [String: String] = UserDefaults.standard.dictionary(forKey: "shownNotifs") as? [String: String] ?? [:] {
         didSet {
             if shown.count > 400 { shown = Dictionary(uniqueKeysWithValues: shown.prefix(300).map { ($0.key, $0.value) }) }
@@ -714,6 +716,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             c.threadIdentifier = m["app"] as? String ?? "phone"
             c.categoryIdentifier = (m["reply"] as? Bool ?? false) ? "PHONE_REPLY" : "PHONE"
             c.userInfo = ["key": key]
+            // A one-time code: lead with it, and a click (or Copy Code) puts it on the Mac's clipboard.
+            if let code = m["code"] as? String, !code.isEmpty {
+                c.title = "Code \(code)" + (c.title.isEmpty ? "" : " · " + c.title)
+                c.categoryIdentifier = "OTP"
+                c.userInfo = ["otp": code]
+                if lastCode?.code == code, Date().timeIntervalSince(lastCode!.at) < 120 { return }   // already bannered via SMS
+                lastCode = (code, Date())
+            }
             // The phone resends everything on each reconnect: don't re-banner what is already showing unchanged.
             let sig = [c.title, c.body].joined(separator: "\u{1F}")
             if shown[key] == sig { return }
@@ -822,6 +832,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "call_result": if m["ok"] as? Bool == false { post(id: "call", title: "The phone couldn't do that", body: "Allow calls in Ferry on the phone (Phone and Call log permissions).") }
         case "otp":
             guard let code = m["code"] as? String else { return }
+            if lastCode?.code == code, Date().timeIntervalSince(lastCode!.at) < 120 { return }      // already bannered from the notification
+            lastCode = (code, Date())
             let c = UNMutableNotificationContent()
             c.title = "Code \(code)"
             c.body = "From \(m["from"] as? String ?? phoneName). Click to copy it."
