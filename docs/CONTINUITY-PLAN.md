@@ -421,7 +421,14 @@ Later the same night (owner asleep from ~22:10; Mac kept awake, phone screen hel
 | Android 10–12 (goal) vs minSdk 33 | ⏸ unchanged, owner decision. Measuring the gap needs the Android 10 SDK (a download) or Android lint on a Gradle project; the bare lint run read only the manifest |
 | Phone→Mac share with Ferry on the Mac quit for 25 s mid-way (the phone's 2-minute wait) | ✅ the phone waited, then sent it again, identical. Found 3.23 doing so |
 | Same after the 3.23 fix: a normal quit, and a force-kill (`kill -9`) | ✅ both: no half file left; after the kill the next launch removed the hidden part; the re-send arrived under its own name, identical |
-| Overnight soak: every 10 min a fresh 10 MB file Mac→phone, read back, shared back phone→Mac, sha256 each, deleted | running until 02:20, results in ~/Ferry-backups/reports/soak-2026-12-09.txt |
+| Overnight soak: every 10 min a fresh 10 MB file Mac→phone, read back, shared back phone→Mac, sha256 each, deleted | 13 rounds OK: 5 with the phone unlocked on charge (22:17–23:03; 6 more held while other tests ran) and 8 with the phone locked on battery and the Mac lid closed (23:12–00:22). Then 7 rounds (00:39–01:39) found no link: 3.25. Results: ~/Ferry-backups/reports/soak-2026-12-09.txt |
+
+What happened after that (from Ferry's log, the phone's own log lines and macOS's power log):
+- 23:11:21 the Mac's lid was closed ("Clamshell Sleep"; on charge, the keep-awake held it in dark wake, so tests carried on). Ferry told the phone "Mac going to sleep"; the link came back 2 s later. The phone was locked 9 s later, presumably by the owner (Ferry has nothing that locks it).
+- 00:27:42 the phone's connection broke ("Software caused connection abort", the same kind as the 22:17 drop). The link stayed down for 92 min, until 02:00:05, the same second the phone's 2 a.m. alarm went off: 3.25.
+- 02:03 onward the Mac itself was asleep (lid closed, on battery: no app can keep it awake then). The 02:12 and 02:20 ends are the Mac sleeping, not a fault.
+- 02:47, 14:18 and 14:27 Android force-stopped Ferry on the phone ("by user request": cleared from Recents, Force stop, or the phone's cleaner). Android turns the control service off on a force-stop (0.9), so it is off now: the owner turns it back on.
+- 15:51 the Mac woke and the link was back over Wi-Fi in 2 s. At 15:52 the cable went in and Ferry moved to it in 9 s, with no taps.
 New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:<name>`, `keepscreen:<min>` (phone holds its screen on, dimmed), `state` now shows the phone's lock and screen.
 
 ## 3. Known issues to fix
@@ -504,6 +511,16 @@ New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:
   (seen working twice: 45 leftover bytes skipped, session open at once). Was: seen once (20:54:51): a cut in the middle of a 100 MB read left no link for 21 s: four Wi-Fi sessions timed out
   (POSIX 60) and the first cable handshake timed out; the read still finished identical. Wi-Fi to the phone was slow at the
   time (ping 47–141 ms). Five repeats right after: relink about 1 s each.
+- 3.25 🔴 open (12-10 00:27–02:00): the link stayed down for 92 min overnight with the phone locked, on battery and idle, while the
+  Mac was awake (lid closed, dark wake, on charge). The phone's own log shows the connection aborting at 00:27:42 and nothing more
+  until the link came back at 02:00:05, the second the phone's alarm woke it. Ferry was not killed in between (the force-stops
+  were later). The Mac sends a wake packet every 20 s while it has no link, and the phone reconnects at once when Wi-Fi comes
+  back. Neither worked, so the phone's network was most likely off, or it got no packets, until the alarm. That fits
+  night-time network cutting by the phone maker (realme's sleep standby) or deep Doze. Not proven: the phone logs nothing about
+  its network. Also, the phone's retry timer (Handler.postDelayed) does not run while the CPU sleeps. Next phone update:
+  (a) the phone logs network lost and back, and whether Ferry is exempt from battery optimisation, as 'earlier' lines;
+  (b) retries while the link is down use an alarm that fires in Doze (setAndAllowWhileIdle) as well as the handler;
+  (c) if (a) shows the network cut, Ferry's setup screen points to the phone maker's night power setting (universal wording, with a per-brand hint).
 - 3.24 🔴 open (found 22:50 by reading the code, not seen): a Files-window upload whose Mac app dies mid-way leaves the part
   already written on the phone under its real name (a failed upload with Ferry still running deletes it: MTPKit's
   "don't leave a partial file"). Fix: the phone's file server writes a new file under a hidden temporary name and renames it
