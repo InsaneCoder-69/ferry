@@ -475,7 +475,7 @@ Everything below was seen on the Mac screen and the emulator screen, not only in
 
 Review fixes (helper agent review of 67318a5^..a363bd3, all verified by reading): SMS sends no longer wait behind file transfers; FILES_ASK no longer shares id 106 with INPUT_ASK; long uploads never delete their own part (6 h idle); pairing box first on a new phone; a reconnect can't drop a queued pairing; SMS observer unregistered; FileStore lock; no false "re-plug the cable" note after a USB detach; ping/pong matched by sequence; a text unanswered for 30 s says "Not sent" and can't double up.
 
-Not covered here: Phone Files' "allow all-files access" message on the emulator (the owner's phone was on the cable, and the file window prefers the cable phone: right with one phone, wrong only with two); cable, SIM, OEM behaviour, Android 13–14, real-phone Phone Screen lag tail.
+Also verified: Phone Files without all-files access (the phone opens the page itself, the Mac explains, files appear by themselves after the switch); missed call → idle; a brand-new phone shows pairing first, then the two setup steps; real phone took 0.4.114 over Wi-Fi in 3 s with the switch still on. The file window prefers a phone on the cable (right with one phone, wrong only with two). Lag fix proven only on the emulator's software encoder. Not covered: cable, SIM, OEM behaviour, Android 13–14, real-phone Phone Screen lag tail.
 
 ## 3. Known issues to fix
 - 3.26 🟡 (12-10 15:57) File transfer picked on the phone while the cable link ran, Developer options off: the phone's MTP
