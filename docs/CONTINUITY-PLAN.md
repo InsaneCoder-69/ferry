@@ -456,6 +456,27 @@ New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:
 | Capability probe on the phone (`probe`) | facts in ECOSYSTEM-PLAN.md: the "computer" companion profile is privileged; watch profile and presence observing are open; Bluetooth off on the owner's phone |
 | Leftover `/ferry-hand-test-1796491365` folder on the phone (empty, from an earlier session) | deleted, ENOENT after |
 
+## 2p. Virtual-phone walk (2026-12-10 18:15–18:58, Android 16 emulator paired solo, phone 0.4.113 → 0.4.114, Mac granted)
+
+Everything below was seen on the Mac screen and the emulator screen, not only in logs.
+
+| Feature | Found | Now |
+|---|---|---|
+| Phone Screen, new phone with only the one switch | Share prompt waited for a notification tap; Mac showed a black window with no hint | The switch (accessibility) opens the prompt itself; stream in under 2 s. If only the notification can ask, the Mac says "tap Ferry's notification" |
+| Phone Screen lag | Phone log: encode 492 ms median / 974 ms p95, send 0 ms. Frames queue **inside the encoder** | Encoder fed at most 60 fps, lowered when frames queue (KEY_MAX_FPS_TO_ENCODER): 36 / 116 ms under the same continuous scroll |
+| One-time codes | Android 15+ hides code texts from listeners (Ranking sensitive), so no code banner without SMS permission; Ferry asked for SMS only when sending | Every SMS request asks the whole group in one dialog (opening Messages enables codes); banner "Code 660913 · From …, click to copy" verified, click copies; the hidden duplicate is dropped; code is the number after "code", not the sender's number |
+| Texts in a conversation that once held a code | Android hides all later texts too: Mac got the same placeholder and dropped them | With READ_SMS the text and sender are filled from the message store by the notification's own time |
+| Reply from the Mac | Sent, but Messages re-posted every conversation: 11 banners | Re-posts with an unchanged message time are not forwarded; the reply's own echo doesn't banner |
+| Incoming calls | No ring at all without the phone permission (never asked) | Ring, caller, Answer, Decline, hang-up from Android's own call notification (CallStyle), no permission; verified answer → offhook → hang up → idle, and decline while ringing |
+| Messages / Contacts / Photos windows | "Reopen this window" after allowing; Contacts stuck on "Loading…" with 0 contacts; Contacts re-asked the phone every 4 s | Windows fill in by themselves on Allow (perms_changed); "No contacts on the phone: type a number above"; one ask per window |
+| Clipboard | Mac → phone ✓; phone → Mac ✓ with a real "Copy" tap (Ctrl+C on a keyboard isn't seen: no Copy tap or "Copied" pop-up) | — |
+| Ring | ✓ start from the Mac, Stop on the phone, Mac hears "stopped"; auto-stop at 20 s | — |
+| Link drop on opening Ferry (12:46) | Not caused by opening Ferry: the emulator's first link ran over mobile data, which Android closed when mobile went idle; back on Wi-Fi in 1 s. Can't happen with a real phone's LAN link | — |
+
+Review fixes (helper agent review of 67318a5^..a363bd3, all verified by reading): SMS sends no longer wait behind file transfers; FILES_ASK no longer shares id 106 with INPUT_ASK; long uploads never delete their own part (6 h idle); pairing box first on a new phone; a reconnect can't drop a queued pairing; SMS observer unregistered; FileStore lock; no false "re-plug the cable" note after a USB detach; ping/pong matched by sequence; a text unanswered for 30 s says "Not sent" and can't double up.
+
+Not covered here: Phone Files' "allow all-files access" message on the emulator (the owner's phone was on the cable, and the file window prefers the cable phone: right with one phone, wrong only with two); cable, SIM, OEM behaviour, Android 13–14, real-phone Phone Screen lag tail.
+
 ## 3. Known issues to fix
 - 3.26 🟡 (12-10 15:57) File transfer picked on the phone while the cable link ran, Developer options off: the phone's MTP
   service never answered (not even USB status requests; Device Reset refused) and the Mac's Phone Files retried USB every
