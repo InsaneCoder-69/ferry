@@ -131,7 +131,14 @@ public final class Session {
     /// (phones from 0.4.109 put their clock in each pong).
     private var phoneClockOffsetUs: Int64?
     private var pingSentUs: UInt64 = 0
-    private var bestRttUs: UInt64 = .max
+    private var clockSamples: [(rtt: UInt64, offset: Int64)] = []      // the last few pongs; the quickest one wins
+    /// Match clocks afresh now (Phone Screen opening): a few quick pings, as the phone's clock pauses while it sleeps.
+    public func matchClocks() {
+        server.queue.async {
+            self.clockSamples.removeAll()
+            for k in 0..<4 { self.server.queue.asyncAfter(deadline: .now() + 0.6 * Double(k)) { self.pingSentUs = Self.nowUs(); self.sealAndWrite(Data([1]) + self.encode(["t": "ping"])) } }
+        }
+    }
     private static func nowUs() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1000 }
     public var onClose: ((String) -> Void)?
 
@@ -327,8 +334,9 @@ public final class Session {
                     if t == "pong", let phone = (m["now"] as? NSNumber)?.int64Value, self.pingSentUs != 0 {
                         let back = Self.nowUs(), rtt = back - self.pingSentUs
                         self.pingSentUs = 0
-                        self.bestRttUs = self.bestRttUs == .max ? rtt : self.bestRttUs + 300     // let a newer, slightly slower sample in
-                        if rtt <= self.bestRttUs { self.bestRttUs = rtt; self.phoneClockOffsetUs = phone - Int64(back - rtt / 2) }
+                        self.clockSamples.append((rtt, phone - Int64(back - rtt / 2)))
+                        if self.clockSamples.count > 5 { self.clockSamples.removeFirst() }
+                        self.phoneClockOffsetUs = self.clockSamples.min { $0.rtt < $1.rtt }?.offset
                     }
                     if t != "ping" && t != "pong" { self.onMessage?(m) } }
                 case 2: if p.count >= 5 {

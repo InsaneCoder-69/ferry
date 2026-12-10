@@ -28,6 +28,9 @@ final class Link {
     /** True when this link runs over the USB cable. */
     boolean overUsb;
     volatile long lastRx = android.os.SystemClock.elapsedRealtime();
+    final long born = android.os.SystemClock.elapsedRealtime();
+    /** The Mac's address on a Wi-Fi link, else null. */
+    java.net.InetAddress peer() { Socket s = sock; return s == null ? null : s.getInetAddress(); }
     /** The Mac pings this link about every second (a cable link from a Mac that does): silence then means it is dead. */
     volatile boolean fastPings;
     private long lastPing;

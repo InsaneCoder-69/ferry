@@ -1136,6 +1136,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.show()
         linkLog("mirror: over \(overUsb ? "the cable" : "Wi-Fi") (phone control \(phoneInput ? "on" : "off"))")
         session?.send(["t": "mirror_start"])
+        session?.matchClocks()
         // A 0.4.5+ phone brings up its control switch itself before asking to share; older ones need the nudge.
         if !phoneInput && !hid.available && phoneAppOld { session?.send(["t": "input_setup"]) }
     }

@@ -135,7 +135,7 @@ final class SmsThreads {
         if (!allowed(s)) { s.send(LinkService.json("sms_threads").put2("need", true)); return; }
         List<JSONObject> all = new ArrayList<>();
         String[] cols = {Telephony.Sms._ID, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.ADDRESS};
-        try (Cursor c = s.getContentResolver().query(Telephony.Sms.CONTENT_URI, cols, Telephony.Sms.THREAD_ID + "=?",
+        try (Cursor c = s.getContentResolver().query(Telephony.Sms.CONTENT_URI, cols, Telephony.Sms.THREAD_ID + "=? AND " + Telephony.Sms.TYPE + "!=3",   // not drafts
                 new String[]{Long.toString(thread)}, Telephony.Sms.DATE + " DESC")) {
             while (c != null && c.moveToNext() && all.size() < n) {
                 int type = c.getInt(3);
@@ -147,12 +147,13 @@ final class SmsThreads {
         } catch (Exception e) { Log.w(LinkService.TAG, "sms messages: " + e.getClass().getSimpleName()); }
         int mms = 0;
         Map<String, String> names = new HashMap<>();
-        try (Cursor c = s.getContentResolver().query(MMS, new String[]{"_id", "date", "msg_box"}, "thread_id=?",
+        try (Cursor c = s.getContentResolver().query(MMS, new String[]{"_id", "date", "msg_box"}, "thread_id=? AND msg_box!=3",
                 new String[]{Long.toString(thread)}, "date DESC")) {
             while (c != null && c.moveToNext() && mms < n) {
                 long id = c.getLong(0); int box = c.getInt(2);
                 JSONObject m = new JSONObject();
-                m.put("mms", id).put("text", mmsText(s, id)).put("date", (double) c.getLong(1))     // MMS dates are in seconds
+                String words = mmsText(s, id);
+                m.put("mms", id).put("text", words.isEmpty() ? "[Message with nothing to show here] (open on the phone)" : words).put("date", (double) c.getLong(1))     // MMS dates are in seconds
                  .put("out", box != 1).put("failed", box == 5).put("pending", box == 4);
                 if (box == 1) { String from = mmsFrom(s, id); if (!from.isEmpty()) { String nm = name(s, from, names); m.put("from", nm.isEmpty() ? from : nm); } }
                 all.add(m); mms++;

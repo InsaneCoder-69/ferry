@@ -96,7 +96,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
                           date: Date(timeIntervalSince1970: (t["date"] as? NSNumber)?.doubleValue ?? 0), unread: t["unread"] as? Int ?? 0,
                           group: t["group"] as? Bool == true)
         }
-        let keep = current?.id ?? newTo.flatMap { to in threads.first(where: { Self.same($0.addr, to) })?.id }
+        let keep = current?.id ?? newTo.flatMap { to in threads.first(where: { !$0.group && Self.same($0.addr, to) })?.id }
         list.reloadData()
         if let keep, let i = threads.firstIndex(where: { $0.id == keep }) {
             if current == nil { list.selectRowIndexes([i], byExtendingSelection: false) }     // a new message now has its thread
@@ -197,7 +197,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     /// Opens a conversation with this number (from Contacts): the existing thread if there is one, else a new one.
     func compose(to n: String) {
         guard !n.isEmpty else { return }
-        if let i = threads.firstIndex(where: { Self.same($0.addr, n) }) { list.selectRowIndexes([i], byExtendingSelection: false) }
+        if let i = threads.firstIndex(where: { !$0.group && Self.same($0.addr, n) }) { list.selectRowIndexes([i], byExtendingSelection: false) }
         else if threads.isEmpty { pendingTo = n }
         else { list.deselectAll(nil); newTo = n; showConversation(nil) }
         window?.makeFirstResponder(field)
@@ -214,7 +214,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
             let n = to.stringValue.trimmingCharacters(in: .whitespaces)
             guard r == .alertFirstButtonReturn, !n.isEmpty, let self else { return }
             self.list.deselectAll(nil)
-            if let t = self.threads.first(where: { Self.same($0.addr, n) }) {
+            if let t = self.threads.first(where: { !$0.group && Self.same($0.addr, n) }) {
                 self.list.selectRowIndexes([self.threads.firstIndex(where: { $0.id == t.id })!], byExtendingSelection: false)
             } else { self.newTo = n; self.showConversation(nil) }
         }
