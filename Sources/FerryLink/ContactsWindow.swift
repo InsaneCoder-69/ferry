@@ -59,12 +59,12 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
     required init?(coder: NSCoder) { fatalError() }
 
     func load() { send(["t": "contacts_list"]) }
-    func reloadIfWaiting() { if all.isEmpty { load() } }
+    func reloadIfWaiting() { if !loaded { load() } }
 
     func got(_ m: [String: Any]) {
         if m["need"] as? Bool == true {
-            status.stringValue = "Allow contacts on the phone (Ferry asked there)"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in if self?.all.isEmpty == true { self?.load() } }
+            // One ask per window: the phone's answer (perms_changed) reloads it, so nothing polls the phone's prompt.
+            status.stringValue = "Allow contacts on the phone (Ferry is asking there); they then appear here by themselves."
             return
         }
         all = (m["items"] as? [[String: Any]] ?? []).map { p in
@@ -72,8 +72,12 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
                    nums: (p["nums"] as? [[String: Any]] ?? []).map { ($0["n"] as? String ?? "", $0["l"] as? String ?? "") })
         }
         linkLog("contacts: \(self.all.count) shown (not kept)")
+        loaded = true
         filter()
     }
+
+    /// The phone answered with its list (possibly empty), as opposed to still loading or waiting for permission.
+    private var loaded = false
 
     @objc private func filter() {
         let q = search.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
@@ -83,7 +87,8 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
         }
         list.reloadData()
         if !shown.isEmpty { list.selectRowIndexes([0], byExtendingSelection: false) }
-        status.stringValue = all.isEmpty ? status.stringValue : "\(shown.count) of \(all.count)"
+        status.stringValue = !all.isEmpty ? "\(shown.count) of \(all.count)"
+            : loaded ? "No contacts on the phone: type a number above" : status.stringValue
         updateButtons()
     }
     func controlTextDidChange(_ obj: Notification) { filter() }
