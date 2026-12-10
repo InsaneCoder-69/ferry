@@ -493,7 +493,7 @@ public class LinkService extends Service implements Link.Listener {
         lastLevel = -1;                         // a new session always gets the current battery level
         sendBattery(registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
         NotifListener.resendActive();
-        FerryInput.log("setup: restricted settings " + (restrictedSettings(this) ? "still needed" : "allowed") + ", control service "
+        FerryInput.log("setup: restricted settings " + (restrictedSettings(this) ? "still needed" : "allowed") + " (" + restrictedHow + "), control service "
                 + (FerryInput.on() ? "on" : FerryInput.switchedOn(this) ? "not running (its switch in Settings is still on)"
                    : "off (its switch in Settings is off)") + "; battery: " + batteryState());
         Crashes.report();
@@ -1060,12 +1060,12 @@ public class LinkService extends Service implements Link.Listener {
     /** The Mac asked for control but the control service is off: open its switch (and say so in a notification). */
     private void openInputSetup() {
         boolean restricted = restrictedSettings(this);
-        Intent go = restricted ? appInfo(this) : accessibilityPage(this);
+        Intent go = restricted ? new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) : accessibilityPage(this);
         boolean wasOn = prefs(this).getBoolean("inputWasOn", false);
         getSystemService(NotificationManager.class).notify(INPUT_ASK, new Notification.Builder(this, CH_EVENTS)
                 .setSmallIcon(android.R.drawable.ic_menu_slideshow)
                 .setContentTitle(wasOn ? "Turn Ferry's Mac control back on" : "Use this phone from your Mac")
-                .setStyle(new Notification.BigTextStyle().bigText(restricted ? RESTRICTED_HINT + ": Accessibility → Ferry: use from Mac." : wasOn
+                .setStyle(new Notification.BigTextStyle().bigText(restricted ? "Android blocks Ferry's switch until you allow it. Tap: Ferry shows the 3 short steps." : wasOn
                         ? FerryInput.stuck(this) ? "Android stopped Ferry's Mac control though its switch is still on. Turn \"Ferry: use from Mac\" off and on again."
                         : "Android switched it off because Ferry was force-stopped (Force stop in Settings, or a cleaner app). "
                           + "Turn on \"Ferry: use from Mac\" again."
@@ -1085,8 +1085,10 @@ public class LinkService extends Service implements Link.Listener {
         try {
             android.app.AppOpsManager ao = c.getSystemService(android.app.AppOpsManager.class);
             int mode = ao.unsafeCheckOpNoThrow("android:access_restricted_settings", android.os.Process.myUid(), c.getPackageName());
+            restrictedHow = "app op mode " + mode;
             return mode != android.app.AppOpsManager.MODE_ALLOWED;
         } catch (Exception e) {
+            restrictedHow = "app op unreadable (" + e.getClass().getSimpleName() + "), install source";
             try {
                 int src = c.getPackageManager().getInstallSourceInfo(c.getPackageName()).getPackageSource();
                 return src == android.content.pm.PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE
@@ -1094,7 +1096,15 @@ public class LinkService extends Service implements Link.Listener {
             } catch (Exception e2) { return false; }
         }
     }
-    static final String RESTRICTED_HINT = "First allow it: App info → ⋮ (top right) → Allow restricted settings, then come back";
+    static String restrictedHow = "";
+    /** The next thing to do while Android greys out Ferry's switches (see MainActivity's setup steps). */
+    static String restrictedText(Context c) {
+        switch (prefs(c).getInt("restrictedStage", 0)) {
+            case 0: return "Android blocks this for apps installed from a file. Tap here, then tap the grey Ferry line; Android says it was denied. Tap Close and come back.";
+            case 1: return "Next: tap here for App info → ⋮ (top right) → Allow restricted settings, then come back.";
+            default: return "Now turn it on. Still grey? App info → ⋮ (top right) → Allow restricted settings.";
+        }
+    }
     static Intent appInfo(Context c) {
         return new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + c.getPackageName()))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

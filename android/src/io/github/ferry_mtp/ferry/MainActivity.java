@@ -105,7 +105,8 @@ public class MainActivity extends Activity {
         code = new EditText(this); code.setHint("6-digit code"); code.setInputType(InputType.TYPE_CLASS_NUMBER); pairBox.addView(code);
         pairBox.addView(button("Pair", v -> pair(host.getText().toString().trim())));
         pairBox.setVisibility(LinkService.isPaired(this) ? View.GONE : View.VISIBLE);
-        col.addView(pairBox);
+        // Not paired yet: nothing else here works, so pairing comes first, right under the status card.
+        if (LinkService.isPaired(this)) col.addView(pairBox); else col.addView(pairBox, col.indexOfChild(card) + 1);
 
         col.addView(label("FROM THE MAC, NO TAPS NEEDED"));
         col.addView(label("• Notifications appear on the Mac; reply from there\n• Clipboard and files both ways\n• See and control this screen\n• Incoming calls, texts and one-time codes\n• Ring this phone; lock the Mac when you walk away"));
@@ -153,6 +154,22 @@ public class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); visible = this; refresh(); discover(); }
     @Override protected void onPause() { super.onPause(); visible = null; stopDiscover(); }
 
+    /** One tap of a greyed-out setup step: try the switch (Android then shows its block), then App info, then the switch. */
+    private View.OnClickListener unblock(Runnable open) {
+        return v -> {
+            int st = LinkService.prefs(this).getInt("restrictedStage", 0);
+            LinkService.prefs(this).edit().putInt("restrictedStage", Math.min(2, st + 1)).apply();
+            FerryInput.log("setup: restricted step tapped at stage " + st);
+            if (st == 1) {
+                startActivity(LinkService.appInfo(this));
+                Toast.makeText(this, "Tap ⋮ at the top right → Allow restricted settings, then come back", Toast.LENGTH_LONG).show();
+            } else {
+                open.run();
+                if (st == 0) Toast.makeText(this, "Tap the grey Ferry line; Android says it was denied. Tap Close, then come back here", Toast.LENGTH_LONG).show();
+            }
+        };
+    }
+
     /** Straight to Ferry's own switch in Accessibility; the full list if this phone has no such page. */
     private void openInputSwitch() {
         startActivity(LinkService.accessibilityPage(this));
@@ -163,7 +180,7 @@ public class MainActivity extends Activity {
             boolean on = LinkService.status.startsWith("Connected");
             status.setText((on ? "🟢  " : "⚪️  ") + LinkService.status);
             statusDetail.setText(on ? "Notifications, clipboard and files sync by themselves."
-                    : LinkService.isPaired(this) ? "Reconnects on its own when the Mac is on the same Wi-Fi." : "Not paired yet: tap Pair a Mac.");
+                    : LinkService.isPaired(this) ? "Reconnects on its own when the Mac is on the same Wi-Fi." : "Not paired yet: pair with your Mac just below.");
         }
         if (setup == null) return;
         if (LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) pairBox.setVisibility(View.GONE);
@@ -172,18 +189,21 @@ public class MainActivity extends Activity {
         boolean listener = getSystemService(android.app.NotificationManager.class)
                 .isNotificationListenerAccessGranted(new ComponentName(this, NotifListener.class));
         // Installed from a file on Android 13+: these three switches stay grey until restricted settings are allowed.
+        // Installed from a file: Android greys these switches out, and its "Allow restricted settings" menu in App info
+        // only appears after the user has once tried a grey switch and seen Android's "denied" box. So the step walks
+        // that order (stage 0: try the switch, 1: App info, 2: turn it on). Android 15+ won't let an app read the
+        // state, so Ferry guesses from how it was installed; stage 2 keeps the way back to App info in its text.
         boolean restricted = LinkService.restrictedSettings(this);
-        String r = restricted ? "\n" + LinkService.RESTRICTED_HINT + "." : "";
-        View.OnClickListener allow = v -> { startActivity(LinkService.appInfo(this));
-            Toast.makeText(this, "Tap ⋮ at the top right → Allow restricted settings", Toast.LENGTH_LONG).show(); };
+        String r = restricted ? "\n" + LinkService.restrictedText(this) : "";
+        Runnable openListener = () -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString()));
         // Owner's decision: one switch. "Ferry: use from Mac" (Accessibility) is the one thing Ferry asks for; with it
         // Ferry answers its own prompts (screen share, permissions) by itself. Notification access is Android's own
         // separate switch, so it stays a step until Ferry can flip it itself.
         step(FerryInput.on(), "Turn on Ferry (the one switch): Accessibility → Ferry: use from Mac. It lets the Mac use this phone like an iPhone: screen, mouse, hotspot, no prompts" + (FerryInput.on() ? "" : r),
-                restricted && !FerryInput.on() ? allow : v -> openInputSwitch());
-        step(listener, "Mirror notifications to the Mac" + (listener ? "" : r), restricted && !listener ? allow
-                : v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
-                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())));
+                restricted && !FerryInput.on() ? unblock(this::openInputSwitch) : v -> openInputSwitch());
+        step(listener, "Mirror notifications to the Mac" + (listener ? "" : r), restricted && !listener ? unblock(openListener)
+                : v -> openListener.run());
         // Owner's trust rule: no trips into Settings for normal use. Staying alive in the background is Android's own
         // one-tap pop-up, asked once by itself after pairing, not a to-do item.
         boolean battery = pm.isIgnoringBatteryOptimizations(getPackageName());

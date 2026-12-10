@@ -24,6 +24,11 @@ final class FileStore: PairStore {
     func secret(for phoneId: String) -> Data? { pairs[phoneId]?["secret"].flatMap { Data(base64Encoded: $0) } }
     func save(phoneId: String, name: String, secret: Data) {
         pairs[phoneId] = ["name": name, "secret": secret.base64EncodedString()]
+        write()
+    }
+    /// Forget a phone (test emulators); the phone must pair again.
+    func remove(phoneId: String) { pairs[phoneId] = nil; write() }
+    private func write() {
         if let d = try? JSONEncoder().encode(pairs) {
             try? d.write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
@@ -1601,6 +1606,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "clip" { sendClipboard() }
             else if c == "pair" { linkLog("pairing code: \(server.newPairingCode())") }
+            else if c.hasPrefix("unpair:") {
+                let id = String(c.dropFirst(7)); let name = store.pairs[id]?["name"] ?? "?"
+                store.remove(phoneId: id); linkLog("unpair: forgot \(name) (\(id)); \(store.pairs.count) paired")
+                if session?.peerId == id { session?.close("unpaired") }
+            }
             else if c.hasPrefix("solo:") {
                 let id = String(c.dropFirst(5)); soloPhone = id == "off" ? nil : id
                 linkLog("solo: \(soloPhone ?? "off"); paired: " + store.pairs.map { "\($0.key)=\($0.value["name"] ?? "")" }.joined(separator: ", "))
