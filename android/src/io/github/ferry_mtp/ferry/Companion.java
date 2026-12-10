@@ -231,6 +231,11 @@ final class Companion {
         long slot = MacToken.slot(System.currentTimeMillis());
         java.util.List<ScanFilter> filters = new java.util.ArrayList<>();
         final java.util.Map<String, Long> uuidSlot = new java.util.HashMap<>();
+        // Also anything sent from the address Android stored: does the Mac's own system advertising (not Ferry's
+        // beacon) keep presence alive? Android's presence watching follows the address, not Ferry's token.
+        AssociationInfo as = mine(c);
+        final String storedAddr = as == null || as.getDeviceMacAddress() == null ? null : as.getDeviceMacAddress().toString().toUpperCase(java.util.Locale.US);
+        if (storedAddr != null) filters.add(new ScanFilter.Builder().setDeviceAddress(storedAddr).build());
         for (long d = -1; d <= 1; d++) {
             java.util.UUID u = MacToken.uuid(lt, slot + d);
             uuidSlot.put(u.toString().toLowerCase(java.util.Locale.US), d);
@@ -239,7 +244,7 @@ final class Companion {
         final java.util.Map<String, String> seen = new java.util.LinkedHashMap<>();
         final android.bluetooth.le.ScanCallback cb = new android.bluetooth.le.ScanCallback() {
             @Override public void onScanResult(int type, android.bluetooth.le.ScanResult r) {
-                String which = "?";
+                String which = "not Ferry's beacon";
                 try {
                     if (r.getScanRecord() != null && r.getScanRecord().getServiceUuids() != null)
                         for (ParcelUuid p : r.getScanRecord().getServiceUuids()) {
@@ -247,7 +252,8 @@ final class Companion {
                             if (d != null) which = d == 0 ? "slot now" : d < 0 ? "slot before" : "slot after";
                         }
                 } catch (Throwable ignored) { }
-                synchronized (seen) { seen.put(r.getDevice().getAddress(), "rssi " + r.getRssi() + ", " + which); }
+                synchronized (seen) { String k = r.getDevice().getAddress(); String prev = seen.get(k);
+                    if (prev == null || prev.contains("not Ferry")) seen.put(k, "rssi " + r.getRssi() + ", " + which); }
             }
             @Override public void onScanFailed(int code) { FerryInput.log("companion probe: scan failed " + code); }
         };

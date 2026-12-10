@@ -14,9 +14,11 @@ import android.companion.DevicePresenceEvent;
  */
 public class MacPresenceService extends CompanionDeviceService {
 
-    @Override public void onDeviceAppeared(AssociationInfo a) { appeared("onDeviceAppeared", a == null ? -1 : a.getId()); }
+    // Android 36+ calls both onDevicePresenceEvent and the old onDeviceAppeared for one arrival (seen on the realme,
+    // 2026-12-10): the old callbacks count only below 36, so one arrival reconnects once.
+    @Override public void onDeviceAppeared(AssociationInfo a) { if (android.os.Build.VERSION.SDK_INT < 36) appeared("onDeviceAppeared", a == null ? -1 : a.getId()); }
 
-    @Override public void onDeviceDisappeared(AssociationInfo a) { gone("onDeviceDisappeared", a == null ? -1 : a.getId()); }
+    @Override public void onDeviceDisappeared(AssociationInfo a) { if (android.os.Build.VERSION.SDK_INT < 36) gone("onDeviceDisappeared", a == null ? -1 : a.getId()); }
 
     @Override public void onDevicePresenceEvent(DevicePresenceEvent e) {
         int ev = e.getEvent();
