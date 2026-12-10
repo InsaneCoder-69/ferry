@@ -5,8 +5,52 @@ import MTPKit
 import FerryCore
 import FakePhone
 import LinkCore
+import Network
 
 setvbuf(stdout, nil, _IOLBF, 0)
+
+// Cross-language check of the phone's join and resume (run by hand, see docs/LINK-PROTOCOL.md "Device keyring"):
+// FERRY_KEYRING_SERVE=<port> swift run ferry-harness serves one Mac with a keyring on 127.0.0.1:<port> (no Bonjour),
+// adds whoever asks to join, sends its list to each phone session, prints what happens, and exits after 40 s.
+if let p = ProcessInfo.processInfo.environment["FERRY_KEYRING_SERVE"], let port = UInt16(p) {
+    final class TCP: LinkTransport {
+        let c: NWConnection; init(_ c: NWConnection) { self.c = c }
+        var kind: String { "wifi" }; var host: String? { nil }
+        func start(queue: DispatchQueue, onFail: @escaping (String) -> Void) {
+            c.stateUpdateHandler = { if case .failed(let e) = $0 { onFail("\(e)") }; if case .cancelled = $0 { onFail("cancelled") } }
+            c.start(queue: queue)
+        }
+        func receive(exactly n: Int, _ cb: @escaping (Data?, String?) -> Void) {
+            c.receive(minimumIncompleteLength: n, maximumLength: n) { d, _, eof, err in
+                if let d, d.count == n { cb(d, nil) } else { cb(nil, err.map { "\($0)" } ?? (eof ? "eof" : "short")) } }
+        }
+        func send(_ d: Data, done: @escaping (String?) -> Void) { c.send(content: d, completion: .contentProcessed { done($0.map { "\($0)" }) }) }
+        func cancel() { c.cancel() }
+    }
+    let kr = Keyring(selfId: "mac-serve", selfName: "Serve Mac", url: nil, legacy: nil)
+    let server = LinkServer(macId: "mac-serve", macName: "Serve Mac", store: kr)
+    server.keyring = kr
+    server.onJoin = { r in print("SERVE join asked by \(r.kind) \(r.name) number \(r.sas)"); r.decide(true) }
+    server.onSession = { s in
+        print("SERVE phone session open: \(s.peerName) (\(s.peerId))")
+        s.onMessage = { m in
+            if m["t"] as? String == "keyring", let t = m["list"] as? String, let l = KeyringList(text: t) {
+                print("SERVE keyring from phone: merged=\(kr.merge(l)) devices=\(kr.list.live.count)")
+            }
+        }
+        s.send(["t": "keyring", "list": kr.list.text])
+    }
+    let tcp = NWProtocolTCP.Options(); tcp.noDelay = true
+    let params = NWParameters(tls: nil, tcp: tcp)
+    params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
+    let l = try! NWListener(using: params)
+    l.newConnectionHandler = { server.accept(TCP($0)) }
+    l.stateUpdateHandler = { print("SERVE listener \($0)") }
+    l.start(queue: .main)
+    RunLoop.main.run(until: Date().addingTimeInterval(40))
+    print("SERVE done: \(kr.list.live.map { "\($0.kind) \($0.name)" }.joined(separator: ", "))")
+    exit(0)
+}
 var passed = 0, failed = 0
 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ferry-harness-\(getpid())")
 try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -585,6 +629,249 @@ test("private network: before leaving, nothing to undo") {
     p = PN(); _ = p.on(.start(.test)); _ = p.on(.ready(ssid: "A", pass: "p"))
     check(p.on(.abort("abort")) == [.stopPhone, .finish(failure: "abort")] && !p.m.leftHome, "stopped during the line: never left")
     check(p.on(.returned(ok: true)).isEmpty && p.on(.privateSessionUp).isEmpty, "stray events when idle do nothing")
+}
+
+// MARK: - Device keyring (ecosystem plan step 3). Same vectors as android/test/.../KeyringTest.java.
+
+final class MemPairs: LegacyPairStore {
+    private let lock = NSLock()
+    private var p: [String: [String: String]] = [:]
+    var pairs: [String: [String: String]] { lock.withLock { p } }
+    func secret(for id: String) -> Data? { lock.withLock { p[id]?["secret"] }.flatMap { Data(base64Encoded: $0) } }
+    func save(phoneId: String, name: String, secret: Data) { lock.withLock { p[phoneId] = ["name": name, "secret": secret.base64EncodedString()] } }
+    func remove(phoneId: String) { lock.withLock { p[phoneId] = nil } }
+}
+final class Box<T> { private let l = NSLock(); private var v: T; init(_ v: T) { self.v = v }
+    var value: T { get { l.withLock { v } } set { l.withLock { v = newValue } } } }
+func hexData(_ s: String) -> Data { Data(stride(from: 0, to: s.count, by: 2).map { UInt8(s.dropFirst($0).prefix(2), radix: 16)! }) }
+import CryptoKit
+// RFC 7748 section 6.1 keys.
+let alicePriv = try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: hexData("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))
+let bobPriv = try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: hexData("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"))
+
+test("keyring: pair secret, SAS and list text vectors (shared with KeyringTest.java)") {
+    let ab = Keyring.pairSecret(own: alicePriv, peer: bobPriv.publicKey.rawRepresentation)
+    let ba = Keyring.pairSecret(own: bobPriv, peer: alicePriv.publicKey.rawRepresentation)
+    check(ab != nil && ab == ba, "both sides derive the same pair secret")
+    check(Keyring.hex(ab ?? Data()) == "ca5d4cd253d8b7b0619f25280d81a1f368cad2197a3a3b82714fb05765c8ef6d", "pair secret vector: \(Keyring.hex(ab ?? Data()))")
+    let shared = try! alicePriv.sharedSecretFromKeyAgreement(with: bobPriv.publicKey).withUnsafeBytes { Data($0) }
+    check(Keyring.hex(shared) == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", "X25519 matches RFC 7748")
+    check(Keyring.pairSecret(own: alicePriv, peer: Data(count: 32)) == nil, "a low-order key gives no secret")
+    let k = KeyringJoin.keys(dh: Data((0..<32).map { UInt8($0) }), transcript: Data("hello".utf8))
+    check(k.sas == "670947", "SAS vector: \(k.sas)")
+    check(Keyring.hex(KeyringJoin.commit(ek: Data(repeating: 1, count: 32), idk: Data(repeating: 2, count: 32))) == "d45dc8e763fdb1b998251d8f2fd19b37de0f9b60de454a6f2818e80b09605b1b",
+          "commit vector: \(Keyring.hex(KeyringJoin.commit(ek: Data(repeating: 1, count: 32), idk: Data(repeating: 2, count: 32))))")
+    var l = KeyringList()
+    l.add(KeyringMember(key: alicePriv.publicKey.rawRepresentation, id: "mac-1", name: "MacBook Air", kind: "mac"))
+    l.add(KeyringMember(key: bobPriv.publicKey.rawRepresentation, id: "phone-1", name: "realme RMX3853", kind: "phone"))
+    l.remove(id: "phone-1")
+    check(l.version == 3 && l.live.count == 1 && l.isRemoved(id: "phone-1"), "version counts adds and removals")
+    check(KeyringList(text: l.text) == l, "text round trip")
+    check(l.digest == "886c7a1dfc142058", "list digest vector: \(l.digest)\n\(l.text)")
+    check(KeyringList(text: "ferry-keyring 1\nm zz") == nil && KeyringList(text: "nope") == nil, "bad text refused")
+}
+
+test("keyring: merges converge in any order; removed keys never come back") {
+    var rng = SystemRandomNumberGenerator()
+    let keys = (0..<6).map { _ in Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation }
+    // Three devices each make their own changes, then hear each other in different orders.
+    var a = KeyringList(), b = KeyringList(), c = KeyringList()
+    for (i, k) in keys.enumerated() {
+        let m = KeyringMember(key: k, id: "d\(i)", name: "Device \(i)", kind: i % 2 == 0 ? "mac" : "phone")
+        _ = [0, 1, 2].randomElement(using: &rng) == 0 ? a.add(m) : (Bool.random() ? b.add(m) : c.add(m))
+    }
+    a.merge(b); a.merge(c); b.merge(a)
+    c.merge(a); b.remove(id: "d1"); c.remove(id: "d4")
+    var x = a, y = b, z = c
+    x.merge(y); x.merge(z); z.merge(y); z.merge(x); y.merge(z)
+    check(x == y && y == z && x.digest == z.digest, "same list everywhere")
+    check(x.member(id: "d1") == nil && x.member(id: "d4") == nil && x.live.count == 4, "both removals kept")
+    var again = x
+    check(!again.add(KeyringMember(key: keys[1], id: "d1", name: "Device 1", kind: "phone")) && again.member(id: "d1") == nil,
+          "a removed key can't be added back")
+    let fresh = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+    check(again.add(KeyringMember(key: fresh, id: "d1", name: "Device 1", kind: "phone")) && again.member(id: "d1")?.key == fresh,
+          "the same device re-joins with a new key")
+    let newKey = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+    again.add(KeyringMember(key: newKey, id: "d0", name: "Device 0", kind: "mac"))
+    check(again.member(id: "d0")?.key == newKey && again.removed.contains(Keyring.fingerprint(keys[0])), "a new key for a device retires its old one")
+}
+
+test("keyring: identity and list survive a restart; code pairings stay; removal drops both") {
+    let url = tmp.appendingPathComponent("kr/keyring.json")
+    let legacy = MemPairs()
+    legacy.save(phoneId: "old-phone", name: "Old phone", secret: Data(repeating: 7, count: 32))
+    let k1 = Keyring(selfId: "mac-A", selfName: "Mac A", url: url, legacy: legacy)
+    let phone = Curve25519.KeyAgreement.PrivateKey()
+    k1.add(KeyringMember(key: phone.publicKey.rawRepresentation, id: "p1", name: "Pixel", kind: "phone"))
+    let k2 = Keyring(selfId: "mac-A", selfName: "Mac A", url: url, legacy: legacy)
+    check(k2.publicKey == k1.publicKey && k2.list == k1.list, "same identity and list after reload")
+    let perms = (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? 0
+    check(perms == 0o600, "keyring file is 0600 (\(String(perms, radix: 8)))")
+    check(k2.secret(for: "old-phone") == Data(repeating: 7, count: 32), "a code pairing keeps its LT")
+    check(k2.secret(for: "p1") == Keyring.pairSecret(own: phone, peer: k2.publicKey), "a keyring member gets the derived secret")
+    check(k2.secret(for: "nobody") == nil, "strangers get nothing")
+    let lost = Box<[String]>([])
+    k2.onChange = { lost.value += $0 }
+    check(k2.remove(id: "old-phone") && legacy.secret(for: "old-phone") == nil && k2.secret(for: "old-phone") == nil, "removing a code-paired phone forgets its LT")
+    check(k2.remove(id: "p1") && k2.secret(for: "p1") == nil && k2.isRemoved(id: "p1"), "removing a member")
+    check(lost.value.sorted() == ["old-phone", "p1"], "onChange names the removed devices: \(lost.value)")
+    check(!k2.remove(id: "mac-A"), "a device can't remove itself")
+    check(k2.describe().first?.contains("version 3") == true, "describe: \(k2.describe().first ?? "")")
+}
+
+var keepServers: [LinkServer] = []
+/// A Mac's link server with a keyring, no listener: sessions come in over pipes.
+func keyringMac(_ id: String, legacy: MemPairs = MemPairs(), autoAnswer: Bool? = true) -> (LinkServer, Keyring, Box<[Session]>, Box<[JoinRequest]>) {
+    let kr = Keyring(selfId: id, selfName: "Mac \(id)", url: nil, legacy: legacy)
+    let s = LinkServer(macId: id, macName: "Mac \(id)", store: kr)
+    keepServers.append(s)            // sessions hold their server unowned, as in the app where it lives forever
+    s.keyring = kr
+    let phones = Box<[Session]>([]), asks = Box<[JoinRequest]>([])
+    s.onSession = { phones.value.append($0) }
+    s.onJoin = { r in asks.value.append(r); if let a = autoAnswer { r.decide(a) } }
+    kr.onChange = { [weak s] gone in s?.queue.async { for p in phones.value where gone.contains(p.peerId) { p.close("removed") } } }
+    return (s, kr, phones, asks)
+}
+func dial(_ server: LinkServer, _ kr: Keyring) -> KeyringClient {
+    let (a, b) = PipeTransport.pair()
+    server.accept(a)
+    return KeyringClient(transport: b, queue: DispatchQueue(label: "client"), keyring: kr)
+}
+func outcome(_ f: (@escaping (KeyringClient.Outcome) -> Void) -> Void) -> KeyringClient.Outcome? {
+    let o = Box<KeyringClient.Outcome?>(nil)
+    f { o.value = $0 }
+    wait(5) { o.value != nil }
+    return o.value
+}
+
+test("keyring: a new phone joins with one confirm, then connects with the derived secret") {
+    let (mac, macKr, phones, asks) = keyringMac("mac-A")
+    let tablet = Keyring(selfId: "tab-1", selfName: "Galaxy Tab", kind: "phone", url: nil, legacy: nil)
+    let shown = Box<String?>(nil)
+    let c = dial(mac, tablet)
+    let o = outcome { done in c.join(kind: "phone", onNumber: { sas, _ in shown.value = sas }, done) }
+    check(o == .ok(peerId: "mac-A"), "joined: \(String(describing: o))")
+    check(shown.value != nil && shown.value == asks.value.first?.sas, "both sides show the same number (\(shown.value ?? "-"))")
+    check(macKr.list.member(id: "tab-1")?.key == tablet.publicKey && tablet.list.member(id: "mac-A")?.key == macKr.publicKey, "both lists hold both")
+    let r = dial(mac, tablet)
+    check(outcome { r.resume(kind: "phone", $0) } == .ok(peerId: "mac-A"), "resume with the derived secret")
+    check(wait(3) { phones.value.count == 1 } && phones.value.first?.peerId == "tab-1", "the Mac gets an ordinary phone session")
+    r.close()
+}
+
+test("keyring: declined join adds nothing; a second ask waits for the first") {
+    let (mac, macKr, _, _) = keyringMac("mac-A", autoAnswer: false)
+    let t = Keyring(selfId: "tab-2", selfName: "Tab", kind: "phone", url: nil, legacy: nil)
+    let o = outcome { done in dial(mac, t).join(kind: "phone", onNumber: { _, _ in }, done) }
+    check(o == .failed("declined on Mac mac-A"), "declined: \(String(describing: o))")
+    check(macKr.list.member(id: "tab-2") == nil && t.list.member(id: "mac-A") == nil, "nobody added")
+    let (mac2, _, _, asks2) = keyringMac("mac-B", autoAnswer: nil)
+    let first = dial(mac2, t)
+    first.join(kind: "phone", onNumber: { _, _ in }) { _ in }
+    wait(3) { asks2.value.count == 1 }
+    let o2 = outcome { done in dial(mac2, Keyring(selfId: "x", selfName: "X", kind: "phone", url: nil, legacy: nil)).join(kind: "phone", onNumber: { _, _ in }, done) }
+    check(o2 == .failed("busy: try again in a few minutes"), "second ask refused while one waits: \(String(describing: o2))")
+    first.close()
+}
+
+test("keyring: an old phone (code pairing, no kind) still connects, and a new one migrates by itself") {
+    let legacy = MemPairs()
+    let lt = Data(repeating: 9, count: 32)
+    legacy.save(phoneId: "p-old", name: "Old", secret: lt)
+    let (mac, macKr, phones, _) = keyringMac("mac-A", legacy: legacy)
+    let phoneLegacy = MemPairs(); phoneLegacy.save(phoneId: "mac-A", name: "Mac", secret: lt)
+    let phone = Keyring(selfId: "p-old", selfName: "Old", kind: "phone", url: nil, legacy: phoneLegacy)
+    let c = dial(mac, phone)
+    check(outcome { c.resume(kind: nil, $0) } == .ok(peerId: "mac-A"), "resume with the code pairing's LT, hello without kind")
+    check(wait(3) { phones.value.count == 1 } && phones.value[0].peerKind == "phone", "attached as a phone")
+    // A keyring-aware phone hears the Mac's list and answers with its own (LinkController/LinkService do this).
+    let got = Box<String?>(nil)
+    c.onMessage = { m in if m["t"] as? String == "keyring" { got.value = m["list"] as? String } }
+    c.readLoop { }
+    phones.value[0].send(["t": "keyring", "list": macKr.list.text])
+    check(wait(3) { got.value != nil }, "phone hears the Mac's list")
+    phone.merge(KeyringList(text: got.value!)!)
+    phones.value[0].onMessage = { m in if let t = m["list"] as? String, let l = KeyringList(text: t) { macKr.merge(l) } }
+    c.send(["t": "keyring", "list": phone.list.text])
+    check(wait(3) { macKr.list.member(id: "p-old")?.key == phone.publicKey }, "the Mac now has the phone's key")
+    check(macKr.secret(for: "p-old") == lt, "and still uses the code pairing's LT for it")
+    check(macKr.remove(id: "p-old") && legacy.secret(for: "p-old") == nil, "removal forgets the LT too")
+    check(wait(3) { phones.value[0].isClosed }, "the removed phone's open session is closed at once")
+    let again = dial(mac, phone)
+    check(outcome { again.resume(kind: "phone", $0) } == .failed("removed from your Ferry devices"), "and it can't come back")
+}
+
+test("keyring: second Mac joins; a removal on one Mac locks the device out of the other within seconds") {
+    let (macA, krA, _, _) = keyringMac("mac-A")
+    let (macB, krB, phonesB, _) = keyringMac("mac-B")
+    // Mac B joins Mac A's devices (confirm on A), as the "Join Another Mac's Ferry Devices" menu does.
+    check(outcome { done in dial(macA, krB).join(kind: "mac", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "Mac B joined")
+    // A phone joins on Mac A, then works with Mac B too once the lists are compared (Mac ↔ Mac sync).
+    let phone = Keyring(selfId: "p-1", selfName: "Pixel", kind: "phone", url: nil, legacy: nil)
+    check(outcome { done in dial(macA, phone).join(kind: "phone", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "phone joined on A")
+    check(phone.list.member(id: "mac-B") != nil, "the phone learned about Mac B from A's list")
+    check(outcome { dial(macA, krB).sync($0) } == .ok(peerId: "mac-A"), "B compares lists with A")
+    check(krB.list == krA.list, "A and B hold the same list")
+    let toB = dial(macB, phone)
+    check(outcome { toB.resume(kind: "phone", $0) } == .ok(peerId: "mac-B"), "the phone connects to Mac B with no code and no confirm")
+    check(wait(3) { phonesB.value.count == 1 }, "B has the phone's session")
+    // Remove the phone on A; A tells B (here: A dials B, as KeyringSync does on every change).
+    let t0 = Date()
+    krA.remove(id: "p-1")
+    check(outcome { dial(macB, krA).sync($0) } == .ok(peerId: "mac-B"), "A dials B after the change")
+    check(wait(3) { phonesB.value[0].isClosed }, "B closed the removed phone's open session")
+    let secs = Date().timeIntervalSince(t0)
+    check(secs < 60, "locked out everywhere in \(String(format: "%.2f", secs)) s (bar: 60 s)")
+    check(outcome { dial(macB, phone).resume(kind: "phone", $0) } == .failed("removed from your Ferry devices"), "B refuses the phone")
+    check(outcome { dial(macA, phone).resume(kind: "phone", $0) } == .failed("removed from your Ferry devices"), "A refuses the phone")
+    // The removed device can't use its old key to sneak back in through a join either: a new join needs a new confirm,
+    // and its old key stays removed.
+    check(!krA.add(KeyringMember(key: phone.publicKey, id: "p-1", name: "Pixel", kind: "phone")), "old key refused")
+}
+
+test("keyring: a removed Mac is told once, stops using keyring secrets, and its phones refuse it") {
+    let (macA, krA, _, _) = keyringMac("mac-A")
+    let (macB, krB, phonesB, _) = keyringMac("mac-B")
+    check(outcome { done in dial(macA, krB).join(kind: "mac", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "Mac B joined")
+    let phone = Keyring(selfId: "p-2", selfName: "Pixel", kind: "phone", url: nil, legacy: nil)
+    check(outcome { done in dial(macA, phone).join(kind: "phone", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "phone joined")
+    check(outcome { dial(macA, krB).sync($0) } == .ok(peerId: "mac-A"), "lists compared")
+    let onB = dial(macB, phone)
+    check(outcome { onB.resume(kind: "phone", $0) } == .ok(peerId: "mac-B"), "phone works with B")
+    check(krA.remove(id: "mac-B") && krA.removedMacs.map(\.id) == ["mac-B"], "B removed on A")
+    check(krA.secrets(for: "mac-B").isEmpty && krA.farewellSecrets(for: "mac-B").count == 1, "only the farewell secret is left for B")
+    let bye = dial(macB, krA); bye.secretsFor = krA.farewellSecrets
+    check(outcome { bye.sync($0) } == .ok(peerId: "mac-B"), "A tells B")
+    check(krB.selfRemoved, "B knows it was removed")
+    check(krB.secrets(for: "p-2").isEmpty, "B no longer has keyring secrets")
+    check(outcome { dial(macB, phone).resume(kind: "phone", $0) } != .ok(peerId: "mac-B"), "B no longer accepts the phone")
+    phone.merge(krA.list)
+    check(phone.secrets(for: "mac-B").isEmpty, "and the phone, once it hears the list, has no secret for B")
+    _ = phonesB
+}
+
+test("keyring: a removed device can come back: a code pairing works again, and a join renews its key") {
+    let macLegacy = MemPairs()
+    let (mac, macKr, _, asks) = keyringMac("mac-A", legacy: macLegacy)
+    let phoneLegacy = MemPairs()
+    let phone = Keyring(selfId: "p-3", selfName: "Pixel", kind: "phone", url: nil, legacy: phoneLegacy)
+    check(outcome { done in dial(mac, phone).join(kind: "phone", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "joined")
+    let oldKey = phone.publicKey
+    check(macKr.remove(id: "p-3"), "removed")
+    // Join again: the Mac refuses the removed key without asking anyone; the device renews and asks once more.
+    let before = asks.value.count
+    check(outcome { done in dial(mac, phone).join(kind: "phone", onNumber: { _, _ in }, done) } == .failed(Session.newKeyNeeded), "old key refused")
+    check(asks.value.count == before, "nobody was asked about the old key")
+    phone.renew()
+    check(outcome { done in dial(mac, phone).join(kind: "phone", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "joined again with a new key")
+    check(macKr.list.member(id: "p-3")?.key == phone.publicKey && phone.publicKey != oldKey, "the new key is the live one")
+    check(outcome { dial(mac, phone).resume(kind: "phone", $0) } == .ok(peerId: "mac-A"), "and it connects")
+    // Removed again, then paired with a code: the code pairing's LT works although the key is still removed.
+    check(macKr.remove(id: "p-3"), "removed again")
+    let lt = Data(repeating: 5, count: 32)
+    macKr.save(phoneId: "p-3", name: "Pixel", secret: lt); phoneLegacy.save(phoneId: "mac-A", name: "Mac", secret: lt)
+    check(outcome { dial(mac, phone).resume(kind: "phone", $0) } == .ok(peerId: "mac-A"), "a new code pairing works after removal")
 }
 
 try? FileManager.default.removeItem(at: tmp)

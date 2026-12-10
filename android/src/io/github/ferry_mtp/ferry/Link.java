@@ -20,6 +20,8 @@ final class Link {
     }
 
     static final int PORT = 47130;
+    /** The Mac's port (tests point it elsewhere). */
+    int port = PORT;
     private Socket sock;
     private android.os.ParcelFileDescriptor usb;
     private DataInputStream in;
@@ -39,11 +41,13 @@ final class Link {
     String macId, macName;
     /** Set after a successful pairing: the long-term secret to store. */
     byte[] newSecret;
+    /** Device keyring: in resume mode, the other secrets this phone may share with the Mac that answers (tried after lt). */
+    Keyring keyring;
 
     /** Connects and runs the handshake. Pair mode when {@code code} is set, resume mode when {@code lt} is set. */
     void open(String host, String phoneId, String phoneName, String code, byte[] lt) throws Exception {
         sock = new Socket();
-        sock.connect(new InetSocketAddress(host, PORT), 2500);
+        sock.connect(new InetSocketAddress(host, port), 2500);
         sock.setTcpNoDelay(true);
         sock.setSoTimeout(0);
         in = new DataInputStream(sock.getInputStream());
@@ -104,11 +108,19 @@ final class Link {
         if (ekMac.length != 32) throw new Exception("bad Mac key");
         if (code != null) ekMac = LinkCrypto.unmask(ekMac, code, "pw-m2p");
         byte[] dh = LinkCrypto.dh(eph, ekMac);
-        byte[] ikm = code != null ? LinkCrypto.concat(dh, code.getBytes(StandardCharsets.UTF_8)) : LinkCrypto.concat(lt, dh);
-        byte[] kAuth = LinkCrypto.hkdf(ikm, "auth");
         byte[] t = LinkCrypto.concat(ekPhone, ekMac);
-        if (!LinkCrypto.equal(Base64.decode(r.getString("auth"), Base64.DEFAULT), LinkCrypto.auth(kAuth, "mac", t)))
-            throw new Exception(code != null ? "wrong code" : "Mac failed authentication");
+        byte[] macAuth = Base64.decode(r.getString("auth"), Base64.DEFAULT);
+        // Resume: the saved secret first, then any other this phone shares with the Mac that answered (device keyring).
+        java.util.List<byte[]> tries = new java.util.ArrayList<>();
+        if (code != null) tries.add(LinkCrypto.concat(dh, code.getBytes(StandardCharsets.UTF_8)));
+        else {
+            if (lt != null && lt.length > 0) tries.add(LinkCrypto.concat(lt, dh));
+            if (keyring != null) for (byte[] s : keyring.secretsFor(r.optString("id"))) tries.add(LinkCrypto.concat(s, dh));
+        }
+        byte[] ikm = null;
+        for (byte[] x : tries) if (LinkCrypto.equal(macAuth, LinkCrypto.auth(LinkCrypto.hkdf(x, "auth"), "mac", t))) { ikm = x; break; }
+        if (ikm == null) throw new Exception(code != null ? "wrong code" : "Mac failed authentication");
+        byte[] kAuth = LinkCrypto.hkdf(ikm, "auth");
         writeFrame(new JSONObject().put("auth", Base64.encodeToString(LinkCrypto.auth(kAuth, "phone", t), Base64.NO_WRAP))
                 .toString().getBytes(StandardCharsets.UTF_8));
         tx = new LinkCrypto.FrameCipher(LinkCrypto.hkdf(ikm, "p2m"));
@@ -117,6 +129,59 @@ final class Link {
         macId = r.getString("id");
         macName = r.optString("name", "Mac");
         if (sock != null) sock.setSoTimeout(30_000);   // the Mac pings every 10 s; a dead Mac is noticed within 30 s
+    }
+
+    /**
+     * Device keyring (docs/LINK-PROTOCOL.md, "Device keyring"): asks the Mac at host to add this phone, no code.
+     * onNumber gets the 6-digit number and the Mac's name to show; the Mac's person clicks Add if theirs matches.
+     * Returns once added (newSecret, macId, macName set); throws when declined, after 2 minutes, or on a bad answer.
+     */
+    void join(String host, Keyring kr, java.util.function.BiConsumer<String, String> onNumber) throws Exception {
+        sock = new Socket();
+        sock.connect(new InetSocketAddress(host, port), 2500);
+        sock.setTcpNoDelay(true);
+        sock.setSoTimeout(8000);
+        in = new DataInputStream(sock.getInputStream());
+        out = new DataOutputStream(sock.getOutputStream());
+        KeyPair eph = LinkCrypto.newEphemeral();
+        byte[] ek = LinkCrypto.rawPublic(eph);
+        byte[] hello = new JSONObject().put("v", 1).put("mode", "join").put("id", kr.selfId).put("name", kr.selfName).put("kind", "phone")
+                .put("commit", Base64.encodeToString(Keyring.commit(ek, kr.publicKey()), Base64.NO_WRAP)).toString().getBytes(StandardCharsets.UTF_8);
+        writeFrame(hello);
+        byte[] reply = readFrame();
+        JSONObject r = new JSONObject(new String(reply, StandardCharsets.UTF_8));
+        if (r.has("err")) throw new Exception(r.getString("err"));
+        byte[] ekMac = Base64.decode(r.getString("ek"), Base64.DEFAULT), idkMac = Base64.decode(r.getString("idk"), Base64.DEFAULT);
+        if (ekMac.length != 32 || idkMac.length != 32) throw new Exception("bad Mac key");
+        byte[] reveal = new JSONObject().put("ek", Base64.encodeToString(ek, Base64.NO_WRAP))
+                .put("idk", Base64.encodeToString(kr.publicKey(), Base64.NO_WRAP)).toString().getBytes(StandardCharsets.UTF_8);
+        writeFrame(reveal);
+        byte[][] k = Keyring.joinKeys(LinkCrypto.dh(eph, ekMac), LinkCrypto.concat(hello, reply, reveal));
+        tx = new LinkCrypto.FrameCipher(k[0]);
+        rx = new LinkCrypto.FrameCipher(k[1]);
+        macId = r.getString("id");
+        macName = r.optString("name", "Mac");
+        onNumber.accept(new String(k[2], StandardCharsets.US_ASCII), macName);
+        sock.setSoTimeout(130_000);                     // the Mac gives its person 2 minutes
+        Keyring.KList got = null;
+        while (true) {
+            byte[] p = rx.open(readFrame());
+            if (p.length == 0 || p[0] != 1) continue;
+            JSONObject m = new JSONObject(new String(p, 1, p.length - 1, StandardCharsets.UTF_8));
+            String type = m.optString("t");
+            if (type.equals("keyring")) got = Keyring.KList.parse(m.optString("list"));
+            else if (type.equals("join_no")) throw new Exception(m.optString("why", "declined"));
+            else if (type.equals("join_ok")) {
+                // The list must hold both of us with the keys this handshake saw.
+                Keyring.Member me = got == null ? null : got.member(kr.selfId), mac = got == null ? null : got.member(macId);
+                if (me == null || mac == null || !Arrays.equals(me.key, kr.publicKey()) || !Arrays.equals(mac.key, idkMac))
+                    throw new Exception("the list from " + macName + " doesn't match");
+                kr.merge(got);
+                newSecret = kr.homeSecret(macId);
+                if (newSecret == null) throw new Exception("no secret for " + macName);
+                return;
+            }
+        }
     }
 
     /** Reads until the connection ends. */

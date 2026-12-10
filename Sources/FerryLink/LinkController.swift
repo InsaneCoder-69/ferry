@@ -11,7 +11,7 @@ import Network
 
 // MARK: - Pairing store (file, 0600). TODO: move to the Keychain once the app has a stable signature.
 
-final class FileStore: PairStore {
+final class FileStore: LegacyPairStore {
     let url: URL
     /// Saved on the link's network queue (pairing), read and changed on the main thread: every access holds `lock`.
     private let lock = NSLock()
@@ -51,6 +51,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var hotKey: EventHotKeyRef?
     let store = FileStore()
+    /// Device keyring (step 3): the devices that trust each other; wraps `store` (DeviceFamily.swift).
+    lazy var family = DeviceFamily(link: self)
     var server: LinkServer!
     var session: Session?
     var phoneName = ""
@@ -89,7 +91,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     lazy var hub = HubWindowController(link: self)
     private var isViewLoadedHub = false
     var isConnected: Bool { session != nil }
-    var hasPairedPhone: Bool { !store.pairs.isEmpty }
+    var hasPairedPhone: Bool { family.hasPhone }
     @objc public func showHub() { hub.show() }
     lazy var qsPicker = QuickSharePicker(receiver: quickShare, ownServiceName: quickShare.serviceName,
                                          post: { [weak self] t, b in self?.post(id: "qssend", title: t, body: b) })
@@ -429,7 +431,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         _ = universal                                        // starts watching the screen edge
         let d = UserDefaults.standard
         if d.string(forKey: "macId") == nil { d.set(UUID().uuidString, forKey: "macId") }
-        server = LinkServer(macId: d.string(forKey: "macId")!, macName: Host.current().localizedName ?? "Mac", store: store)
+        server = LinkServer(macId: d.string(forKey: "macId")!, macName: Host.current().localizedName ?? "Mac", store: family.keyring)
+        family.start(server)
         server.holdNewSessions = true      // read only once attach() has set the handlers: the phone's first message says what it allows
         server.onSession = { [weak self] s in DispatchQueue.main.async { self?.attach(s); s.startReading() } }
         server.onPaired = { [weak self] name in DispatchQueue.main.async {
@@ -495,6 +498,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             UNNotificationCategory(identifier: "CALL", actions: [UNNotificationAction(identifier: "ANSWER", title: "Answer on Phone", options: []),
                                                                UNNotificationAction(identifier: "DECLINE", title: "Decline", options: [.destructive])],
                                    intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: "JOIN", actions: [UNNotificationAction(identifier: "ADD", title: "Add", options: []),
+                                                               UNNotificationAction(identifier: "DONT", title: "Don't Add", options: [.destructive])],
+                                   intentIdentifiers: [], options: [.customDismissAction]),
             UNNotificationCategory(identifier: "OTP", actions: [UNNotificationAction(identifier: "COPY", title: "Copy Code", options: [])], intentIdentifiers: [], options: []),
         ])
         center.requestAuthorization(options: [.alert, .sound]) { ok, e in linkLog("notification auth: \(ok) \(e.map { "\($0)" } ?? "")") }
@@ -577,6 +583,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         session = s
         macBeacon.setLinkUp(true)
         phoneName = s.peerName
+        family.sessionStarted(s)
         if !s.peerId.isEmpty { UserDefaults.standard.set(s.peerId, forKey: "beaconPhoneId") }
         refreshMacBeacon(allowPrompt: false)
         if let h = s.peerHost, !privnet.isPrivate(h) { UserDefaults.standard.set(h, forKey: "phoneHost") }   // not the phone's private address
@@ -650,6 +657,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             phoneSaysUsb = m["connected"] as? Bool ?? false
             if was && !phoneSaysUsb { phoneUsbDetachAt = Date() }
             if phoneSaysUsb { usbTick() }
+        case "keyring", "keyring_log": family.message(m)
         case "info":
             linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
             phoneInput = m["input"] as? Bool ?? false
@@ -1684,8 +1692,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     func refreshMacBeacon(allowPrompt: Bool) {
         if beaconHeldOff { return }
         let last = UserDefaults.standard.string(forKey: "beaconPhoneId")
-        let id = last.flatMap { store.pairs[$0] != nil ? $0 : nil } ?? store.pairs.keys.sorted().first
-        guard let id, let secret = store.secret(for: id), secret.count >= 16 else { macBeacon.stop(); return }
+        let ids = family.phoneIds
+        let id = last.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first
+        guard let id, let secret = family.keyring.secret(for: id), secret.count >= 16 else { macBeacon.stop(); return }
         macBeacon.start(secret: secret, allowPrompt: allowPrompt)
     }
 
@@ -1757,6 +1766,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "clip" { sendClipboard() }
             else if c == "pair" { linkLog("pairing code: \(server.newPairingCode())") }
+            else if c.hasPrefix("keyring") { family.hook(c) }
             else if c.hasPrefix("unpair:") {
                 let id = String(c.dropFirst(7)); let name = store.pairs[id]?["name"] ?? "?"
                 store.remove(phoneId: id); linkLog("unpair: forgot \(name) (\(id)); \(store.pairs.count) paired")
@@ -2182,7 +2192,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         item.button?.image = img
         updateLiveTitle()
         let m = NSMenu()
-        let status = on ? "\(phoneName)" + (battery.isEmpty ? "" : " — \(battery)") : (store.pairs.isEmpty ? "No phone paired" : "Phone not connected")
+        let status = on ? "\(phoneName)" + (battery.isEmpty ? "" : " — \(battery)") : (hasPairedPhone ? "Phone not connected" : "No phone paired")
         m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
         let open = NSMenuItem(title: "Open Ferry", action: #selector(showHub), keyEquivalent: "0"); open.target = self; m.addItem(open)
         if on {
@@ -2227,6 +2237,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.addItem(.separator())
         let f = NSMenuItem(title: "Browse Phone Files (USB)…", action: #selector(openFiles), keyEquivalent: ""); f.target = self; m.addItem(f)
         let p = NSMenuItem(title: "Pair New Phone…", action: #selector(pair), keyEquivalent: ""); p.target = self; m.addItem(p)
+        m.addItem(family.menuItem())
         let l = NSMenuItem(title: "Lock Mac When Phone Leaves", action: #selector(toggleLock), keyEquivalent: ""); l.target = self
         l.state = lockWhenAway ? .on : .off; m.addItem(l)
         let q = NSMenuItem(title: "Receive with Quick Share", action: #selector(toggleQuickShare), keyEquivalent: ""); q.target = self
@@ -2278,6 +2289,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             // Clicking the banner itself counts as accepting, like AirDrop's banner.
             let accept = r.actionIdentifier == "ACCEPT" || r.actionIdentifier == UNNotificationDefaultActionIdentifier
             quickShare.respond(qs, accept: accept)
+        } else if let j = r.notification.request.content.userInfo["join"] as? String {
+            family.answer(j, action: r.actionIdentifier)
         } else if let url = r.notification.request.content.userInfo["openURL"] as? String, let u = URL(string: url) {
             NSWorkspace.shared.open(u)
         } else if let code = r.notification.request.content.userInfo["otp"] as? String,
