@@ -630,7 +630,7 @@ public class LinkService extends Service implements Link.Listener {
     @Override public void onMessage(JSONObject m) {
         String t = m.optString("t");
         if (t.startsWith("fs_")) {
-            if (t.equals("fs_allow")) main.post(() -> openFromBackground(FsServer.permissionPage(this), 106));
+            if (t.equals("fs_allow")) main.post(this::askFileAccess);
             else fs.message(m);
             return;
         }
@@ -993,6 +993,20 @@ public class LinkService extends Service implements Link.Listener {
         openFromBackground(go, PERM_ASK);
     }
     static final int PERM_ASK = 4711;
+
+    /** The Mac's Phone Files needs All files access. A notification always (a new phone can't open pages from the
+     *  background: no overlay permission yet), and the page itself at once where Android allows it. */
+    private void askFileAccess() {
+        FerryInput.log("files: the Mac asked for file access; asking on the phone");
+        getSystemService(NotificationManager.class).notify(FILES_ASK, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.ic_menu_agenda)
+                .setContentTitle("Let your Mac see this phone's files")
+                .setContentText("Tap, then turn on \"Allow access to manage all files\" for Ferry")
+                .setAutoCancel(true).setTimeoutAfter(10 * 60_000)
+                .setContentIntent(PendingIntent.getActivity(this, FILES_ASK, FsServer.permissionPage(this), PendingIntent.FLAG_IMMUTABLE)).build());
+        openFromBackground(FsServer.permissionPage(this), FILES_ASK);
+    }
+    static final int FILES_ASK = 106;
 
     void openFromBackground(Intent ask, int notifId) {
         if (!android.provider.Settings.canDrawOverlays(this)) { Log.i(TAG, "consent via the notification (no overlay permission)"); return; }
