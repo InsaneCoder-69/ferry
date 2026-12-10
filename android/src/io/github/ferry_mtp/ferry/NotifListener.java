@@ -35,8 +35,8 @@ public class NotifListener extends NotificationListenerService {
         FerryInput.log("focus: Do Not Disturb " + (on ? "on" : "off") + " from the Mac");
     }
 
-    /** Each forwarded notification's message time, to tell a re-post from a new message. */
-    private static final java.util.Map<String, Long> seenWhen = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Each notification's message time, title and text as last seen, to tell a bare re-post from a new message. */
+    private static final java.util.Map<String, String> seenWhen = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** {sender, text} of the received SMS whose time is the notification's message time, else null. */
     private String[] newestText(long when) {
@@ -186,8 +186,13 @@ public class NotifListener extends NotificationListenerService {
         // An app re-posting a notification with the same message time (Messages re-posts every conversation after a
         // reply, for one) has nothing new: forwarding it would banner old texts and codes again on the Mac.
         long when = sbn.getNotification().when;
-        Long before = seenWhen.put(sbn.getKey(), when);
-        if (!resending && when != 0 && before != null && before == when) return;
+        Bundle ex = sbn.getNotification().extras;
+        String seen = when + "\u001F" + ex.getCharSequence(Notification.EXTRA_TITLE) + "\u001F" + ex.getCharSequence(Notification.EXTRA_TEXT)
+                + "\u001F" + ex.getCharSequence(Notification.EXTRA_BIG_TEXT);
+        String before = seenWhen.put(sbn.getKey(), seen);
+        if (!resending && when != 0 && seen.equals(before)) return;
+        // Seen before and about a message over 10 minutes old: an app refreshing its shade, not news.
+        if (!resending && when != 0 && before != null && System.currentTimeMillis() - when > 10 * 60_000) return;
         // Android 15+ hides a text's content from Ferry when it holds a one-time code. With the SMS permission the code
         // reaches the Mac as its own "Code …" banner, so the hidden copy would only be a second, empty banner.
         // Only right after a code banner: a conversation that once held a code stays "sensitive" for its later texts.
@@ -217,8 +222,10 @@ public class NotifListener extends NotificationListenerService {
         } catch (Exception ignored) { }
         // One-time codes from the notification text: works without the SMS permission, and for codes sent by apps.
         // The text first: a title is often the sender's number, which must never be taken for the code.
-        String code = text == null ? null : SmsReceiver.findCode(text.toString());
-        if (code == null && title != null && text != null && SmsReceiver.findCode(text + " " + title) != null)
+        // A code only for a fresh message: an old one is useless and must not banner again when an app re-posts it.
+        boolean fresh = when == 0 || Math.abs(System.currentTimeMillis() - when) < 120_000;
+        String code = text == null || !fresh ? null : SmsReceiver.findCode(text.toString());
+        if (code == null && fresh && title != null && text != null && SmsReceiver.findCode(text + " " + title) != null)
             code = SmsReceiver.findCode(title.toString());
         if (code != null && !resending) FerryInput.log("notif: one-time code found in " + sbn.getPackageName() + " (" + code.length() + " digits)");
         s.send(LinkService.json("notif").put2("key", sbn.getKey()).put2("app", sbn.getPackageName())
