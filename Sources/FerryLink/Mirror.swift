@@ -345,23 +345,29 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     // Delay, measured all the time (owner, 12-09: "way laggier than before"): how old each frame is when it reaches the
     // Mac (phone capture, encode, link), and how long it then waits for the Mac's main thread. Logged every 10 s.
     var viaCable: (() -> Bool)?
-    private var ages: [Double] = [], waits: [Double] = [], statT0 = CACurrentMediaTime(), statFrames = 0
-    private func noteDelay(age: Double?, arrived: CFTimeInterval) {
+    private var ages: [Double] = [], bigAges: [Double] = [], odd = 0, waits: [Double] = [], statT0 = CACurrentMediaTime(), statFrames = 0
+    private func noteDelay(age: Double?, arrived: CFTimeInterval, size: Int) {
         let now = CACurrentMediaTime()
         statFrames += 1
-        if let a = age { ages.append(a) }
+        if let a = age {
+            if a < -5 || a > 5000 { odd += 1 }          // clocks not matched yet (or the phone slept since): not a delay
+            else { ages.append(a); if size > 4000 { bigAges.append(a) } }      // over 4 kB: the screen changed
+        }
         waits.append((now - arrived) * 1000)
         guard now - statT0 >= 10 else { return }
         func pct(_ v: [Double], _ q: Double) -> Int { v.isEmpty ? -1 : Int(v.sorted()[min(v.count - 1, Int(Double(v.count) * q))]) }
+        let agePart = ages.isEmpty ? (odd > 0 ? "clock not matched" : "not known (phone app older than 0.4.109 or no ping yet)")
+            : "\(pct(ages, 0.5)) ms median, \(pct(ages, 0.95)) ms p95 (changed frames: \(bigAges.isEmpty ? "none" : "\(pct(bigAges, 0.5)) ms median, \(pct(bigAges, 0.95)) ms p95"))"
+            + (odd > 0 ? ", \(odd) frames with an unmatched clock" : "")
         linkLog(String(format: "mirror: %.0f fps over %@; frame age on arrival %@; then waits for the Mac %d ms median, %d ms worst",
-                       Double(statFrames) / (now - statT0), (viaCable?() ?? false) ? "the cable" : "Wi-Fi",
-                       ages.isEmpty ? "not known (phone app older than 0.4.109 or no ping yet)" : "\(pct(ages, 0.5)) ms median, \(pct(ages, 0.95)) ms p95",
+                       Double(statFrames) / (now - statT0), (viaCable?() ?? false) ? "the cable" : "Wi-Fi", agePart,
                        pct(waits, 0.5), Int(waits.max() ?? 0)))
-        ages.removeAll(keepingCapacity: true); waits.removeAll(keepingCapacity: true); statFrames = 0; statT0 = now
+        ages.removeAll(keepingCapacity: true); bigAges.removeAll(keepingCapacity: true); odd = 0
+        waits.removeAll(keepingCapacity: true); statFrames = 0; statT0 = now
     }
 
     func video(flags: UInt8, data: Data, age: Double? = nil, arrived: CFTimeInterval = CACurrentMediaTime()) {
-        noteDelay(age: age, arrived: arrived)
+        noteDelay(age: age, arrived: arrived, size: data.count)
         frameTimes?.append(CFAbsoluteTimeGetCurrent())
         if let t0 = latT0, data.count > 4000 {
             latT0 = nil

@@ -347,6 +347,19 @@ public class LinkService extends Service implements Link.Listener {
                         FerryInput.log("usb: the Mac has no session but the cable link is silent; ending it", true);
                         cur.close(); continue;      // its thread starts Wi-Fi and retries the cable
                     }
+                    // Same for Wi-Fi: a wake from the very Mac this session talks to means the Mac restarted and its goodbye
+                    // was lost on the way (seen 12-10: 22 s until the read timed out). Not in a session's first 3 s, which
+                    // may be the reply to this same wake.
+                    if (cur != null && !cur.closed && !cur.overUsb && now - cur.born > 3000 && pk.getAddress() != null
+                            && pk.getAddress().equals(cur.peer())) {
+                        FerryInput.log("reconnect: the Mac restarted (its wake reached an old session); reconnecting now", true);
+                        cur.close();
+                        lastWake = now;
+                        wakeHost = pk.getAddress().getHostAddress();
+                        backoff = 1000; macQuit = false;
+                        worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop);
+                        continue;
+                    }
                     if (now - lastWake < 1000 || (cur != null && !cur.closed)) continue;
                     lastWake = now;
                     // Connect back to whoever woke us: over Wired Internet the Mac is on the cable's network, not Wi-Fi.
@@ -1123,7 +1136,8 @@ public class LinkService extends Service implements Link.Listener {
         boolean known = sim >= 0 && (active == null || active.stream().anyMatch(i -> i.getSubscriptionId() == sim));
         int pick = known ? sim : android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId();
         if (pick < 0 && active != null && !active.isEmpty()) pick = active.get(0).getSubscriptionId();
-        Log.i(TAG, "sms: SIM " + (pick < 0 ? "default" : pick) + (known ? " (the conversation's)" : "") + (active == null ? "" : ", " + active.size() + " active"));
+        FerryInput.log("sms: sending from SIM " + (pick < 0 ? "default" : pick) + (known ? " (the conversation's)" : sim >= 0 ? " (the conversation's SIM " + sim + " is gone)" : "")
+                + (active == null ? ", SIM list not readable" : ", " + active.size() + " SIM(s) active"));
         return pick < 0 ? base : base.createForSubscriptionId(pick);
     }
 
@@ -1147,7 +1161,7 @@ public class LinkService extends Service implements Link.Listener {
                 if (getResultCode() != android.app.Activity.RESULT_OK) failed[0] = true;
                 if (--left[0] > 0) return;
                 unregisterReceiver(this);
-                Log.i(TAG, "sms: sent " + (failed[0] ? "FAILED" : "ok"));
+                FerryInput.log("sms: " + (failed[0] ? "the carrier did not accept it" : "sent"));
                 send(json("sms_result").put2("id", id).put2("ok", !failed[0]).put2("error", failed[0] ? "The carrier did not accept it" : ""));
             }
         };
