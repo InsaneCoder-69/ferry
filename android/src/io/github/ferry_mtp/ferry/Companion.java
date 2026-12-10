@@ -202,4 +202,75 @@ final class Companion {
         }
         LinkService.prefs(c).edit().remove("cdmId").remove("cdmAsked").apply();
     }
+
+    // ---- Step 0 probe (test only, driven by the Mac's blescan hook) ----
+
+    private static boolean scanning;
+
+    /** Step 0: scans 8 s for this Mac's beacon (current slot and neighbours) and logs the address it uses now, next to
+     *  the address Android stored at association. Answers "does the Mac change its Bluetooth address, and does presence
+     *  still follow it". Asks for Nearby devices (scan) first if needed: same group as the advertise permission. */
+    static void probeScan(Context c) {
+        if (c.checkSelfPermission(android.Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+            FerryInput.log("companion probe: asking for Nearby devices (scan) first");
+            try {
+                c.startActivity(new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra("askPerms", new String[]{android.Manifest.permission.BLUETOOTH_SCAN})
+                        .putExtra("why", "Test: let Ferry look for your Mac over Bluetooth"));
+            } catch (Throwable e) { FerryInput.log("companion probe: can't ask: " + e); }
+            return;
+        }
+        if (scanning) { FerryInput.log("companion probe: a scan is already running"); return; }
+        android.bluetooth.le.BluetoothLeScanner sc;
+        try {
+            BluetoothAdapter ad = c.getSystemService(BluetoothManager.class).getAdapter();
+            sc = ad == null || !ad.isEnabled() ? null : ad.getBluetoothLeScanner();
+        } catch (Throwable e) { sc = null; }
+        if (sc == null) { FerryInput.log("companion probe: Bluetooth is off on the phone"); return; }
+        byte[] lt = Base64.decode(LinkService.prefs(c).getString("lt", ""), Base64.DEFAULT);
+        long slot = MacToken.slot(System.currentTimeMillis());
+        java.util.List<ScanFilter> filters = new java.util.ArrayList<>();
+        final java.util.Map<String, Long> uuidSlot = new java.util.HashMap<>();
+        for (long d = -1; d <= 1; d++) {
+            java.util.UUID u = MacToken.uuid(lt, slot + d);
+            uuidSlot.put(u.toString().toLowerCase(java.util.Locale.US), d);
+            filters.add(new ScanFilter.Builder().setServiceUuid(new ParcelUuid(u)).build());
+        }
+        final java.util.Map<String, String> seen = new java.util.LinkedHashMap<>();
+        final android.bluetooth.le.ScanCallback cb = new android.bluetooth.le.ScanCallback() {
+            @Override public void onScanResult(int type, android.bluetooth.le.ScanResult r) {
+                String which = "?";
+                try {
+                    if (r.getScanRecord() != null && r.getScanRecord().getServiceUuids() != null)
+                        for (ParcelUuid p : r.getScanRecord().getServiceUuids()) {
+                            Long d = uuidSlot.get(p.getUuid().toString().toLowerCase(java.util.Locale.US));
+                            if (d != null) which = d == 0 ? "slot now" : d < 0 ? "slot before" : "slot after";
+                        }
+                } catch (Throwable ignored) { }
+                synchronized (seen) { seen.put(r.getDevice().getAddress(), "rssi " + r.getRssi() + ", " + which); }
+            }
+            @Override public void onScanFailed(int code) { FerryInput.log("companion probe: scan failed " + code); }
+        };
+        final android.bluetooth.le.BluetoothLeScanner scanner = sc;
+        try {
+            scanner.startScan(filters, new android.bluetooth.le.ScanSettings.Builder()
+                    .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb);
+        } catch (Throwable e) { FerryInput.log("companion probe: can't scan: " + e); return; }
+        scanning = true;
+        main.postDelayed(() -> {
+            try { scanner.stopScan(cb); } catch (Throwable ignored) { }
+            scanning = false;
+            AssociationInfo a = mine(c);
+            String stored = a == null || a.getDeviceMacAddress() == null ? "none" : a.getDeviceMacAddress().toString().toUpperCase(java.util.Locale.US);
+            StringBuilder b = new StringBuilder("companion probe: ");
+            synchronized (seen) {
+                if (seen.isEmpty()) b.append("Mac beacon not seen in 8 s");
+                else for (java.util.Map.Entry<String, String> e : seen.entrySet())
+                    b.append("Mac beacon at ").append(e.getKey()).append(" (").append(e.getValue()).append(")")
+                     .append(e.getKey().equalsIgnoreCase(stored) ? " = association address" : " != association address").append("; ");
+            }
+            b.append(" association ").append(a == null ? "none" : a.getId() + " stored " + stored);
+            FerryInput.log(b.toString());
+        }, 8000);
+    }
 }

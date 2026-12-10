@@ -94,6 +94,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var activity: NSObjectProtocol?
     lazy var ble = BlePresence(log: { linkLog("ble: " + $0) })
     lazy var macBeacon = MacBeacon(log: { linkLog("mac beacon: " + $0) })
+    private var beaconHeldOff = false       // test hook beacon:off (step 0 presence test); never persisted
     private var farSince: Date?, lastBleLock = Date.distantPast
     private var sleeping = false
     let hid = UsbHid()     // one controller for the whole app: two would fight over the same AOA HID ids
@@ -1615,6 +1616,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// One token fits in an advertisement, so it is the one of the phone that connected last. Without a prompt-free
     /// Bluetooth permission it starts only when the phone asks (`allowPrompt`), never as a surprise at launch.
     func refreshMacBeacon(allowPrompt: Bool) {
+        if beaconHeldOff { return }
         let last = UserDefaults.standard.string(forKey: "beaconPhoneId")
         let id = last.flatMap { store.pairs[$0] != nil ? $0 : nil } ?? store.pairs.keys.sorted().first
         guard let id, let secret = store.secret(for: id), secret.count >= 16 else { macBeacon.stop(); return }
@@ -1843,6 +1845,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.callState(["state": "idle"]) }
             }
             else if c == "probe" { session?.send(["t": "probe"]) }
+            else if c == "blescan" { session?.send(["t": "blescan"]) }      // step 0: phone scans for this Mac's beacon, logs its address
+            else if c == "beacon:off" { beaconHeldOff = true; macBeacon.stop(); linkLog("mac beacon: held off (test)") }
+            else if c == "beacon:on" { beaconHeldOff = false; refreshMacBeacon(allowPrompt: false); linkLog("mac beacon: released (test)") }
             else if c == "smscheck" { smsCheck = true; session?.send(["t": "sms_threads", "n": 40]) }
             else if c == "usbgate" {
                 let others = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }
