@@ -106,6 +106,8 @@ public class NotifListener extends NotificationListenerService {
         s.send(LinkService.json("notif").put2("key", sbn.getKey()).put2("app", sbn.getPackageName())
                 .put2("appName", appName).put2("title", title == null ? "" : title.toString())
                 .put2("text", text == null ? "" : text.toString()).put2("reply", replyAction(n) != null)
+                // One-time codes from the notification text: works without the SMS permission, and for codes sent by apps.
+                .put2("code", SmsReceiver.findCode((title == null ? "" : title + " ") + (text == null ? "" : text)))
                 .put2("when", sbn.getPostTime()).put2("resend", resending));
     }
 
