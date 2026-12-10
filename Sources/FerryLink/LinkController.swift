@@ -13,23 +13,27 @@ import Network
 
 final class FileStore: PairStore {
     let url: URL
-    var pairs: [String: [String: String]] = [:]   // phoneId -> {name, secret(b64)}
+    /// Saved on the link's network queue (pairing), read and changed on the main thread: every access holds `lock`.
+    private let lock = NSLock()
+    private var _pairs: [String: [String: String]] = [:]   // phoneId -> {name, secret(b64)}
+    /// A copy, safe to read from any thread.
+    var pairs: [String: [String: String]] { lock.withLock { _pairs } }
     init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("FerryLink", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         url = dir.appendingPathComponent("pairs.json")
-        if let d = try? Data(contentsOf: url), let p = try? JSONDecoder().decode([String: [String: String]].self, from: d) { pairs = p }
+        if let d = try? Data(contentsOf: url), let p = try? JSONDecoder().decode([String: [String: String]].self, from: d) { _pairs = p }
     }
-    func secret(for phoneId: String) -> Data? { pairs[phoneId]?["secret"].flatMap { Data(base64Encoded: $0) } }
+    func secret(for phoneId: String) -> Data? { lock.withLock { _pairs[phoneId]?["secret"] }.flatMap { Data(base64Encoded: $0) } }
     func save(phoneId: String, name: String, secret: Data) {
-        pairs[phoneId] = ["name": name, "secret": secret.base64EncodedString()]
-        write()
+        lock.withLock { _pairs[phoneId] = ["name": name, "secret": secret.base64EncodedString()]; write() }
     }
     /// Forget a phone (test emulators); the phone must pair again.
-    func remove(phoneId: String) { pairs[phoneId] = nil; write() }
+    func remove(phoneId: String) { lock.withLock { _pairs[phoneId] = nil; write() } }
+    /// Caller holds `lock`, so two saves can't write the file out of order.
     private func write() {
-        if let d = try? JSONEncoder().encode(pairs) {
+        if let d = try? JSONEncoder().encode(_pairs) {
             try? d.write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
@@ -299,6 +303,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         }
     }
+    /// When the phone last said over Wi-Fi that it left a USB host (unplugged). A later "on a USB host" is then some other
+    /// computer or car, not this Mac's dead port. Kept across launches, like phoneOnUsbAt.
+    private var phoneUsbDetachAt = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "phoneUsbDetachAt")) {
+        didSet { UserDefaults.standard.set(phoneUsbDetachAt.timeIntervalSince1970, forKey: "phoneUsbDetachAt") }
+    }
     private var gateNoted = false
     private var smsCheck = false
     private var normalModeSince: Date?
@@ -311,7 +320,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             || WiredInternet.phoneIsSharing() || overUsb { phoneOnUsbAt = Date() }
         // Second sign, for ports whose USB2 state stays "active" with nothing behind it (seen 12-10 16:04): the phone says
         // over Wi-Fi that it is on a USB host, yet the Mac sees no USB device but its own.
-        let phoneSaysHostButMacSeesNone = phoneSaysUsb && session != nil && !overUsb
+        // Only while the phone has not been unplugged since it was last on this Mac's USB: plugged into another host
+        // later, it would otherwise read as this Mac's port losing it (finding 6, 12-10 review).
+        let phoneSaysHostButMacSeesNone = phoneSaysUsb && session != nil && !overUsb && phoneUsbDetachAt < phoneOnUsbAt
             && UsbAoa.describeAll().allSatisfy { $0.hasPrefix("05ac:") }
         guard let port = UsbAoa.dataLostWithCableIn() ?? (phoneSaysHostButMacSeesNone ? "USB port" : nil) else {
             if gateNoted { linkLog("usb: the phone's USB data is back"); gateNoted = false; rebuildMenu() }
@@ -610,7 +621,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if why == "not plugged in" { post(id: "wired", title: "Plug your phone into this Mac", body: "Wired Internet needs the phone connected with a USB cable that carries data.") }
             }
         case "usb":
+            let was = phoneSaysUsb
             phoneSaysUsb = m["connected"] as? Bool ?? false
+            if was && !phoneSaysUsb { phoneUsbDetachAt = Date() }
             if phoneSaysUsb { usbTick() }
         case "info":
             linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
@@ -844,7 +857,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "sms_result":
             let ok = m["ok"] as? Bool ?? false
             linkLog("sms result: \(ok) \(m["error"] ?? "")")
-            if let w = messages { w.sent(ok: ok, error: m["error"] as? String) }
+            if let w = messages { w.sent(id: (m["id"] as? NSNumber)?.intValue, ok: ok, error: m["error"] as? String) }
             else { post(id: "sms", title: ok ? "Text message sent" : "Text message not sent", body: ok ? "" : (m["error"] as? String ?? "")) }
         case "sms_threads":
             if smsCheck {      // test hook: counts only, never names or text
@@ -1925,7 +1938,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         linkLog("msgdemo stale answer ignored: \(w.debugState())")
         w.debugType("ok")
         linkLog("msgdemo sending: \(w.debugState())")
-        w.sent(ok: false, error: "No SIM")
+        w.sent(id: nil, ok: false, error: "No SIM")
         linkLog("msgdemo failed: \(w.debugState())")
         w.gotThreads(["need": true])
         linkLog("msgdemo need: \(w.debugState())")
