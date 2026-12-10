@@ -287,7 +287,9 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     func phoneState(_ m: [String: Any]) {
         switch m["state"] as? String {
         case "needs_control": phoneState = "Turn on “Ferry: use from Mac” on the phone (the one switch); the screen then starts by itself"
-        case "asking": phoneState = airControl ? "Starting…" : "Allow sharing on your phone"
+        case "asking": phoneState = m["via"] as? String == "notification"
+                ? "On the phone, tap Ferry's notification “… wants to show your screen”, then Start"
+                : airControl ? "Starting…" : "Allow sharing on your phone"
         case "on":
             phoneState = "Live"
             // Android stops sharing while the phone is locked, so a live picture means it is unlocked.

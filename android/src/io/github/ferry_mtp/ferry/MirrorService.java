@@ -90,6 +90,9 @@ public class MirrorService extends Service {
     }
 
     /** (Re)starts the encoder at the display's current size and rotation. Called at start and on every display change. */
+    /** Frames per second the encoder is fed; lowered by drainLoop while frames wait in the encoder. */
+    private volatile float fpsCap = 60;
+
     private void reconfigureIfNeeded() {
         if (projection == null || stopping || paused) return;
         Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
@@ -110,6 +113,10 @@ public class MirrorService extends Service {
             f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000);   // a still screen still refreshes the Mac
             f.setInteger(MediaFormat.KEY_PRIORITY, 0);                         // realtime
             f.setInteger(MediaFormat.KEY_LATENCY, 1);
+            // Measured 2026-12-10: nearly all of a frame's delay is spent waiting inside the encoder (send ≈ 0 ms), because
+            // the screen (up to 120 Hz) feeds it faster than it encodes. Frames past this cap are dropped before encoding,
+            // so the picture stays current instead of queueing; the cap drops further if the encoder still falls behind.
+            f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fpsCap);
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             Surface in = codec.createInputSurface();
@@ -158,8 +165,19 @@ public class MirrorService extends Service {
             if (flags != 1 && n < enc.length) { enc[n] = out / 1000 - info.presentationTimeUs; wr[n] = (now - out) / 1000; n++; }
             frames++; bytes += data.length;
             if (now - t0 > 10_000_000_000L) {
-                FerryInput.log(String.format(java.util.Locale.US, "mirror: phone sent %.0f fps, %.1f Mbit/s; encode %s; send %s",
-                        frames / ((now - t0) / 1e9), bytes * 8 / ((now - t0) / 1e9) / 1e6, spread(enc, n), spread(wr, n)), false);
+                double fps = frames / ((now - t0) / 1e9);
+                FerryInput.log(String.format(java.util.Locale.US, "mirror: phone sent %.0f fps (cap %.0f), %.1f Mbit/s; encode %s; send %s",
+                        fps, fpsCap, bytes * 8 / ((now - t0) / 1e9) / 1e6, spread(enc, n), spread(wr, n)), false);
+                // Frames queueing in the encoder (slow p95 with a raised median): feed it fewer, at about what it managed.
+                if (n > 20 && fpsCap > 15) {
+                    long[] v = java.util.Arrays.copyOf(enc, n); java.util.Arrays.sort(v);
+                    long med = v[n / 2] / 1000, p95 = v[n * 95 / 100] / 1000;
+                    if (med > 40 && p95 > 150) {
+                        fpsCap = Math.max(15, Math.round(Math.min(fpsCap, fps) * 0.8f));
+                        FerryInput.log("mirror: the encoder fell behind (" + med + " ms median, " + p95 + " ms p95): feeding it " + Math.round(fpsCap) + " fps");
+                        main.post(() -> { w = 0; reconfigureIfNeeded(); });
+                    }
+                }
                 frames = 0; bytes = 0; t0 = now; n = 0;
             }
         }
