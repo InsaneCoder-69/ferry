@@ -591,6 +591,16 @@ public class LinkService extends Service implements Link.Listener {
         } catch (Exception e) {
             Log.w(TAG, "connect to " + host + " failed: " + e);
             l.close();
+            if (String.valueOf(e.getMessage()).contains("removed from your Ferry devices")) {
+                // The Mac said no for good: forget it and stop. Retrying (Bonjour finds it every few seconds) only drains the battery.
+                FerryInput.log("reconnect: " + p.getString("macName", "the Mac") + " says this phone was removed from the Ferry devices; forgetting it, no more tries");
+                p.edit().remove("lt").remove("macId").remove("host").apply();
+                Companion.forget(this);
+                stopDiscovery(); cancelRetryAlarm(); releaseTryWake();
+                failingSince = 0; failedTries = 0;
+                setStatus("This phone was removed from your Ferry devices. Pair or join again to use it.");
+                return;
+            }
             if (failedTries++ == 0) {
                 downAtElapsed = SystemClock.elapsedRealtime(); downAtUptime = SystemClock.uptimeMillis();
                 FerryInput.log("reconnect: first try failed: " + e + "; battery: " + batteryState());
