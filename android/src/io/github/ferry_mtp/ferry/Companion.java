@@ -74,10 +74,19 @@ final class Companion {
     /** "on", "off" or "unsupported", for the Mac's log. */
     static String state(Context c) { return cdm(c) == null ? "unsupported" : mine(c) != null ? "on" : "off"; }
 
+    /** Offered already. A search that timed out (Mac not found) earns one more offer a day later, never more. */
+    static boolean asked(Context c) {
+        android.content.SharedPreferences p = LinkService.prefs(c);
+        if (!p.getBoolean("cdmAsked", false)) return false;
+        long at = p.getLong("cdmRetryAt", 0);
+        if (at > 0 && at != -1 && System.currentTimeMillis() >= at) { p.edit().putLong("cdmRetryAt", -1).apply(); return false; }
+        return true;
+    }
+
     /** The one-time offer: paired, connected, Bluetooth on, supported, no association yet, never offered. */
     static boolean shouldOffer(Context c) {
         return !busy && LinkService.isPaired(c) && LinkService.status.startsWith("Connected")
-                && !LinkService.prefs(c).getBoolean("cdmAsked", false) && bluetoothOn(c) && cdm(c) != null && mine(c) == null;
+                && !asked(c) && bluetoothOn(c) && cdm(c) != null && mine(c) == null;
     }
 
     /** Asks the Mac to advertise, waits (at most 8 s) for it, then shows Android's dialog. Call on the main thread. */
@@ -135,7 +144,7 @@ final class Companion {
                     if (error != null && error.toString().contains("timeout")) {
                         Toast.makeText(a, "Couldn't find your Mac over Bluetooth. Keep Bluetooth on near the Mac; Ferry will ask again later (or use Extras).", Toast.LENGTH_LONG).show();
                         android.content.SharedPreferences p = LinkService.prefs(a);
-                        if (!p.getBoolean("cdmRetried", false)) p.edit().putBoolean("cdmRetried", true).putBoolean("cdmAsked", false).apply();
+                        if (p.getLong("cdmRetryAt", 0) == 0) p.edit().putLong("cdmRetryAt", System.currentTimeMillis() + 24 * 3600_000L).apply();
                     }
                     done(a);
                 }
