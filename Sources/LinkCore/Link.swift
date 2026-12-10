@@ -63,6 +63,13 @@ public final class LinkServer {
     var code: (value: String, expires: Date)?
     public var onSession: ((Session) -> Void)?
     public var onPaired: ((String) -> Void)?
+    /// Device keyring (step 3): set to accept join requests and Mac ↔ Mac list exchanges (KeyringLink.swift).
+    public var keyring: Keyring?
+    /// A device asks to join; the person answers with req.decide (KeyringLink.swift).
+    public var onJoin: ((JoinRequest) -> Void)?
+    /// Another Mac of the keyring dialed in and compared lists (its id), on the server queue.
+    public var onPeerSynced: ((String) -> Void)?
+    var joinGate = JoinGate()
     /// When set, a new session does not read until its owner calls `startReading()`, so the phone's first messages
     /// (info, battery, notifications) can't arrive before the handlers are in place.
     public var holdNewSessions = false
@@ -76,7 +83,8 @@ public final class LinkServer {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         let l = try NWListener(using: NWParameters(tls: nil, tcp: tcp), on: NWEndpoint.Port(rawValue: Self.port)!)
-        l.service = NWListener.Service(name: macName, type: "_ferrylink._tcp")
+        // TXT "id": other Ferry Macs of the keyring find this one by its id (KeyringSync); phones ignore it.
+        l.service = NWListener.Service(name: macName, type: "_ferrylink._tcp", txtRecord: NWTXTRecord(["id": macId]).data)
         l.stateUpdateHandler = { linkLog("listener: \($0)") }
         l.newConnectionHandler = { [weak self] c in
             guard let self else { return }
@@ -120,6 +128,8 @@ public final class Session {
     private var retainSelf: Session?
     public private(set) var peerId = ""
     public private(set) var peerName = ""
+    /// "phone" (also tablets), or "mac" for another Mac of the keyring (from the hello's "kind"; old phones send none).
+    public internal(set) var peerKind = "phone"
     /// The phone's address on the network, for waking it later.
     public var peerHost: String? { conn.host }
     public var onMessage: (([String: Any]) -> Void)?
@@ -252,6 +262,11 @@ public final class Session {
 
     private var staleSkipped = 0
     func handshake1(_ body: Data) {
+        // Device keyring (KeyringLink.swift): a new device asks to join; its hello carries a commitment, not a key.
+        if let m = json(body), m["v"] as? Int == 1, m["mode"] as? String == "join", let id = m["id"] as? String, !id.isEmpty {
+            peerId = id; peerName = m["name"] as? String ?? "Android"
+            return joinHandshake(m, hello: body)
+        }
         guard let m = json(body), m["v"] as? Int == 1, let mode = m["mode"] as? String,
               let id = m["id"] as? String, let ekB64 = m["ek"] as? String,
               var ekPhone = Data(base64Encoded: ekB64), ekPhone.count == 32 else {
@@ -265,6 +280,7 @@ public final class Session {
             return reject("bad hello")
         }
         peerId = id; peerName = m["name"] as? String ?? "Android"
+        peerKind = m["kind"] as? String == "mac" ? "mac" : "phone"
         let eph = Curve25519.KeyAgreement.PrivateKey()
         let ekMac = eph.publicKey.rawRepresentation
         var ekMacWire = ekMac
@@ -286,7 +302,9 @@ public final class Session {
             ikm = dh + Data(code.utf8)
             lt = LinkCrypto.bytes(LinkCrypto.hkdf(ikm, "lt"))
         } else {
-            guard let s = server.store.secret(for: id) else { return reject("unknown phone") }
+            guard let s = server.store.secret(for: id) else {
+                return reject(server.keyring?.isRemoved(id: id) == true ? "removed from your Ferry devices" : "unknown phone")
+            }
             ikm = s + dh
         }
         let kAuth = LinkCrypto.hkdf(ikm, "auth")
@@ -305,6 +323,7 @@ public final class Session {
                 self.server.onPaired?(self.peerName)
             }
             linkLog("session open: \(self.peerName) (\(mode), \(self.conn.kind))")
+            if self.peerKind == "mac", let kr = self.server.keyring { return self.servePeerSync(kr) }   // not a phone session
             self.send(["t": "welcome", "paired": lt != nil])
             self.startKeepalive()
             self.server.onSession?(self)

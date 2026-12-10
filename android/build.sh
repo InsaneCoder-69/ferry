@@ -13,6 +13,8 @@ javac --release 17 -nowarn -Xlint:none -cp "$JAR" -d build/classes $(find src bu
 # Host-side check, not packed: the Mac beacon token matches the Mac's derivation (same vector as ferry-harness).
 mkdir -p build/test && javac --release 17 -nowarn -Xlint:none -cp build/classes -d build/test $(find test -name '*.java')
 java -cp build/classes:build/test io.github.ferry_mtp.ferry.MacTokenTest
+# Same for the device keyring: pair secrets, join numbers and list text match the Mac's (ferry-harness vectors).
+java -cp build/classes:build/test io.github.ferry_mtp.ferry.KeyringTest
 "$BT/d8" --release --min-api 33 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
 cp build/base.apk build/unsigned.apk
 (cd build/dex && zip -q ../unsigned.apk classes.dex)
