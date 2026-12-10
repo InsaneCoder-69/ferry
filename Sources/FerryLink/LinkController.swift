@@ -84,6 +84,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var phoneAppOld = false
     var phoneLock: [String: Any]?
     var hotspotJoin: HotspotJoin?
+    /// Ecosystem step 4: the phone's private network for big jobs when there is no shared Wi-Fi (PrivateNet.swift).
+    lazy var privnet = PrivateNet(link: self)
     lazy var hub = HubWindowController(link: self)
     private var isViewLoadedHub = false
     var isConnected: Bool { session != nil }
@@ -112,6 +114,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// Called by the app delegate on quit: leaves no HID devices registered on the phone.
     public func stop() {
+        privnet.quit()                  // step 4: never leave the Mac on the phone's network
         hid.stopNow()
         dropPartialDownloads()
         // Quitting: the phone stops the mirror at once and retries only slowly until we wake it again.
@@ -422,6 +425,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     public func start() {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in self?.stop() }
         removeLeftoverParts()
+        privnet.resumeAfterLaunch()     // step 4: the last run left the Mac on the phone's network: go back
         _ = universal                                        // starts watching the screen edge
         let d = UserDefaults.standard
         if d.string(forKey: "macId") == nil { d.set(UUID().uuidString, forKey: "macId") }
@@ -565,7 +569,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         phoneName = s.peerName
         if !s.peerId.isEmpty { UserDefaults.standard.set(s.peerId, forKey: "beaconPhoneId") }
         refreshMacBeacon(allowPrompt: false)
-        if let h = s.peerHost { UserDefaults.standard.set(h, forKey: "phoneHost") }
+        if let h = s.peerHost, !privnet.isPrivate(h) { UserDefaults.standard.set(h, forKey: "phoneHost") }   // not the phone's private address
         refreshHotspotState()
         lockTimer?.invalidate()
         if activity == nil {
@@ -587,6 +591,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if flags & 4 == 0 { self?.mirror?.video(flags: flags, data: data, age: age, arrived: arrived) }
             }
         }
+        privnet.attached(s)
         if mirror != nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
         if lockWhenAway { startPresence(s) }
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
@@ -595,6 +600,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
             guard let self, self.session === s else { return }
+            self.privnet.closed(s)
             self.universal.stop()
             if s?.transportKind == "usb", let t = self.updateOverUsbAt, -t.timeIntervalSinceNow < 180 {
                 self.updateOverUsbAt = nil
@@ -842,6 +848,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "mirror_cover": mirror?.coverState(m["on"] as? Bool ?? false)
         case "hotspot_creds":
             if let ssid = m["ssid"] as? String, let pw = m["pass"] as? String, !ssid.isEmpty { phoneHotspotCreds(ssid: ssid, password: pw) }
+        case "privnet_state", "privnet_ready", "privnet_fail", "privnet_stopped": privnet.handle(m)     // step 4
         case "hotspot_state":
             let on = m["on"] as? Bool ?? false
             linkLog("hotspot: phone reports it is \(on ? "on" : "off")")
@@ -1157,6 +1164,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     func send(file url: URL, clip: Bool, lane useLane: Bool = true, tries: Int = 0, moves: Int = 0) {
+        // Step 4: no shared Wi-Fi and a big file: over the phone's private network (the re-sends and the fast lane's
+        // fallback pass lane: false and never start a round).
+        if !clip, useLane, let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
+           privnet.take(.file(bytes: sz), run: { [weak self] in self?.send(file: url, clip: false, lane: false) }) { return }
         if !clip, useLane, let lane = fastLaneSend, canUseFastLane,
            let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
            sz >= Self.fastLaneMinBytes, lane(url) { return }
@@ -1220,6 +1231,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.phoneAppOld = phoneAppOld
         if let l = phoneLock { m.lockState(l) }
         m.show()
+        // Step 4: no shared Wi-Fi: the window waits while the Mac reaches the phone over its private network; the
+        // session that comes up there gets mirror_start like any reconnect, and closing the window ends the round.
+        if privnet.take(.screen, run: {}) { return linkLog("mirror: waiting for the phone's private network") }
         linkLog("mirror: over \(overUsb ? "the cable" : "Wi-Fi") (phone control \(phoneInput ? "on" : "off"))")
         session?.send(["t": "mirror_start"])
         session?.matchClocks()
@@ -1681,6 +1695,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         RunLoop.main.perform(inModes: [.common]) { [self] in     // see quickShareService: never a modal inside a main-queue block
             if c.hasPrefix("files:") { filesTestHook?(String(c.dropFirst(6))) }
             else if c == "ring" { ring() }
+            else if c.hasPrefix("privnet:") { privnet.testHook(String(c.dropFirst(8))) }     // step 4: test, test:<file>, abort, state
             else if c == "phonemain" { session?.send(["t": "open_main"]) }
             else if c.hasPrefix("press:") { let t = String(c.dropFirst(6)); linkLog("test: pressed hub tile \(t): \(hub.press(t))") }
             else if c == "wifishare" { shareWifi() }
@@ -2144,9 +2159,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let ws = NSMenuItem(title: "Share This Mac's Wi-Fi with Phone", action: session != nil ? #selector(shareWifi) : nil, keyEquivalent: ""); ws.target = self
         ws.toolTip = "Saves the Wi-Fi network this Mac is on (name and password) on your phone, so it joins by itself."
         m.addItem(ws)
-        let hs = NSMenuItem(title: hotspotOn ? "Leave Phone Hotspot" : "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
-        hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
-        m.addItem(hs)
+        if privnet.awayFromHome {      // step 4: the Mac is on the phone's private network for a job
+            let pn = NSMenuItem(title: "Back to \(privnet.homeName) Now", action: #selector(PrivateNet.abort), keyEquivalent: ""); pn.target = privnet
+            pn.toolTip = "Your Mac is on the phone's private Wi-Fi for a transfer or Phone Screen. It goes back by itself when that ends."
+            m.addItem(pn)
+        } else {
+            let hs = NSMenuItem(title: hotspotOn ? "Leave Phone Hotspot" : "Join Phone Hotspot", action: #selector(joinHotspot), keyEquivalent: ""); hs.target = self
+            hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
+            m.addItem(hs)
+        }
         let wi = NSMenuItem(title: wiredMenuTitle, action: #selector(toggleWired), keyEquivalent: ""); wi.target = self
         if case .on = wired.state { wi.state = .on } else { wi.state = .off }
         wi.toolTip = "Uses your phone's internet over the USB cable, like wired Ethernet. On the phone: Ferry → Share internet with Mac (or turn on USB tethering)."
