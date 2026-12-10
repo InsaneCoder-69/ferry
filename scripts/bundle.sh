@@ -42,7 +42,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>NSBonjourServices</key><array><string>_ferrylink._tcp</string><string>_FC9F5ED42C8A._tcp</string></array>
     <key>NSLocationUsageDescription</key><string>macOS shows apps the name of your Wi-Fi network only with Location access. Ferry uses the name to share this network with your phone; it never reads where you are.</string>
     <key>NSLocationWhenInUseUsageDescription</key><string>macOS shows apps the name of your Wi-Fi network only with Location access. Ferry uses the name to share this network with your phone; it never reads where you are.</string>
-    <key>NSBluetoothAlwaysUsageDescription</key><string>Ferry uses Bluetooth to notice when your paired phone walks away, so it can lock this Mac.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>Ferry uses Bluetooth to notice when your paired phone walks away, so it can lock this Mac, and so your phone can find this Mac nearby and reconnect by itself.</string>
     <key>NSServices</key>
     <array>
         <dict>

@@ -424,6 +424,8 @@ public class LinkService extends Service implements Link.Listener {
         try {
             setStatus("Pairing with " + host + "…");
             l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, code, null);
+            String oldMac = prefs(this).getString("macId", null);
+            if (oldMac != null && !oldMac.equals(l.macId)) Companion.forget(this);   // a different Mac: offer the new one
             prefs(this).edit().putString("lt", Base64.encodeToString(l.newSecret, Base64.NO_WRAP))
                     .putString("host", host).putString("macId", l.macId).putString("macName", l.macName).apply();
             Log.i(TAG, "paired with " + l.macName);
@@ -441,6 +443,17 @@ public class LinkService extends Service implements Link.Listener {
         if (instance != null || !isPaired(c)) return;
         try { c.startForegroundService(new Intent(c, LinkService.class)); Log.i(TAG, "link revived"); }
         catch (Exception e) { Log.w(TAG, "can't revive the link: " + e); }
+    }
+
+    /** Android says the Mac is nearby (companion presence, MacPresenceService): connect now, not after the backoff. */
+    static void macNear(Context c) {
+        LinkService s = instance;
+        if (s == null) {
+            FerryInput.log("companion: starting Ferry's link (it was not running)");
+            ensure(c);                    // a new service connects at once (onCreate)
+            return;
+        }
+        s.main.post(() -> s.reconnectNow("Mac nearby", true));
     }
 
     /** Resume-mode connect with capped backoff. Falls back to Bonjour discovery when the saved address stops working. */
@@ -493,7 +506,9 @@ public class LinkService extends Service implements Link.Listener {
         stopDiscovery();
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
-                .put2("input", FerryInput.on()).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion()));
+                .put2("input", FerryInput.on()).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
+                .put2("companion", Companion.state(this)));
+        Companion.ensureObserving(this);
         // The person's File transfer pick: the link it was first sent on often dies in the same instant (that pick is
         // what ends the cable link), so every new session hears it again while the phone is still in file mode.
         if (userPickedFiles && usbMtp) send(json("usb_user_files"));
@@ -687,6 +702,7 @@ public class LinkService extends Service implements Link.Listener {
                 break;
             }
             case "presence_stop": main.post(() -> PresenceBeacon.stop(this)); break;
+            case "mac_beacon_state": { String st = m.optString("state"); main.post(() -> Companion.macBeaconState(this, st)); break; }
             case "bye": {                         // the Mac app is quitting: stop everything, then retry only slowly
                 Log.i(TAG, "Mac app quit");
                 macQuit = true; backoff = 30_000; stopNow = true;
