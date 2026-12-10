@@ -134,6 +134,8 @@ public class MirrorService extends Service {
     private void drainLoop(MediaCodec c) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         long frames = 0, bytes = 0, t0 = System.nanoTime();
+        // Where a frame's time goes on the phone: capture→encoder output ("encode"), then the link write ("send").
+        long[] enc = new long[1024], wr = new long[1024]; int n = 0;
         while (draining) {
             int idx;
             try { idx = c.dequeueOutputBuffer(info, 100_000); } catch (Exception e) { break; }
@@ -147,17 +149,27 @@ public class MirrorService extends Service {
             else flags = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 ? 2 : 0;
             if (data.length == 0) continue;
             LinkService s = LinkService.instance;
+            long out = System.nanoTime();
             if (s == null || !s.sendVideo(flags, info.presentationTimeUs, data)) {
                 if (draining) main.post(() -> pause("Mac disconnected"));
                 break;
             }
-            frames++; bytes += data.length;
             long now = System.nanoTime();
+            if (flags != 1 && n < enc.length) { enc[n] = out / 1000 - info.presentationTimeUs; wr[n] = (now - out) / 1000; n++; }
+            frames++; bytes += data.length;
             if (now - t0 > 10_000_000_000L) {
-                Log.i(TAG, String.format("mirror: %.1f fps, %.2f Mbit/s", frames / ((now - t0) / 1e9), bytes * 8 / ((now - t0) / 1e9) / 1e6));
-                frames = 0; bytes = 0; t0 = now;
+                FerryInput.log(String.format(java.util.Locale.US, "mirror: phone sent %.0f fps, %.1f Mbit/s; encode %s; send %s",
+                        frames / ((now - t0) / 1e9), bytes * 8 / ((now - t0) / 1e9) / 1e6, spread(enc, n), spread(wr, n)), false);
+                frames = 0; bytes = 0; t0 = now; n = 0;
             }
         }
+    }
+
+    /** "12 ms median, 80 ms p95, 140 ms worst" from the first n microsecond values. */
+    static String spread(long[] us, int n) {
+        if (n == 0) return "no frames";
+        long[] v = java.util.Arrays.copyOf(us, n); java.util.Arrays.sort(v);
+        return v[n / 2] / 1000 + " ms median, " + v[Math.min(n - 1, n * 95 / 100)] / 1000 + " ms p95, " + v[n - 1] / 1000 + " ms worst";
     }
 
     /** The Mac lost or dropped frames: send the stream header again and force a keyframe. */

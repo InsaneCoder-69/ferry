@@ -443,6 +443,19 @@ New test hooks: `linkclose` (close whichever link is up), `share:<name>`, `rmdl:
 | Mac app killed (-9) 12 s into a 200 MB Files upload (3.24) | phone: real name absent (ENOENT), only `.ferry-part-…` (34.9 MB); relaunch relinked in under 1 s. Test files removed both sides. |
 | New phone report line | `battery: unrestricted, standby bucket 5, battery saver on` |
 
+## 2o. Evening run (2026-12-10 16:50–17:35, phone 0.4.109 → 0.4.112, Mac + phone, owner's phone in use)
+
+| What | Result |
+|---|---|
+| Messages rebuilt on Android's conversation list (`mms-sms/conversations`) with MMS, groups, drafts left out | 40 conversations, newest first, matches the phone's order (`smscheck`) |
+| Messages window, seen on screen | list and a business conversation readable; the reply box now says "This sender doesn't accept replies" for senders like `JM-IDFCFB-S` (letters in the address) |
+| Contacts / Photos / Phone Files windows, seen on screen | 465 contacts with Call/Text; 24 newest photos; Finder-like file list with free space |
+| Incoming call (`ringsim`, Android sends each ring twice) | was two Recent lines and two sounds; now one |
+| Phone Screen over the cable, first frame-age numbers | 43 fps; frame age on arrival 52 ms median, 220 ms p95; the Mac's own wait 0 ms median, 86 ms worst. Phone-side split (encode vs. send) added in 0.4.113. |
+| Lost goodbye after a Wi-Fi change (40 s and 22 s relinks seen) | a wake packet from the same Mac on a session older than 3 s now closes the dead session at once (0.4.111) |
+| Capability probe on the phone (`probe`) | facts in ECOSYSTEM-PLAN.md: the "computer" companion profile is privileged; watch profile and presence observing are open; Bluetooth off on the owner's phone |
+| Leftover `/ferry-hand-test-1796491365` folder on the phone (empty, from an earlier session) | deleted, ENOENT after |
+
 ## 3. Known issues to fix
 - 3.26 🟡 (12-10 15:57) File transfer picked on the phone while the cable link ran, Developer options off: the phone's MTP
   service never answered (not even USB status requests; Device Reset refused) and the Mac's Phone Files retried USB every
