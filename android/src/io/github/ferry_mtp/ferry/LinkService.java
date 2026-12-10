@@ -210,6 +210,7 @@ public class LinkService extends Service implements Link.Listener {
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
+        BleChannel.init(this);
         Crashes.start(this);
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CH_LINK, "Connection to your Mac", NotificationManager.IMPORTANCE_MIN));
@@ -271,7 +272,7 @@ public class LinkService extends Service implements Link.Listener {
             }
         });
         registerReceiver(new BroadcastReceiver() {
-            @Override public void onReceive(Context c, Intent i) { if (linkDown()) reconnectNow("timer", false); }
+            @Override public void onReceive(Context c, Intent i) { if (linkDown()) { reconnectNow("timer", false); BleChannel.tick(); } }
         }, new IntentFilter(ACTION_RETRY), RECEIVER_NOT_EXPORTED);
         IntentFilter pf = new IntentFilter(android.os.PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
         pf.addAction(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED); pf.addAction(Intent.ACTION_POWER_CONNECTED);
@@ -447,13 +448,19 @@ public class LinkService extends Service implements Link.Listener {
 
     /** Android says the Mac is nearby (companion presence, MacPresenceService): connect now, not after the backoff. */
     static void macNear(Context c) {
+        BleChannel.init(c); BleChannel.presence(true);
+        reconnect(c, "Mac nearby");
+    }
+
+    /** Try the link now, not after the backoff (the Mac is near, or asked over Bluetooth). */
+    static void reconnect(Context c, String why) {
         LinkService s = instance;
         if (s == null) {
             FerryInput.log("companion: starting Ferry's link (it was not running)");
             ensure(c);                    // a new service connects at once (onCreate)
             return;
         }
-        s.main.post(() -> s.reconnectNow("Mac nearby", true));
+        s.main.post(() -> s.reconnectNow(why, true));
     }
 
     /** Resume-mode connect with capped backoff. Falls back to Bonjour discovery when the saved address stops working. */
@@ -504,6 +511,7 @@ public class LinkService extends Service implements Link.Listener {
         if (statusRedraws > 0) FerryInput.log("status: connection notification redrawn " + statusRedraws + " times since the last session");
         statusRedraws = 0;
         stopDiscovery();
+        BleChannel.link(true);                  // the link carries everything now: Bluetooth closes
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
                 .put2("input", FerryInput.on()).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
@@ -532,6 +540,7 @@ public class LinkService extends Service implements Link.Listener {
         l.close();
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
         link = null; macWantsMirror = false;
+        BleChannel.link(false);
         FerryInput.pointer(0, 0, 0);        // the Mac's pointer never outlives the link (Mac app killed mid Universal Control)
         dropPartialFiles();
         fs.reset();
@@ -580,7 +589,7 @@ public class LinkService extends Service implements Link.Listener {
 
     void send(JSONX m) {
         Link l = link;
-        if (l == null || l.closed) return;
+        if (l == null || l.closed) { BleChannel.offer(m); return; }     // only clip, notif and their answers pass
         sender.execute(() -> { try { l.send(m); } catch (Exception e) { Log.w(TAG, "send failed: " + e); l.close(); } });
     }
 
@@ -1074,7 +1083,8 @@ public class LinkService extends Service implements Link.Listener {
             // The keyguard reports "locked" for a moment after unlocking starts: tell the Mac again once it has gone.
             main.postDelayed(LinkService.this::sendLock, 600);
             main.postDelayed(LinkService.this::sendLock, 1800);
-            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) { MirrorService ms = MirrorService.instance; if (ms != null) ms.screenWentOff(); }
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) { MirrorService ms = MirrorService.instance; if (ms != null) ms.screenWentOff(); BleChannel.screen(false); }
+            else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) BleChannel.screen(true);
             boolean unlocked = Intent.ACTION_USER_PRESENT.equals(i.getAction()) || (Intent.ACTION_SCREEN_ON.equals(i.getAction())
                     && !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked());
             if (Intent.ACTION_SCREEN_ON.equals(i.getAction()) || unlocked) reconnectNow("screen on", true);

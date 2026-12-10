@@ -34,5 +34,6 @@ public class MacPresenceService extends CompanionDeviceService {
 
     private void gone(String how, int id) {
         FerryInput.log("companion: Mac out of range (" + how + ", association " + id + ")");
+        BleChannel.init(this); BleChannel.presence(false);
     }
 }
