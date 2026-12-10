@@ -876,6 +876,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             messages?.gotMessages(m)
         case "sms_changed": messages?.changed()
+        case "perms_changed":                       // something was allowed on the phone: windows waiting for it fill in
+            linkLog("phone: a permission was allowed; reloading open windows")
+            messages?.changed(); contacts?.reloadIfWaiting(); photos?.reloadIfWaiting()
         default: break
         }
     }

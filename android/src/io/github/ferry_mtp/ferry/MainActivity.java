@@ -48,7 +48,10 @@ public class MainActivity extends Activity {
             requestPermissions(want, 8);
         }
         if (i != null && i.getBooleanExtra("askSms", false) && !SmsThreads.allowed(this))
-            requestPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.READ_CONTACTS}, 7);
+            // The whole SMS group at once: Android shows it as one dialog, and RECEIVE_SMS is what brings one-time codes to
+            // the Mac on Android 15+, where code notifications reach Ferry with their text hidden.
+            requestPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS,
+                    Manifest.permission.READ_CONTACTS}, 7);
     }
 
     @Override protected void onCreate(Bundle b) {
@@ -109,7 +112,7 @@ public class MainActivity extends Activity {
         if (LinkService.isPaired(this)) col.addView(pairBox); else col.addView(pairBox, col.indexOfChild(card) + 1);
 
         col.addView(label("FROM THE MAC, NO TAPS NEEDED"));
-        col.addView(label("• Notifications appear on the Mac; reply from there\n• Clipboard and files both ways\n• See and control this screen\n• Incoming calls, texts and one-time codes\n• Ring this phone; lock the Mac when you walk away"));
+        col.addView(label("• Notifications appear on the Mac; reply from there\n• Clipboard and files both ways\n• See and control this screen\n• Incoming calls and texts; one-time codes too once Text messages is allowed\n• Ring this phone; lock the Mac when you walk away"));
 
         setupHeader = new Button(this); setupHeader.setAllCaps(false); setupHeader.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         setupHeader.setOnClickListener(v -> { setupOpen = !setupOpen; refresh(); });
@@ -221,7 +224,7 @@ public class MainActivity extends Activity {
         step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing directly", v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
         step(has(Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS), "Text messages: codes to the Mac, send texts from it", v ->
-                requestPermissions(new String[]{Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, 2));
+                requestPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, 2));
         step(has(CallMonitor.permissions()), "Calls: see who's calling, answer or call from the Mac", v -> requestPermissions(CallMonitor.permissions(), 3));
         step(has(PresenceBeacon.permissions()), "Lock the Mac when you walk away (Bluetooth)", v -> requestPermissions(PresenceBeacon.permissions(), 4));
         int xOn = 0;
@@ -408,6 +411,9 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(req, p, r);
         LinkService s = LinkService.instance;
         if (req == 3 && s != null) s.startCalls();
+        // An open Messages, Contacts or Photos window on the Mac fills in by itself once something was allowed.
+        boolean any = false; for (int x : r) any |= x == 0;
+        if (any && s != null) s.send(LinkService.json("perms_changed"));
         refresh();
     }
 

@@ -70,10 +70,12 @@ final class RecentPhotosWindowController: NSWindowController, NSWindowDelegate {
         status.stringValue = "\(count) photos · click one to bring it to this Mac"
     }
 
+    private var askedPhone = false
+    func reloadIfWaiting() { if askedPhone && count == 0 { load() } }
     func done(_ m: [String: Any]) {
         if m["need"] as? Bool == true {
-            status.stringValue = "Ferry needs access to photos on the phone. Allow it there, then reopen this window."
-            send(["t": "photos_ask"])
+            status.stringValue = "Allow photos on the phone (Ferry is asking there); they then appear here by themselves."
+            if !askedPhone { askedPhone = true; send(["t": "photos_ask"]) }
         } else if count == 0 {
             status.stringValue = "No photos on the phone."
         } else {

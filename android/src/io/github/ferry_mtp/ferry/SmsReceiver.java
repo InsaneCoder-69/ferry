@@ -35,8 +35,15 @@ public class SmsReceiver extends BroadcastReceiver {
     }
 
     static String findCode(String body) {
-        if (!HINT.matcher(body).find()) return null;
+        Matcher h = HINT.matcher(body);
+        if (!h.find()) return null;
+        // The number right after the word "code" is the code ("call 555-0199 … your code is 482913"); else the first one.
         Matcher m = CODE.matcher(body);
-        return m.find() ? m.group(1).replaceAll("[- ]", "") : null;
+        String first = null;
+        while (m.find()) {
+            if (first == null) first = m.group(1);
+            if (m.start() >= h.end()) return m.group(1).replaceAll("[- ]", "");
+        }
+        return first == null ? null : first.replaceAll("[- ]", "");
     }
 }

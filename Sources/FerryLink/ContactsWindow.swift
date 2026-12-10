@@ -59,6 +59,7 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
     required init?(coder: NSCoder) { fatalError() }
 
     func load() { send(["t": "contacts_list"]) }
+    func reloadIfWaiting() { if all.isEmpty { load() } }
 
     func got(_ m: [String: Any]) {
         if m["need"] as? Bool == true {

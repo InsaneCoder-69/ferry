@@ -35,6 +35,18 @@ public class NotifListener extends NotificationListenerService {
         FerryInput.log("focus: Do Not Disturb " + (on ? "on" : "off") + " from the Mac");
     }
 
+    private static boolean sensitiveWarned;
+    private boolean sensitive(StatusBarNotification sbn) {
+        try {
+            NotificationListenerService.Ranking r = new NotificationListenerService.Ranking();
+            if (!getCurrentRanking().getRanking(sbn.getKey(), r)) return false;
+            return (Boolean) NotificationListenerService.Ranking.class.getMethod("hasSensitiveContent").invoke(r);
+        } catch (Throwable t) {
+            if (!sensitiveWarned) { sensitiveWarned = true; FerryInput.log("notif: can't tell hidden code texts apart here (" + t.getClass().getSimpleName() + ")"); }
+            return false;
+        }
+    }
+
     static boolean mirrorable(StatusBarNotification sbn) {
         Notification n = sbn.getNotification();
         return !sbn.getPackageName().equals("io.github.ferry_mtp.ferry")
@@ -92,6 +104,14 @@ public class NotifListener extends NotificationListenerService {
         LinkService s = LinkService.instance;
         if (s != null && live(sbn)) { sendLive(s, sbn); return; }
         if (s == null || !mirrorable(sbn)) return;
+        // Android 15+ hides a text's content from Ferry when it holds a one-time code. With the SMS permission the code
+        // reaches the Mac as its own "Code …" banner, so the hidden copy would only be a second, empty banner.
+        if (android.os.Build.VERSION.SDK_INT >= 35 && sensitive(sbn) && sbn.getPackageName().equals(
+                android.provider.Telephony.Sms.getDefaultSmsPackage(this))
+                && checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) == 0) {
+            FerryInput.log("notif: a text with a one-time code; its code banner stands in for it");
+            return;
+        }
         Notification n = sbn.getNotification();
         Bundle x = n.extras;
         CharSequence title = x.getCharSequence(Notification.EXTRA_TITLE);
@@ -103,11 +123,16 @@ public class NotifListener extends NotificationListenerService {
             PackageManager pm = getPackageManager();
             appName = pm.getApplicationLabel(pm.getApplicationInfo(sbn.getPackageName(), 0)).toString();
         } catch (Exception ignored) { }
+        // One-time codes from the notification text: works without the SMS permission, and for codes sent by apps.
+        // The text first: a title is often the sender's number, which must never be taken for the code.
+        String code = text == null ? null : SmsReceiver.findCode(text.toString());
+        if (code == null && title != null && text != null && SmsReceiver.findCode(text + " " + title) != null)
+            code = SmsReceiver.findCode(title.toString());
+        if (code != null && !resending) FerryInput.log("notif: one-time code found in " + sbn.getPackageName() + " (" + code.length() + " digits)");
         s.send(LinkService.json("notif").put2("key", sbn.getKey()).put2("app", sbn.getPackageName())
                 .put2("appName", appName).put2("title", title == null ? "" : title.toString())
                 .put2("text", text == null ? "" : text.toString()).put2("reply", replyAction(n) != null)
-                // One-time codes from the notification text: works without the SMS permission, and for codes sent by apps.
-                .put2("code", SmsReceiver.findCode((title == null ? "" : title + " ") + (text == null ? "" : text)))
+                .put2("code", code)
                 .put2("when", sbn.getPostTime()).put2("resend", resending));
     }
 
