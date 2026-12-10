@@ -217,7 +217,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private func usbTick() {
         guard usbLinkOn, hasPairedPhone, !sleeping, !usbBusy, Date() > usbNextTry else { return }
         // Test switch on (a second, Wi-Fi-only test phone): leave the cable and whatever phone is on it completely alone.
-        if soloPhone != nil { return }
+        if soloActive { return }
         // The phone is turning USB tethering on (its USB re-enumerates, briefly in other modes): switching the cable
         // now would fight it. And while Wired Internet runs, the cable is the internet's, not the link's.
         if Date() < tetherHoldUntil { return }
@@ -505,12 +505,31 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// Test only (`solo:<phone id>`): while set, other phones are told the Mac quit, so a second test phone keeps the link.
     /// Kept across relaunches (a redeploy mid-test must not let the real phone back in and update it); `solo:off` clears it.
-    var soloPhone: String? = UserDefaults.standard.string(forKey: "testSolo") {
-        didSet { UserDefaults.standard.set(soloPhone, forKey: "testSolo") }
+    /// Fail-safe: honoured only in a test launch (FERRY_QUIET) and for 2 hours after it was set, so a forgotten switch
+    /// can never keep the owner's own phone off the link.
+    var soloPhone: String? = {
+        let d = UserDefaults.standard
+        guard ProcessInfo.processInfo.environment["FERRY_QUIET"] != nil, let id = d.string(forKey: "testSolo"),
+              Date().timeIntervalSince1970 - d.double(forKey: "testSoloAt") < 2 * 3600 else { d.removeObject(forKey: "testSolo"); return nil }
+        return id
+    }() {
+        didSet {
+            UserDefaults.standard.set(soloPhone, forKey: "testSolo"); UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "testSoloAt")
+            soloSetAt = soloPhone == nil ? nil : Date()
+        }
+    }
+    private var soloSetAt: Date? = UserDefaults.standard.string(forKey: "testSolo") == nil ? nil
+        : Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "testSoloAt"))
+    private var soloActive: Bool {
+        guard soloPhone != nil, let at = soloSetAt, Date().timeIntervalSince(at) < 2 * 3600 else {
+            if soloPhone != nil { linkLog("solo: expired after 2 hours; every phone may connect again"); soloPhone = nil }
+            return false
+        }
+        return true
     }
 
     func attach(_ s: Session) {
-        if let only = soloPhone, s.peerId != only {
+        if soloActive, let only = soloPhone, s.peerId != only {
             linkLog("solo: turned away \(s.peerName) (\(s.transportKind)) while testing another phone")
             s.send(["t": "bye"]); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { s.close("solo test") }
             return
