@@ -168,7 +168,7 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Tap ⋮ at the top right → Allow restricted settings, then come back", Toast.LENGTH_LONG).show();
             } else {
                 open.run();
-                if (st == 0) Toast.makeText(this, "Tap the grey Ferry line; Android says it was denied. Tap Close, then come back here", Toast.LENGTH_LONG).show();
+                if (st == 0) Toast.makeText(this, "Tap the grey Ferry line; Android says it was denied. Close that box (Close or OK), then come back here", Toast.LENGTH_LONG).show();
             }
         };
     }

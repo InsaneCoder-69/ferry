@@ -346,6 +346,17 @@ public class LinkService extends Service implements Link.Listener {
                     if (!msg.startsWith("ferry-wake") || !isPaired(this)) continue;
                     long now = android.os.SystemClock.elapsedRealtime();
                     Link cur = link;
+                    // Step 4: the Mac joined this phone's private network and says so from there: move the link onto it.
+                    if (msg.startsWith("ferry-wake privnet") && PrivNet.active() && pk.getAddress() != null) {
+                        if ((cur != null && !cur.closed && pk.getAddress().equals(cur.peer())) || now - lastWake < 1000) continue;
+                        lastWake = now;
+                        wakeHost = pk.getAddress().getHostAddress();
+                        PrivNet.wokeBy(wakeHost);
+                        if (cur != null && !cur.closed && !cur.overUsb) { FerryInput.log("privnet: the Mac is on this phone's private network; moving the link there", true); cur.close(); }
+                        backoff = 1000; macQuit = false;
+                        worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop);
+                        continue;
+                    }
                     // The Mac only sends a wake when it has no session. A cable session that has heard nothing for 3 s
                     // is then a dead one (the Mac's port dropped it): end it now rather than after 35 s of silence.
                     if (cur != null && !cur.closed && cur.overUsb && now - cur.lastRx > 3000) {
@@ -408,6 +419,7 @@ public class LinkService extends Service implements Link.Listener {
 
     @Override public void onDestroy() {
         instance = null;
+        PrivNet.shutdown();
         if (link != null) link.close();
         unregisterReceiver(battery);
         try { unregisterReceiver(screen); } catch (Exception ignored) { }
@@ -506,6 +518,7 @@ public class LinkService extends Service implements Link.Listener {
     /** Runs an open session on the worker thread until it ends. */
     private void session(Link l) {
         link = l;
+        PrivNet.linkStarted(l.peer());          // step 4
         failingSince = 0;            // also for a cable session, which doesn't go through connectLoop
         failedTries = 0; alarmTries = 0; downAtElapsed = 0; cancelRetryAlarm(); releaseTryWake();
         if (statusRedraws > 0) FerryInput.log("status: connection notification redrawn " + statusRedraws + " times since the last session");
@@ -538,6 +551,7 @@ public class LinkService extends Service implements Link.Listener {
         pendingWifiResult = null;
         try { l.run(this); } catch (Exception e) { FerryInput.log("session ended (" + (l.overUsb ? "usb" : "wifi") + "): " + e, true); }
         l.close();
+        PrivNet.linkEnded(l.peer());            // step 4
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
         link = null; macWantsMirror = false;
         BleChannel.link(false);
@@ -816,6 +830,7 @@ public class LinkService extends Service implements Link.Listener {
                 break;
             }
             case "show_app": main.post(() -> openFromBackground(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT), 105)); break;
+            case "privnet_start": case "privnet_busy": case "privnet_stop": PrivNet.onMessage(this, m, this::sendObj); break;     // step 4
             case "hotspot_stop": main.post(() -> {        // the Mac is done with the hotspot
                 if (!HotspotHelper.isHotspotOn(this)) { send(json("hotspot_state").put2("on", false)); return; }
                 if (!FerryInput.on()) { FerryInput.log("hotspot: control service off; turn the hotspot off on the phone"); return; }
@@ -1162,7 +1177,7 @@ public class LinkService extends Service implements Link.Listener {
     /** The next thing to do while Android greys out Ferry's switches (see MainActivity's setup steps). */
     static String restrictedText(Context c) {
         switch (prefs(c).getInt("restrictedStage", 0)) {
-            case 0: return "Android blocks this for apps installed from a file. Tap here, then tap the grey Ferry line; Android says it was denied. Tap Close and come back.";
+            case 0: return "Android blocks this for apps installed from a file. Tap here, then tap the grey Ferry line; Android says it was denied. Close that box (Close or OK) and come back.";
             case 1: return "Next: tap here for App info → ⋮ (top right) → Allow restricted settings, then come back.";
             default: return "Now turn it on. Still grey? Tap the grey Ferry line once, then App info → ⋮ (top right) → Allow restricted settings.";
         }

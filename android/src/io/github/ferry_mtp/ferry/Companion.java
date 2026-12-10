@@ -128,7 +128,17 @@ final class Companion {
                     catch (Exception e) { FerryInput.log("companion: can't show Android's dialog: " + e); done(a); }
                 }
                 @Override public void onAssociationCreated(AssociationInfo info) { created(a.getApplicationContext(), info); done(a); }
-                @Override public void onFailure(CharSequence error) { FerryInput.log("companion: not associated: " + error); done(a); }
+                @Override public void onFailure(CharSequence error) {
+                    FerryInput.log("companion: not associated: " + error);
+                    // Android's dialog searched and gave up (Mac too far, its Bluetooth off, or asleep): say so, and let the
+                    // offer come back once more later instead of failing silently for good (seen on Android 13).
+                    if (error != null && error.toString().contains("timeout")) {
+                        Toast.makeText(a, "Couldn't find your Mac over Bluetooth. Keep Bluetooth on near the Mac; Ferry will ask again later (or use Extras).", Toast.LENGTH_LONG).show();
+                        android.content.SharedPreferences p = LinkService.prefs(a);
+                        if (!p.getBoolean("cdmRetried", false)) p.edit().putBoolean("cdmRetried", true).putBoolean("cdmAsked", false).apply();
+                    }
+                    done(a);
+                }
             });
         } catch (Throwable e) {
             FerryInput.log("companion: associate failed: " + e);
