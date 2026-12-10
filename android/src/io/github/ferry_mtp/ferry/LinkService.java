@@ -724,6 +724,7 @@ public class LinkService extends Service implements Link.Listener {
             case "sms_messages": { long tid = m.optLong("thread"); int k = m.optInt("n", 60); fileSender.execute(() -> SmsThreads.messages(this, tid, k)); break; }
             case "sms_ask": main.post(() -> SmsThreads.ask(this)); break;
             case "probe": fileSender.execute(this::probe); break;
+            case "blescan": main.post(() -> Companion.probeScan(this)); break;
             case "contacts_list": fileSender.execute(() -> Contacts.list(this)); break;
             case "photo_get": { long pid = m.optLong("id"); fileSender.execute(() -> sendFile(RecentPhotos.uri(pid), false)); break; }
             case "file":
