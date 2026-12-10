@@ -211,7 +211,9 @@ public class MainActivity extends Activity {
         // one-tap pop-up, asked once by itself after pairing, not a to-do item.
         // Companion association first (ecosystem step 1): with it Android lets Ferry run in the background by itself,
         // so the battery pop-up below is not needed. Offered once, and only when it can work (Bluetooth on, connected).
-        if (Companion.shouldOffer(this)) offerCompanion();
+        // Order on screen: pairing first, then the setup steps (the one switch and notifications, which may need the
+        // restricted-settings walk), then this offer: never on top of an open setup step.
+        if (FerryInput.on() && listener && Companion.shouldOffer(this)) offerCompanion();
         boolean battery = pm.isIgnoringBatteryOptimizations(getPackageName());
         if (!battery && !Companion.busy && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
             LinkService.prefs(this).edit().putBoolean("batteryAsked", true).apply();

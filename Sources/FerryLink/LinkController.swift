@@ -1692,6 +1692,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 let id = String(c.dropFirst(7)); let name = store.pairs[id]?["name"] ?? "?"
                 store.remove(phoneId: id); linkLog("unpair: forgot \(name) (\(id)); \(store.pairs.count) paired")
                 if session?.peerId == id { session?.close("unpaired") }
+                refreshMacBeacon(allowPrompt: false)      // never keep advertising a forgotten phone's token
             }
             else if c.hasPrefix("solo:") {
                 let id = String(c.dropFirst(5)); soloPhone = id == "off" ? nil : id
