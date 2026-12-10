@@ -380,7 +380,9 @@ final class BleChannel {
     /** Renews (or stops) the low-power filtered scan for the Mac's want token: on while the link is down and the Mac near. */
     private static void refreshWant() {
         h.removeCallbacks(refreshWant);
-        boolean on = !linkUp && near && gatt == null && Companion.mine(app) != null;
+        // Also while nearness is unknown: Android reports presence only when it changes, so after Ferry restarts (an update,
+        // a crash, a boot) with the Mac near all along, no event comes, and the phone never heard the Mac ask (seen on the realme).
+        boolean on = !linkUp && (near || !nearKnown) && gatt == null && Companion.mine(app) != null;
         wantScan(on);
         if (on) h.postDelayed(refreshWant, MacToken.SLOT_SECONDS * 1000);
     }
