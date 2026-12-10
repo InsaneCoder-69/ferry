@@ -35,6 +35,29 @@ public class NotifListener extends NotificationListenerService {
         FerryInput.log("focus: Do Not Disturb " + (on ? "on" : "off") + " from the Mac");
     }
 
+    /** Each forwarded notification's message time, to tell a re-post from a new message. */
+    private static final java.util.Map<String, Long> seenWhen = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** {sender, text} of the received SMS whose time is the notification's message time, else null. */
+    private String[] newestText(long when) {
+        try (android.database.Cursor c = getContentResolver().query(android.provider.Telephony.Sms.Inbox.CONTENT_URI,
+                new String[]{"body", "date", "address"}, "date >= ? AND date <= ?",
+                new String[]{String.valueOf(when - 5000), String.valueOf(when + 5000)}, "date DESC LIMIT 1")) {
+            if (c != null && c.moveToFirst()) {
+                String from = c.getString(2) == null ? "" : c.getString(2), name = null;
+                if (!from.isEmpty() && checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == 0) {
+                    try (android.database.Cursor p = getContentResolver().query(android.net.Uri.withAppendedPath(
+                            android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI, android.net.Uri.encode(from)),
+                            new String[]{android.provider.ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null)) {
+                        if (p != null && p.moveToFirst()) name = p.getString(0);
+                    } catch (Exception ignored) { }
+                }
+                return new String[]{name == null || name.isEmpty() ? from : name, c.getString(0)};
+            }
+        } catch (Exception e) { FerryInput.log("notif: couldn't read the newest text: " + e.getClass().getSimpleName()); }
+        return null;
+    }
+
     private static boolean sensitiveWarned;
     private boolean sensitive(StatusBarNotification sbn) {
         try {
@@ -160,11 +183,17 @@ public class NotifListener extends NotificationListenerService {
         if (s != null && callNotif(s, sbn)) return;
         if (s != null && live(sbn)) { sendLive(s, sbn); return; }
         if (s == null || !mirrorable(sbn)) return;
+        // An app re-posting a notification with the same message time (Messages re-posts every conversation after a
+        // reply, for one) has nothing new: forwarding it would banner old texts and codes again on the Mac.
+        long when = sbn.getNotification().when;
+        Long before = seenWhen.put(sbn.getKey(), when);
+        if (!resending && when != 0 && before != null && before == when) return;
         // Android 15+ hides a text's content from Ferry when it holds a one-time code. With the SMS permission the code
         // reaches the Mac as its own "Code …" banner, so the hidden copy would only be a second, empty banner.
-        if (android.os.Build.VERSION.SDK_INT >= 35 && sensitive(sbn) && sbn.getPackageName().equals(
-                android.provider.Telephony.Sms.getDefaultSmsPackage(this))
-                && checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) == 0) {
+        // Only right after a code banner: a conversation that once held a code stays "sensitive" for its later texts.
+        // (With READ_SMS the real text is filled in below and the Mac drops the repeat of a code it already showed.)
+        if (android.os.Build.VERSION.SDK_INT >= 35 && !SmsThreads.allowed(this) && android.os.SystemClock.elapsedRealtime() - SmsReceiver.codeAt < 15_000
+                && sensitive(sbn) && sbn.getPackageName().equals(android.provider.Telephony.Sms.getDefaultSmsPackage(this))) {
             FerryInput.log("notif: a text with a one-time code; its code banner stands in for it");
             return;
         }
@@ -174,6 +203,13 @@ public class NotifListener extends NotificationListenerService {
         CharSequence text = x.getCharSequence(Notification.EXTRA_BIG_TEXT);
         if (text == null) text = x.getCharSequence(Notification.EXTRA_TEXT);
         if (title == null && text == null) return;
+        // Android 15+ hides texts in a conversation that held a code. With READ_SMS (granted for Messages on the Mac) the
+        // newest received text is read from the phone's message store instead, so the Mac shows what actually arrived.
+        if (android.os.Build.VERSION.SDK_INT >= 35 && sensitive(sbn) && SmsThreads.allowed(this)
+                && sbn.getPackageName().equals(android.provider.Telephony.Sms.getDefaultSmsPackage(this))) {
+            String[] t = newestText(when);
+            if (t != null) { text = t[1]; title = t[0]; }
+        }
         String appName = sbn.getPackageName();
         try {
             PackageManager pm = getPackageManager();
@@ -195,6 +231,7 @@ public class NotifListener extends NotificationListenerService {
     @Override public void onNotificationRemoved(StatusBarNotification sbn) {
         LinkService s = LinkService.instance;
         callGone(sbn.getKey());
+        seenWhen.remove(sbn.getKey());
         if (s != null && liveSent.remove(sbn.getKey()) != null) s.send(LinkService.json("live_rm").put2("key", sbn.getKey()));
         else if (s != null && mirrorable(sbn)) s.send(LinkService.json("notif_rm").put2("key", sbn.getKey()));
     }
