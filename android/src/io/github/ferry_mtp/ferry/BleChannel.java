@@ -253,8 +253,11 @@ final class BleChannel {
         open(d);
     }
 
+    private static boolean cacheRefreshed;
+
     private static void open(BluetoothDevice d) {
         if (gatt != null) return;
+        cacheRefreshed = false;
         session = null; outQ.clear(); writing = false; packetSize = 20;
         try { gatt = d.connectGatt(app, false, cb, BluetoothDevice.TRANSPORT_LE); }
         catch (Throwable e) { FerryInput.log("ble: can't connect: " + e); gatt = null; }
@@ -325,6 +328,15 @@ final class BleChannel {
             if (wr == null || cccd == null || !g.setCharacteristicNotification(n, true)) break;
             if (g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS) return;
             break;
+        }
+        // The Mac changes its service every 15 min; Android can keep an old copy of its service list for that address.
+        // Once per connection: drop Android's copy and look again (BluetoothGatt.refresh, not public but on every Android).
+        if (!cacheRefreshed) {
+            cacheRefreshed = true;
+            boolean ok = false;
+            try { ok = (Boolean) BluetoothGatt.class.getMethod("refresh").invoke(g); } catch (Throwable ignored) { }
+            FerryInput.log("ble: no Ferry service among " + g.getServices().size() + " services; " + (ok ? "refreshing Android's copy and looking again" : "Android's copy can't be refreshed"));
+            if (ok) { h.postDelayed(() -> { if (g == gatt) g.discoverServices(); }, 300); return; }
         }
         close("no Ferry channel on this Mac");
     }
