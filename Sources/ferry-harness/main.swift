@@ -5,8 +5,52 @@ import MTPKit
 import FerryCore
 import FakePhone
 import LinkCore
+import Network
 
 setvbuf(stdout, nil, _IOLBF, 0)
+
+// Cross-language check of the phone's join and resume (run by hand, see docs/LINK-PROTOCOL.md "Device keyring"):
+// FERRY_KEYRING_SERVE=<port> swift run ferry-harness serves one Mac with a keyring on 127.0.0.1:<port> (no Bonjour),
+// adds whoever asks to join, sends its list to each phone session, prints what happens, and exits after 40 s.
+if let p = ProcessInfo.processInfo.environment["FERRY_KEYRING_SERVE"], let port = UInt16(p) {
+    final class TCP: LinkTransport {
+        let c: NWConnection; init(_ c: NWConnection) { self.c = c }
+        var kind: String { "wifi" }; var host: String? { nil }
+        func start(queue: DispatchQueue, onFail: @escaping (String) -> Void) {
+            c.stateUpdateHandler = { if case .failed(let e) = $0 { onFail("\(e)") }; if case .cancelled = $0 { onFail("cancelled") } }
+            c.start(queue: queue)
+        }
+        func receive(exactly n: Int, _ cb: @escaping (Data?, String?) -> Void) {
+            c.receive(minimumIncompleteLength: n, maximumLength: n) { d, _, eof, err in
+                if let d, d.count == n { cb(d, nil) } else { cb(nil, err.map { "\($0)" } ?? (eof ? "eof" : "short")) } }
+        }
+        func send(_ d: Data, done: @escaping (String?) -> Void) { c.send(content: d, completion: .contentProcessed { done($0.map { "\($0)" }) }) }
+        func cancel() { c.cancel() }
+    }
+    let kr = Keyring(selfId: "mac-serve", selfName: "Serve Mac", url: nil, legacy: nil)
+    let server = LinkServer(macId: "mac-serve", macName: "Serve Mac", store: kr)
+    server.keyring = kr
+    server.onJoin = { r in print("SERVE join asked by \(r.kind) \(r.name) number \(r.sas)"); r.decide(true) }
+    server.onSession = { s in
+        print("SERVE phone session open: \(s.peerName) (\(s.peerId))")
+        s.onMessage = { m in
+            if m["t"] as? String == "keyring", let t = m["list"] as? String, let l = KeyringList(text: t) {
+                print("SERVE keyring from phone: merged=\(kr.merge(l)) devices=\(kr.list.live.count)")
+            }
+        }
+        s.send(["t": "keyring", "list": kr.list.text])
+    }
+    let tcp = NWProtocolTCP.Options(); tcp.noDelay = true
+    let params = NWParameters(tls: nil, tcp: tcp)
+    params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
+    let l = try! NWListener(using: params)
+    l.newConnectionHandler = { server.accept(TCP($0)) }
+    l.stateUpdateHandler = { print("SERVE listener \($0)") }
+    l.start(queue: .main)
+    RunLoop.main.run(until: Date().addingTimeInterval(40))
+    print("SERVE done: \(kr.list.live.map { "\($0.kind) \($0.name)" }.joined(separator: ", "))")
+    exit(0)
+}
 var passed = 0, failed = 0
 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ferry-harness-\(getpid())")
 try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -561,6 +605,50 @@ test("keyring: second Mac joins; a removal on one Mac locks the device out of th
     // The removed device can't use its old key to sneak back in through a join either: a new join needs a new confirm,
     // and its old key stays removed.
     check(!krA.add(KeyringMember(key: phone.publicKey, id: "p-1", name: "Pixel", kind: "phone")), "old key refused")
+}
+
+test("keyring: a removed Mac is told once, stops using keyring secrets, and its phones refuse it") {
+    let (macA, krA, _, _) = keyringMac("mac-A")
+    let (macB, krB, phonesB, _) = keyringMac("mac-B")
+    check(outcome { done in dial(macA, krB).join(kind: "mac", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "Mac B joined")
+    let phone = Keyring(selfId: "p-2", selfName: "Pixel", kind: "phone", url: nil, legacy: nil)
+    check(outcome { done in dial(macA, phone).join(kind: "phone", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "phone joined")
+    check(outcome { dial(macA, krB).sync($0) } == .ok(peerId: "mac-A"), "lists compared")
+    let onB = dial(macB, phone)
+    check(outcome { onB.resume(kind: "phone", $0) } == .ok(peerId: "mac-B"), "phone works with B")
+    check(krA.remove(id: "mac-B") && krA.removedMacs.map(\.id) == ["mac-B"], "B removed on A")
+    check(krA.secrets(for: "mac-B").isEmpty && krA.farewellSecrets(for: "mac-B").count == 1, "only the farewell secret is left for B")
+    let bye = dial(macB, krA); bye.secretsFor = krA.farewellSecrets
+    check(outcome { bye.sync($0) } == .ok(peerId: "mac-B"), "A tells B")
+    check(krB.selfRemoved, "B knows it was removed")
+    check(krB.secrets(for: "p-2").isEmpty, "B no longer has keyring secrets")
+    check(outcome { dial(macB, phone).resume(kind: "phone", $0) } != .ok(peerId: "mac-B"), "B no longer accepts the phone")
+    phone.merge(krA.list)
+    check(phone.secrets(for: "mac-B").isEmpty, "and the phone, once it hears the list, has no secret for B")
+    _ = phonesB
+}
+
+test("keyring: a removed device can come back: a code pairing works again, and a join renews its key") {
+    let macLegacy = MemPairs()
+    let (mac, macKr, _, asks) = keyringMac("mac-A", legacy: macLegacy)
+    let phoneLegacy = MemPairs()
+    let phone = Keyring(selfId: "p-3", selfName: "Pixel", kind: "phone", url: nil, legacy: phoneLegacy)
+    check(outcome { done in dial(mac, phone).join(kind: "phone", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "joined")
+    let oldKey = phone.publicKey
+    check(macKr.remove(id: "p-3"), "removed")
+    // Join again: the Mac refuses the removed key without asking anyone; the device renews and asks once more.
+    let before = asks.value.count
+    check(outcome { done in dial(mac, phone).join(kind: "phone", onNumber: { _, _ in }, done) } == .failed(Session.newKeyNeeded), "old key refused")
+    check(asks.value.count == before, "nobody was asked about the old key")
+    phone.renew()
+    check(outcome { done in dial(mac, phone).join(kind: "phone", onNumber: { _, _ in }, done) } == .ok(peerId: "mac-A"), "joined again with a new key")
+    check(macKr.list.member(id: "p-3")?.key == phone.publicKey && phone.publicKey != oldKey, "the new key is the live one")
+    check(outcome { dial(mac, phone).resume(kind: "phone", $0) } == .ok(peerId: "mac-A"), "and it connects")
+    // Removed again, then paired with a code: the code pairing's LT works although the key is still removed.
+    check(macKr.remove(id: "p-3"), "removed again")
+    let lt = Data(repeating: 5, count: 32)
+    macKr.save(phoneId: "p-3", name: "Pixel", secret: lt); phoneLegacy.save(phoneId: "mac-A", name: "Mac", secret: lt)
+    check(outcome { dial(mac, phone).resume(kind: "phone", $0) } == .ok(peerId: "mac-A"), "a new code pairing works after removal")
 }
 
 try? FileManager.default.removeItem(at: tmp)

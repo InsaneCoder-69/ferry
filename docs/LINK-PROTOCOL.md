@@ -95,3 +95,53 @@ The phone uses it once: Android's companion association dialog (`CompanionDevice
 ## USB control (not on the link)
 
 Mouse and keyboard control goes over the USB cable, not the network: the Mac registers three HID devices on the phone with Android Open Accessory 2.0 (`ACCESSORY_REGISTER_HID` = 54, `SET_HID_REPORT_DESC` = 56, `SEND_HID_EVENT` = 57, `UNREGISTER_HID` = 55): a one-finger touchscreen (absolute 0–32767, the phone's natural orientation), a boot keyboard, and a consumer-control device (Home 0x223, Back 0x224). No phone app, ADB or permission is involved, and MTP keeps working. Ids are random per run: re-registering an id the phone still held wedged this phone's USB stack in testing.
+
+## Device keyring (ecosystem plan step 3)
+
+The pairing key becomes a family: devices that trust each other, any of which can add a new one (with one confirm) or remove one. Code pairing (above) still works; existing pairings keep their LT and work unchanged.
+
+**Identity.** Each device makes one X25519 key pair on its first run after the update (Mac: `~/Library/Application Support/FerryLink/keyring.json`, 0600; phone: the `link` prefs, `kr_priv` / `kr_pub`). Fingerprint = first 16 bytes of SHA-256(public key), hex.
+
+**The list.** Members (key, id, name, kind `mac` or `phone`; a tablet is a `phone`) plus removed keys. Text form, which is also the wire form:
+
+```
+ferry-keyring 1
+m <key b64> <id b64> <name b64> <kind>      (one per member, lines sorted)
+r <fingerprint>                             (one per removed key, sorted)
+```
+
+`version` = members ever added + keys removed; `digest` = first 8 bytes of SHA-256(text), hex. Merging is a set union of members and of removed keys, so every device ends with the same list whatever order updates arrive in. A removed key never comes back (a device that re-joins makes a new key; a new key for an id retires the old one). Lists are only accepted over links already authenticated between members, so the link vouches for the sender. No signatures: lists only travel between members, and Ed25519 is not in the platform APIs of every Android 13 phone.
+
+**Pair secrets.** For two members: `HKDF(X25519(own identity, peer identity) ‖ lower public key ‖ higher public key, "keyring-pair")` (keys compared as bytes; an all-zero DH is refused). It is used exactly like LT in resume mode. The server uses a code pairing's LT if it has one, else the derived secret; the connecting side tries each secret it has for the id in the server's answer (LT first), so the handshake itself is unchanged. No group secret exists: a removed device only knew its own pair secrets, which every member stops accepting.
+
+**`keyring` message** (both ways, also Mac ↔ Mac): `{"t":"keyring","list":<text>}`. The Mac sends it at the start of every phone session and after every change; the receiver merges, and answers with its own list only if that differs from what it received (both stop after one round). Old phones ignore it. `keyring_log`: Mac → phone asks the phone to log its list; phone → Mac `{"t":"keyring_log","lines":[…]}` (ids, names, kinds, short fingerprints; never secrets).
+
+**Join (mode `"join"`).** A new device asks a member to add it; the member's person confirms. Plain frames, client → server:
+
+1. `{"v":1,"mode":"join","id","name","kind","commit":b64(SHA-256("ferry-join" ‖ ek ‖ idk))}` (ek: a fresh X25519 key; idk: the identity key)
+2. server: `{"v":1,"id","name","kind":"mac","ek","idk"}`, or `{"err"}` (busy; this Mac was removed; an old Mac says "bad mode")
+3. client: `{"ek","idk"}`; the server checks them against the commitment.
+
+`ikm = X25519(ek, ek') ‖ SHA-256(frame 1 ‖ frame 2 ‖ frame 3, as sent)`; `c2s = HKDF(ikm, "join-c2s")`, `s2c = HKDF(ikm, "join-s2c")`; the number both screens show = `u32be(HKDF(ikm, "join-sas")[0..4]) mod 1 000 000`, 6 digits. The commitment stops a man in the middle from choosing keys after seeing both sides, so he gets one 1-in-a-million guess. The server asks its person "Add <name> to your Ferry devices? Click Add only if <name> shows 123 456." (a notification with Add / Don't Add; a window if Ferry's notifications are off), then, encrypted, sends `keyring` (the list with the new member) and `join_ok`, or `join_no` with `why`. The joiner accepts the list only if it holds both handshake keys under the right ids. At most one waiting request and 5 per 10 minutes per Mac; an unanswered request ends after 2 minutes.
+
+**Mac ↔ Mac.** Each Ferry Mac's Bonjour record carries TXT `id=<macId>`. A Mac browses `_ferrylink._tcp` while its keyring has another Mac, and dials each Mac member whose list may differ (at every change, then every 15 s until compared): resume handshake with `"kind":"mac"`, swap `keyring` messages, close. The server never treats such a session as a phone. A Mac that was just removed is dialed once with the farewell secret (derived from its removed key), so it learns it was removed, stops using keyring secrets and tells its phones.
+
+**Removal.** On the device where the person removes it (Mac menu: Your Ferry Devices → the device → Remove): its keys are marked removed, a code pairing with it is deleted, its open session is closed, and the list goes at once to the connected phone and to every Mac member in reach. Every device that merges the list closes the removed device's session, deletes any code pairing with it and refuses its handshakes (`{"err":"removed from your Ferry devices"}`). A phone whose Mac was removed forgets that Mac.
+
+**Old apps.** An old phone keeps its code pairing (resume with LT, no `kind` in the hello) and ignores `keyring`. An old Mac answers `join` with "bad mode" and never sends `keyring`, so a new phone behaves as before with it.
+
+**Limits of this build.** The Mac still serves one phone session at a time (a second phone or tablet that connects replaces the first, and they then take turns reconnecting). The phone keeps one Mac link at a time: it moves to another Mac of its devices only when its own Mac stops answering and the other one is seen on Bonjour (matched by name). Joining is offered on the phone (Join without a code) and between Macs (Join Another Mac's Devices); a phone cannot yet vouch for a new device or remove one.
+
+### Test hooks (Mac, `dev.ferrylink.cmd`, only with `linkTestHook`)
+
+| Hook | Does |
+|---|---|
+| `keyring` | logs the list (version, digest, each device with id, kind, short fingerprint, code pairing or keyring), the Mac ↔ Mac sync state, and asks the connected phone to log its own list |
+| `keyring:remove:<id>` | removes that device as the menu does (no confirm window) |
+| `keyring:approve` / `keyring:deny` | answers the newest waiting join request, as Add / Don't Add |
+| `keyring:join` | this Mac joins the first other Ferry Mac it finds on the network (no windows; the number is logged) |
+| `keyring:sync` | compares lists with the other Macs now |
+
+Phone side, no new hook: Join without a code in Ferry's pair box, or the existing `ACTION_PAIR` intent with a `host` and no `code`.
+
+Without a phone: `scripts/keyring-e2e.sh` runs the phone's real `Link.join` and `Link.open` (host stand-ins for `android.util.Base64` and `org.json` in `android/test-e2e`) against the Mac's real `LinkServer` (`FERRY_KEYRING_SERVE=<port> ferry-harness`, loopback only, no Bonjour).

@@ -128,8 +128,8 @@ final class Keyring {
 
     final String selfId, selfName;
     private final Store store;
-    private final KeyPair identity;
-    private final byte[] publicKey;
+    private KeyPair identity;
+    private byte[] publicKey;
     private KList list;
 
     /** Loads this phone's identity and list, or makes them (the first run after an update: the migration). */
@@ -171,13 +171,30 @@ final class Keyring {
         list.add(new Member(publicKey, selfId, selfName, "phone"));
     }
 
-    byte[] publicKey() { return publicKey.clone(); }
+    synchronized byte[] publicKey() { return publicKey.clone(); }
+
+    /** True when this phone's own key is in the removed list (it was removed, then paired again with a code). */
+    synchronized boolean selfRemoved() { return list.removed.contains(fingerprint(publicKey)); }
+
+    /** A new identity key, for a phone that was removed and joins again (its old key stays removed everywhere). */
+    synchronized void renew() throws Exception {
+        identity = LinkCrypto.newEphemeral();
+        publicKey = LinkCrypto.rawPublic(identity);
+        store.put("kr_priv", Base64.getEncoder().encodeToString(identity.getPrivate().getEncoded()));
+        store.put("kr_pub", Base64.getEncoder().encodeToString(publicKey));
+        list.add(new Member(publicKey, selfId, selfName, "phone"));
+        save();
+    }
     synchronized KList list() { return KList.parse(list.text()); }
     synchronized String text() { return list.text(); }
 
     /** Merges a list heard from a Mac. Returns true when this phone's list changed. */
     synchronized boolean merge(KList o) {
+        java.util.Set<String> before = new java.util.HashSet<>();
+        for (Member m : list.live()) before.add(m.id);
         boolean changed = list.merge(o);
+        // A device removed elsewhere also loses its code pairing here.
+        for (String id : before) if (list.member(id) == null) store.put("lt:" + id, null);
         if (changed) save();
         return changed;
     }
@@ -185,10 +202,13 @@ final class Keyring {
     /** Every secret this phone may share with that Mac, preferred first: its code pairing's LT, then the derived one. */
     synchronized List<byte[]> secretsFor(String macId) {
         List<byte[]> out = new ArrayList<>();
-        if (macId == null || list.isRemoved(macId)) return out;
+        if (macId == null) return out;
+        // A code pairing is its own trust: removal deletes it, so one that exists was made (again) after any removal.
         String lt = store.get("lt:" + macId);
         if (lt != null) out.add(Base64.getDecoder().decode(lt));
         Member m = list.member(macId);
+        // Keyring secrets only between live members; a removed phone stops using them.
+        if (list.removed.contains(fingerprint(publicKey))) m = null;
         if (m != null) { try { byte[] s = pairSecret(identity, publicKey, m.key); if (s != null) out.add(s); } catch (Exception ignored) { } }
         return out;
     }

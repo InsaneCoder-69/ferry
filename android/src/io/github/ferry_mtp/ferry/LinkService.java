@@ -167,6 +167,7 @@ public class LinkService extends Service implements Link.Listener {
         new Thread(() -> {
             SharedPreferences pr = prefs(this);
             try {
+                l.keyring = keyring(this);
                 l.openUsb(p, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, Base64.decode(pr.getString("lt", ""), Base64.DEFAULT));
             } catch (Exception e) { FerryInput.log("usb: handshake failed: " + e); l.close(); usbLink = null; main.postDelayed(this::retryUsb, 2000); return; }
             FerryInput.log("usb: link up");
@@ -385,7 +386,8 @@ public class LinkService extends Service implements Link.Listener {
             if (link != null) link.close();          // unblocks the worker if a session is running
             worker.removeCallbacksAndMessages(null);
             pairPending = true;
-            worker.post(() -> { try { pair(host, code); } finally { pairPending = false; } });
+            // No code: ask the Mac to add this phone to its Ferry devices instead (device keyring).
+            worker.post(() -> { try { if (code == null || code.isEmpty()) join(host); else pair(host, code); } finally { pairPending = false; } });
         } else if (ACTION_SEND_TEXT.equals(a)) {
             String text = i.getStringExtra("text");
             if (text != null && !(i.getBooleanExtra("auto", false) && text.equals(lastClip))) {
@@ -420,6 +422,7 @@ public class LinkService extends Service implements Link.Listener {
 
     private void pair(String host, String code) {
         if (link != null) link.close();
+        Keyring kr = keyring(this);             // made (and the old pairing's secret filed under its Mac) before "lt" changes
         Link l = new Link();
         try {
             setStatus("Pairing with " + host + "…");
@@ -428,6 +431,7 @@ public class LinkService extends Service implements Link.Listener {
             if (oldMac != null && !oldMac.equals(l.macId)) Companion.forget(this);   // a different Mac: offer the new one
             prefs(this).edit().putString("lt", Base64.encodeToString(l.newSecret, Base64.NO_WRAP))
                     .putString("host", host).putString("macId", l.macId).putString("macName", l.macName).apply();
+            if (kr != null) kr.savePairing(l.macId, l.newSecret);
             Log.i(TAG, "paired with " + l.macName);
             session(l);
         } catch (Exception e) {
@@ -436,6 +440,94 @@ public class LinkService extends Service implements Link.Listener {
             l.close();
         }
         worker.post(this::connectLoop);
+    }
+
+    // ---------------------------------------------------------------- device keyring (ecosystem plan step 3)
+
+    private static Keyring keyringInstance;
+    /** This phone's device keyring (identity key + member list, in the "link" prefs); null if the key can't be made. */
+    static synchronized Keyring keyring(Context c) {
+        if (keyringInstance == null) try {
+            SharedPreferences p = prefs(c);
+            keyringInstance = new Keyring(new Keyring.Store() {
+                public String get(String k) { return p.getString(k, null); }
+                public void put(String k, String v) { if (v == null) p.edit().remove(k).apply(); else p.edit().putString(k, v).apply(); }
+            }, phoneIdOf(c), Build.MANUFACTURER + " " + Build.MODEL);
+        } catch (Exception e) { Log.w(TAG, "keyring unavailable: " + e); }
+        return keyringInstance;
+    }
+
+    /** No code: asks the Mac to add this phone to its Ferry devices; its person clicks Add when both show the same number. */
+    private void join(String host) { join(host, true); }
+    private void join(String host, boolean retry) {
+        if (link != null) link.close();
+        Keyring kr = keyring(this);
+        Link l = new Link();
+        try {
+            if (kr == null) throw new Exception("this phone can't make its device key");
+            setStatus("Asking the Mac to add this phone…");
+            l.join(host, kr, (sas, mac) -> setStatus("Click Add on " + mac + " if it shows " + sas.substring(0, 3) + " " + sas.substring(3) + "."));
+            String oldMac = prefs(this).getString("macId", null);
+            if (oldMac != null && !oldMac.equals(l.macId)) Companion.forget(this);   // a different Mac: offer the new one
+            prefs(this).edit().putString("lt", Base64.encodeToString(l.newSecret, Base64.NO_WRAP))
+                    .putString("host", host).putString("macId", l.macId).putString("macName", l.macName).apply();
+            FerryInput.log("keyring: " + l.macName + " added this phone to its Ferry devices");
+            setStatus("Added. Connecting to " + l.macName + "…");
+        } catch (Exception e) {
+            l.close();
+            if (retry && kr != null && "removed before: new key needed".equals(e.getMessage())) {
+                // This phone was removed once: it makes a new key and asks again (the person sees one ask).
+                try { kr.renew(); FerryInput.log("keyring: made a new key to join again"); join(host, false); return; }
+                catch (Exception e2) { Log.w(TAG, "renew failed", e2); }
+            }
+            Log.w(TAG, "join failed", e);
+            setStatus("Not added: " + e.getMessage());
+        } finally { l.close(); }
+        worker.post(this::connectLoop);
+    }
+
+    /** A Mac's list (on every session, and after each change). Merge it, answer when this phone knows more, and let go
+     *  of this phone's Mac if it was removed from the devices. */
+    private void keyringHeard(JSONObject m) {
+        Keyring k = keyring(this);
+        String text = m.optString("list");
+        Keyring.KList l = Keyring.KList.parse(text);
+        if (k == null || l == null) return;
+        if (k.merge(l)) FerryInput.log("keyring: " + k.list().live().size() + " devices now (version " + k.list().version() + ")");
+        // Removed once, then paired again with a code: a new key joins this phone to the devices again.
+        if (k.selfRemoved()) try { k.renew(); FerryInput.log("keyring: this phone was removed before; made a new key"); } catch (Exception e) { Log.w(TAG, "renew failed", e); }
+        if (!k.text().equals(text)) send(json("keyring").put2("list", k.text()));
+        SharedPreferences p = prefs(this);
+        String mac = p.getString("macId", null);
+        if (mac != null && k.list().isRemoved(mac)) {
+            String name = p.getString("macName", "Your Mac");
+            FerryInput.log("keyring: " + name + " was removed from the Ferry devices; forgetting it");
+            p.edit().remove("lt").remove("macId").remove("host").apply();
+            Companion.forget(this);
+            Link cur = link; if (cur != null) cur.close();
+            setStatus(name + " was removed from your Ferry devices. Pair or join it again to use it.");
+        }
+    }
+
+    /** The id of a Mac of this phone's devices named like that Bonjour service (not the current one), else null. */
+    private String familyMac(String serviceName) {
+        Keyring k = keyring(this);
+        if (k == null) return null;
+        String cur = prefs(this).getString("macId", "");
+        for (Keyring.Member m : k.list().live())
+            if (m.kind.equals("mac") && m.name.equals(serviceName) && !m.id.equals(cur) && !k.secretsFor(m.id).isEmpty()) return m.id;
+        return null;
+    }
+
+    /** Makes that Mac of the devices this phone's Mac (its own isn't answering). False if it isn't one. */
+    private boolean switchMac(String serviceName) {
+        String id = familyMac(serviceName);
+        Keyring k = keyring(this);
+        byte[] s = id == null || k == null ? null : k.homeSecret(id);
+        if (s == null) return false;
+        FerryInput.log("keyring: " + prefs(this).getString("macName", "this phone's Mac") + " isn't answering; using " + serviceName + " instead");
+        prefs(this).edit().putString("lt", Base64.encodeToString(s, Base64.NO_WRAP)).putString("macId", id).putString("macName", serviceName).apply();
+        return true;
     }
 
     /** Brings the link back whenever Android revives Ferry's process (after a force-stop, a crash or memory pressure). */
@@ -467,6 +559,7 @@ public class LinkService extends Service implements Link.Listener {
         try {
             // Retries while the Mac is away keep one calm line: no flicker between "Connecting…" and an error every few seconds.
             if (failingSince == 0) setStatus("Connecting to " + p.getString("macName", "Mac") + "…");
+            l.keyring = keyring(this);
             l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(p.getString("lt", ""), Base64.DEFAULT));
             backoff = 1000; macQuit = false; failingSince = 0;
             if (downAtElapsed != 0 && failedTries > 0) {
@@ -484,7 +577,9 @@ public class LinkService extends Service implements Link.Listener {
                 FerryInput.log("reconnect: first try failed: " + e + "; battery: " + batteryState());
             }
             if (failingSince == 0) failingSince = SystemClock.elapsedRealtime();
-            setStatus("Not connected to " + p.getString("macName", "your Mac") + ". It connects when they're on the same Wi-Fi or plugged in.");
+            setStatus(String.valueOf(e.getMessage()).contains("removed from your Ferry devices")
+                    ? "This phone was removed from your Ferry devices. Pair or join again to use it."
+                    : "Not connected to " + p.getString("macName", "your Mac") + ". It connects when they're on the same Wi-Fi or plugged in.");
             startDiscovery();
         }
         // The Mac's wake packet, a Wi-Fi change and Bonjour all reconnect at once, so a long wait only saves battery.
@@ -598,12 +693,14 @@ public class LinkService extends Service implements Link.Listener {
         String macName = prefs(this).getString("macName", "");
         discovery = new NsdManager.DiscoveryListener() {
             public void onServiceFound(NsdServiceInfo s) {
-                if (!s.getServiceName().equals(macName)) return;
+                if (!s.getServiceName().equals(macName) && familyMac(s.getServiceName()) == null) return;
                 nsd.resolveService(s, new NsdManager.ResolveListener() {
                     public void onResolveFailed(NsdServiceInfo s, int e) { }
                     public void onServiceResolved(NsdServiceInfo s) {
                         String h = pickHost(s);
-                        Log.i(TAG, "found " + macName + " at " + h);
+                        // Another Mac of this phone's Ferry devices while its own isn't answering: use that one.
+                        if (!s.getServiceName().equals(macName) && !switchMac(s.getServiceName())) return;
+                        Log.i(TAG, "found " + s.getServiceName() + " at " + h);
                         prefs(LinkService.this).edit().putString("host", h).apply();
                         backoff = 1000;
                         worker.removeCallbacksAndMessages(null);
@@ -658,6 +755,8 @@ public class LinkService extends Service implements Link.Listener {
         }
         switch (t) {
             case "welcome": break;
+            case "keyring": keyringHeard(m); break;
+            case "keyring_log": { Keyring k = keyring(this); if (k != null) send(json("keyring_log").put2("lines", new org.json.JSONArray(k.describe()))); break; }
             case "clip":
                 String text = m.optString("text");
                 lastClip = text;
@@ -1434,8 +1533,9 @@ public class LinkService extends Service implements Link.Listener {
 
     // ---------------------------------------------------------------- helpers
 
-    private String phoneId() {
-        SharedPreferences p = prefs(this);
+    private String phoneId() { return phoneIdOf(this); }
+    static String phoneIdOf(Context c) {
+        SharedPreferences p = prefs(c);
         String id = p.getString("phoneId", null);
         if (id == null) { id = UUID.randomUUID().toString(); p.edit().putString("phoneId", id).apply(); }
         return id;

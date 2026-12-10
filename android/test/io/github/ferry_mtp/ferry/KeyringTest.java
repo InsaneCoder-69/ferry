@@ -71,6 +71,23 @@ public final class KeyringTest {
         x.merge(rm); y.merge(Keyring.KList.parse(k1.text()));
         check(x.text().equals(y.text()) && x.digest().equals(y.digest()), "merge order doesn't matter");
 
+        // Removed, then paired again with a code: the code pairing works, and a new key joins the phone again.
+        Map<String, String> p3 = new HashMap<>();
+        Keyring k3 = new Keyring(mem(p3), "phone-3", "Pixel 3");
+        byte[] oldKey = k3.publicKey();
+        Keyring.KList gone = Keyring.KList.parse(k3.text()); gone.add(new Keyring.Member(alicePub, "mac-1", "MacBook Air", "mac"));
+        gone.removed.add(Keyring.fingerprint(oldKey));
+        k3.savePairing("mac-1", new byte[32]);
+        check(k3.merge(gone) && k3.selfRemoved() && k3.secretsFor("mac-1").size() == 1, "a removed phone keeps only a fresh code pairing");
+        k3.renew();
+        check(!k3.selfRemoved() && !java.util.Arrays.equals(oldKey, k3.publicKey()) && k3.list().member("phone-3") != null
+                && k3.secretsFor("mac-1").size() == 2, "a new key makes it a member again");
+        Keyring k3b = new Keyring(mem(p3), "phone-3", "Pixel 3");
+        check(java.util.Arrays.equals(k3b.publicKey(), k3.publicKey()), "the new key is the one kept");
+        // A Mac removed elsewhere loses its code pairing on this phone too.
+        Keyring.KList macGone = k3.list(); macGone.removed.add(Keyring.fingerprint(alicePub));
+        check(k3.merge(macGone) && p3.get("lt:mac-1") == null && k3.secretsFor("mac-1").isEmpty(), "removing a Mac drops its code pairing");
+
         if (bad > 0) System.exit(1);
         System.out.println("KeyringTest: " + ok + " checks passed (matches the Mac's vectors)");
     }

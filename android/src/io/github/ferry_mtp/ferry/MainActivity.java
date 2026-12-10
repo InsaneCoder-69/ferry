@@ -107,6 +107,9 @@ public class MainActivity extends Activity {
         host = new EditText(this); host.setHint("Or type the Mac's IP address"); host.setInputType(InputType.TYPE_CLASS_PHONE); pairBox.addView(host);
         code = new EditText(this); code.setHint("6-digit code"); code.setInputType(InputType.TYPE_CLASS_NUMBER); pairBox.addView(code);
         pairBox.addView(button("Pair", v -> pair(host.getText().toString().trim())));
+        // Device keyring: no code; the Mac asks its person to confirm with the number shown here.
+        pairBox.addView(label("No code? Tap the Mac, then Join. Click Add on the Mac when both show the same number."));
+        pairBox.addView(button("Join without a code", v -> join(host.getText().toString().trim())));
         pairBox.setVisibility(LinkService.isPaired(this) ? View.GONE : View.VISIBLE);
         // Not paired yet: nothing else here works, so pairing comes first, right under the status card.
         if (LinkService.isPaired(this)) col.addView(pairBox); else col.addView(pairBox, col.indexOfChild(card) + 1);
@@ -402,6 +405,12 @@ public class MainActivity extends Activity {
         if (h.isEmpty() || c.length() != 6) { status.setText("Pick a Mac (or type its IP) and enter the 6-digit code."); return; }
         startForegroundService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_PAIR).putExtra("host", h).putExtra("code", c));
         status.setText("Pairing…");
+    }
+
+    private void join(String h) {
+        if (h.isEmpty()) { status.setText("Pick a Mac (or type its IP) first."); return; }
+        startForegroundService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_PAIR).putExtra("host", h));
+        status.setText("Asking the Mac…");
     }
 
     private void discover() {

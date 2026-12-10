@@ -131,7 +131,7 @@ public final class Keyring: PairStore {
     public let legacy: LegacyPairStore?
     private let url: URL?
     private let lock = NSLock()
-    private let identity: Curve25519.KeyAgreement.PrivateKey
+    private var identity: Curve25519.KeyAgreement.PrivateKey
     private var _list = KeyringList()
     /// After every change (on the thread that made it): the device ids that just lost access (may be empty).
     public var onChange: ((_ removedIds: [String]) -> Void)?
@@ -153,9 +153,19 @@ public final class Keyring: PairStore {
         lock.withLock { write() }
     }
 
-    public var publicKey: Data { identity.publicKey.rawRepresentation }
+    public var publicKey: Data { lock.withLock { identity.publicKey.rawRepresentation } }
     public var list: KeyringList { lock.withLock { _list } }
     public var fingerprint: String { Keyring.fingerprint(publicKey) }
+
+    /// A new identity key, for a device that was removed and is joining again (its old key stays removed everywhere).
+    public func renew() {
+        lock.withLock {
+            identity = Curve25519.KeyAgreement.PrivateKey()
+            _list.add(KeyringMember(key: identity.publicKey.rawRepresentation, id: selfId, name: selfName, kind: selfKind))
+            write()
+        }
+        linkLog("keyring: this device made a new key (\(fingerprint.prefix(8))); its old one stays removed")
+    }
 
     // MARK: secrets (PairStore)
 
@@ -164,15 +174,28 @@ public final class Keyring: PairStore {
 
     /// Every secret this device may share with that one, preferred first (a client tries each against the server's tag).
     public func secrets(for id: String) -> [Data] {
-        let (m, removed) = lock.withLock { (_list.member(id: id), _list.isRemoved(id: id)) }
-        if removed { return [] }
+        let (m, me, meRemoved) = lock.withLock { (_list.member(id: id), identity, selfRemovedLocked) }
         var out: [Data] = []
+        // A code pairing is its own trust: removal deletes it, so one that exists was made (again) after any removal.
         if let lt = legacy?.secret(for: id) { out.append(lt) }
-        if let m, id != selfId, let s = Keyring.pairSecret(own: identity, peer: m.key) { out.append(s) }
+        // Keyring secrets only between live members; a removed device stops using them.
+        if let m, id != selfId, !meRemoved, let s = Keyring.pairSecret(own: me, peer: m.key) { out.append(s) }
         return out
     }
 
     public func save(phoneId: String, name: String, secret: Data) { legacy?.save(phoneId: phoneId, name: name, secret: secret) }
+
+    /** The secret with a Mac that was just removed, used once to tell it so (it then tells its phones and stops). */
+    public func farewellSecrets(for id: String) -> [Data] {
+        let m: KeyringMember? = lock.withLock { _list.members.values.filter { $0.id == id && $0.kind == "mac" }.max { $0.fingerprint < $1.fingerprint } }
+        guard let m, id != selfId, let s = Keyring.pairSecret(own: lock.withLock({ identity }), peer: m.key) else { return [] }
+        return [s]
+    }
+
+    /// Macs that were removed (to be told once, see farewellSecrets).
+    public var removedMacs: [KeyringMember] {
+        lock.withLock { _list.members.values.filter { $0.kind == "mac" && $0.id != selfId && _list.removed.contains($0.fingerprint) && _list.member(id: $0.id) == nil } }
+    }
 
     // MARK: changes
 
@@ -224,7 +247,8 @@ public final class Keyring: PairStore {
     public func isRemoved(id: String) -> Bool { lock.withLock { _list.isRemoved(id: id) } }
 
     /// This device was removed by another member (it can still talk to code-paired phones that have not heard).
-    public var selfRemoved: Bool { lock.withLock { _list.removed.contains(Keyring.fingerprint(identity.publicKey.rawRepresentation)) } }
+    public var selfRemoved: Bool { lock.withLock { selfRemovedLocked } }
+    private var selfRemovedLocked: Bool { _list.removed.contains(Keyring.fingerprint(identity.publicKey.rawRepresentation)) }
 
     /// Lines for the "keyring" test hook: never secrets, only ids, names, kinds and short fingerprints.
     public func describe() -> [String] {
@@ -252,7 +276,7 @@ public final class Keyring: PairStore {
     /// Caller holds lock.
     private func write() {
         guard let url else { return }
-        let o = ["identity": identity.rawRepresentation.base64EncodedString(), "list": _list.text]
+        let o = ["identity": identity.rawRepresentation.base64EncodedString(), "list": _list.text]   // caller holds lock
         if let d = try? JSONSerialization.data(withJSONObject: o) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? d.write(to: url, options: .atomic)
