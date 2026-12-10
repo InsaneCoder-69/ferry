@@ -971,7 +971,7 @@ public class LinkService extends Service implements Link.Listener {
                 .setContentTitle(prefs(this).getString("macName", "Your Mac") + " wants to show your screen")
                 .setContentText("Tap to choose whether to share it").setContentIntent(pi).setAutoCancel(true)
                 .setTimeoutAfter(60_000).build());
-        openFromBackground(ask, MIRROR_ASK);
+        if (!openFromBackground(ask, MIRROR_ASK)) send(json("mirror_state").put2("state", "asking").put2("via", "notification"));
     }
 
     static final int WIFI_ADD = 107;
@@ -1008,8 +1008,19 @@ public class LinkService extends Service implements Link.Listener {
     }
     static final int FILES_ASK = 106;
 
-    void openFromBackground(Intent ask, int notifId) {
-        if (!android.provider.Settings.canDrawOverlays(this)) { Log.i(TAG, "consent via the notification (no overlay permission)"); return; }
+    /** Opens a screen from the background where Android allows it; false when only the notification can do it. */
+    boolean openFromBackground(Intent ask, int notifId) {
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            // An app whose accessibility service is on ("Ferry: use from Mac") may open screens from the background
+            // (Android's exemption for system-bound services), so the one switch is enough on a new phone.
+            if (FerryInput.on()) {
+                try { startActivity(ask); getSystemService(NotificationManager.class).cancel(notifId);
+                      FerryInput.log("opened " + ask.getAction() + " from the background via the control switch"); return true; }
+                catch (Exception e) { FerryInput.log("background open via the control switch failed: " + e); }
+            }
+            FerryInput.log("asked via a notification (no overlay permission" + (FerryInput.on() ? "" : ", control switch off") + ")");
+            return false;
+        }
         // Since Android 15 the overlay exemption from background-start limits needs a visible overlay window,
         // so show a 1-pixel transparent one for as long as it takes to open the consent screen.
         android.view.WindowManager wm = getSystemService(android.view.WindowManager.class);
@@ -1019,13 +1030,14 @@ public class LinkService extends Service implements Link.Listener {
                 android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                 android.graphics.PixelFormat.TRANSLUCENT);
         lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
-        try { wm.addView(dot, lp); } catch (Exception e) { Log.w(TAG, "mirror: overlay failed: " + e); return; }
+        try { wm.addView(dot, lp); } catch (Exception e) { Log.w(TAG, "mirror: overlay failed: " + e); return false; }
         main.postDelayed(() -> {
             try { startActivity(ask); Log.i(TAG, "mirror: consent screen opened directly");
                   getSystemService(NotificationManager.class).cancel(notifId); }
             catch (Exception e) { Log.i(TAG, "mirror: direct open failed (" + e + ")"); }
             main.postDelayed(() -> { try { wm.removeView(dot); } catch (Exception ignored) { } }, 1500);
         }, 150);
+        return true;
     }
     static final int MIRROR_ASK = 103;
 
