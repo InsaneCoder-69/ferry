@@ -31,8 +31,12 @@ public class SmsReceiver extends BroadcastReceiver {
         if (code == null) return;
         LinkService s = LinkService.instance;
         Log.i(LinkService.TAG, "sms: one-time code found (" + code.length() + " digits)" + (s == null ? ", no link" : ""));
+        codeAt = android.os.SystemClock.elapsedRealtime();
         if (s != null) s.send(LinkService.json("otp").put2("code", code).put2("from", parts[0].getDisplayOriginatingAddress()));
     }
+
+    /** When the last code was sent to the Mac (elapsedRealtime), so its hidden notification copy can be dropped. */
+    static volatile long codeAt;
 
     static String findCode(String body) {
         Matcher h = HINT.matcher(body);

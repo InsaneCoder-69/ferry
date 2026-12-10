@@ -66,6 +66,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Notification key -> content already shown on the Mac. Kept across launches, or every restart re-banners everything.
     /// The last one-time code bannered, so the SMS path and the notification path show it once.
     private var lastCode: (code: String, at: Date)?
+    /// Notifications replied to from this Mac, so the app's own "you replied" update doesn't banner.
+    private var repliedAt: [String: Date] = [:]
     var shown: [String: String] = UserDefaults.standard.dictionary(forKey: "shownNotifs") as? [String: String] ?? [:] {
         didSet {
             if shown.count > 400 { shown = Dictionary(uniqueKeysWithValues: shown.prefix(300).map { ($0.key, $0.value) }) }
@@ -741,6 +743,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let sig = [c.title, c.body].joined(separator: "\u{1F}")
             if shown[key] == sig { return }
             shown[key] = sig
+            // The conversation updating with the reply just sent from this Mac: not news.
+            if let at = repliedAt[key], Date().timeIntervalSince(at) < 15 { repliedAt[key] = nil; linkLog("notification update after a reply: no banner"); return }
             // On reconnect the phone resends its whole shade: only what arrived in the last few minutes is news.
             if m["resend"] as? Bool == true, let when = (m["when"] as? NSNumber)?.doubleValue,
                Date().timeIntervalSince1970 * 1000 - when > 5 * 60 * 1000 { return }
@@ -1672,7 +1676,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c.hasPrefix("sendfile:") { send(file: URL(fileURLWithPath: String(c.dropFirst(9)))) }
             else if c.hasPrefix("reply:") {           // reply:<key>##<text>, as the notification's Reply button does
                 let kv = String(c.dropFirst(6)).components(separatedBy: "##")
-                if kv.count == 2 { session?.send(["t": "reply", "key": kv[0], "text": kv[1]]) }
+                if kv.count == 2 { repliedAt[kv[0]] = Date(); session?.send(["t": "reply", "key": kv[0], "text": kv[1]]) }
             }
             else if c.hasPrefix("dismiss:") { session?.send(["t": "dismiss", "key": String(c.dropFirst(8))]) }
             else if c == "state" {
@@ -2157,6 +2161,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let id = r.notification.request.identifier
         if let key = r.notification.request.content.userInfo["key"] as? String {
             if let t = r as? UNTextInputNotificationResponse, r.actionIdentifier == "REPLY" {
+                repliedAt[key] = Date()
                 session?.send(["t": "reply", "key": key, "text": t.userText])
             } else if r.actionIdentifier == UNNotificationDismissActionIdentifier {
                 session?.send(["t": "dismiss", "key": key])
