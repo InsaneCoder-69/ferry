@@ -131,15 +131,25 @@ public final class Session {
     /// (phones from 0.4.109 put their clock in each pong).
     private var phoneClockOffsetUs: Int64?
     private var pingSentUs: UInt64 = 0
+    /// Each ping carries a number the phone (0.4.114+) echoes in its pong: a clock sample is taken only from the pong
+    /// that answers the newest ping, never from a late answer to an older one (on the cable pings go every second).
+    /// Older phones echo nothing: their pongs keep the link alive but give no clock samples. All on server.queue.
+    private var pingSeq = 0
     private var clockSamples: [(rtt: UInt64, offset: Int64)] = []      // the last few pongs; the quickest one wins
     /// Match clocks afresh now (Phone Screen opening): a few quick pings, as the phone's clock pauses while it sleeps.
     public func matchClocks() {
         server.queue.async {
             self.clockSamples.removeAll()
-            for k in 0..<4 { self.server.queue.asyncAfter(deadline: .now() + 0.6 * Double(k)) { self.pingSentUs = Self.nowUs(); self.sealAndWrite(Data([1]) + self.encode(["t": "ping"])) } }
+            for k in 0..<4 { self.server.queue.asyncAfter(deadline: .now() + 0.6 * Double(k)) { self.ping() } }
         }
     }
     private static func nowUs() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1000 }
+    /// On server.queue.
+    private func ping() {
+        pingSeq += 1
+        pingSentUs = Self.nowUs()
+        sealAndWrite(Data([1]) + encode(["t": "ping", "seq": pingSeq]))
+    }
     public var onClose: ((String) -> Void)?
 
     init(transport: LinkTransport, server: LinkServer) { self.conn = transport; self.server = server }
@@ -331,7 +341,8 @@ public final class Session {
                 switch p.first {
                 case 1: if let m = self.json(p.dropFirst()) {
                     let t = m["t"] as? String
-                    if t == "pong", let phone = (m["now"] as? NSNumber)?.int64Value, self.pingSentUs != 0 {
+                    if t == "pong", let phone = (m["now"] as? NSNumber)?.int64Value, self.pingSentUs != 0,
+                       (m["seq"] as? NSNumber)?.intValue == self.pingSeq {
                         let back = Self.nowUs(), rtt = back - self.pingSentUs
                         self.pingSentUs = 0
                         self.clockSamples.append((rtt, phone - Int64(back - rtt / 2)))
@@ -364,8 +375,7 @@ public final class Session {
         t.setEventHandler { [weak self] in
             guard let self else { return }
             if Date().timeIntervalSince(self.lastRx) > 30 { return self.close("timeout") }
-            self.pingSentUs = Self.nowUs()
-            self.send(["t": "ping"])
+            self.ping()
         }
         t.resume(); timer = t
     }

@@ -133,7 +133,10 @@ final class Link {
                     if (lastPing != 0 && now - lastPing < 2500) fastPings = true;
                     lastPing = now;
                     // lets the Mac see we're here; "now" (the clock video frames are stamped with) lets it time each frame
-                    send(new JSONObject().put("t", "pong").put("now", System.nanoTime() / 1000));
+                    // "seq" echoes the ping's number so the Mac pairs each pong with its own ping (Macs without it send none)
+                    JSONObject pong = new JSONObject().put("t", "pong").put("now", System.nanoTime() / 1000);
+                    if (m.has("seq")) pong.put("seq", m.optLong("seq"));
+                    send(pong);
                 }
                 else l.onMessage(m);
             } else if (p[0] == 2 && p.length >= 5) {

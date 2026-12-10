@@ -1,4 +1,5 @@
 import AppKit
+import LinkCore
 
 /// The phone's text message conversations: read and reply from the Mac. Everything is fetched while the window is
 /// open and kept only in memory.
@@ -144,7 +145,21 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         if let c = current { send(["t": "sms_messages", "thread": c.id, "n": 80]) }
     }
 
-    func sent(ok: Bool, error: String?) {
+    /// The text waiting for its sms_result, and the 30 s give-up. A text given up on that is sent after all is reported
+    /// as such and taken out of the field, so pressing Send again can't send it twice.
+    private var pendingId: Int?, pendingText = "", pendingGiveUp: DispatchWorkItem?
+    private var gaveUp: [Int: String] = [:]
+
+    func sent(id: Int?, ok: Bool, error: String?) {
+        if let id, id != pendingId, let text = gaveUp.removeValue(forKey: id) {
+            guard ok else { return }          // still not sent: the "Not sent" already showing is true
+            if field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) == text { field.stringValue = "" }
+            status.stringValue = "The earlier text was sent after all"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.changed() }
+            return
+        }
+        if let id, let p = pendingId, id != p { return }      // not the text this window waits for
+        pendingGiveUp?.cancel(); pendingGiveUp = nil; pendingId = nil
         sendButton.isEnabled = true
         if ok { field.stringValue = ""; status.stringValue = "Sent"; DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.changed() } }
         else { status.stringValue = "Not sent: \(error ?? "the phone couldn't send it")" }
@@ -234,7 +249,20 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         guard !text.isEmpty, let to = current?.addr ?? newTo, !to.isEmpty else { return }
         sendButton.isEnabled = false
         status.stringValue = "Sending…"
-        send(["t": "sms_send", "to": to, "text": text, "id": Int.random(in: 1...1_000_000), "thread": current?.id ?? 0])
+        let id = Int.random(in: 1...1_000_000)
+        pendingGiveUp?.cancel()
+        pendingId = id; pendingText = text
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingId == id else { return }
+            self.pendingId = nil; self.pendingGiveUp = nil
+            self.gaveUp[id] = self.pendingText
+            self.status.stringValue = "Not sent: the phone didn't answer. Try again."
+            self.sendButton.isEnabled = true
+            linkLog("messages: no answer from the phone for 30 s about a text; Send is enabled again")
+        }
+        pendingGiveUp = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: w)
+        send(["t": "sms_send", "to": to, "text": text, "id": id, "thread": current?.id ?? 0])
     }
 
     // MARK: table
