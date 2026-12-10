@@ -216,6 +216,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     private func usbTick() {
         guard usbLinkOn, hasPairedPhone, !sleeping, !usbBusy, Date() > usbNextTry else { return }
+        // Test switch on (a second, Wi-Fi-only test phone): leave the cable and whatever phone is on it completely alone.
+        if soloPhone != nil { return }
         // The phone is turning USB tethering on (its USB re-enumerates, briefly in other modes): switching the cable
         // now would fight it. And while Wired Internet runs, the cable is the internet's, not the link's.
         if Date() < tetherHoldUntil { return }
@@ -502,7 +504,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     // MARK: session
 
     /// Test only (`solo:<phone id>`): while set, other phones are told the Mac quit, so a second test phone keeps the link.
-    var soloPhone: String?
+    /// Kept across relaunches (a redeploy mid-test must not let the real phone back in and update it); `solo:off` clears it.
+    var soloPhone: String? = UserDefaults.standard.string(forKey: "testSolo") {
+        didSet { UserDefaults.standard.set(soloPhone, forKey: "testSolo") }
+    }
 
     func attach(_ s: Session) {
         if let only = soloPhone, s.peerId != only {

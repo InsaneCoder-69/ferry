@@ -28,6 +28,8 @@ public enum OpCode {
 
 public enum ResponseCode {
     public static let ok: UInt16 = 0x2001
+    /// Ferry's own code (vendor range): the phone hasn't allowed All files access, so Phone Files over the link waits.
+    public static let ferryNeedsFileAccess: UInt16 = 0xAF01
     public static let sessionAlreadyOpen: UInt16 = 0x201E
 
     public static func name(_ c: UInt16) -> String {
@@ -52,6 +54,7 @@ public enum ResponseCode {
         case 0x201D: return "invalid parameter"
         case 0x201E: return "session already open"
         case 0x201F: return "transaction cancelled"
+        case 0xAF01: return "file access not allowed on the phone"
         case 0xA801: return "invalid object property code"
         case 0xA802: return "invalid object property format"
         case 0xA803: return "invalid object property value"
@@ -128,6 +131,7 @@ public enum MTPError: Error, CustomStringConvertible, Equatable {
         case .noStorage: return "The phone shows no storage. Unlock it and keep the screen on."
         case .timeout: return "The phone stopped responding."
         case .usb(let s): return "USB error: \(s)"
+        case .response(_, 0xAF01): return "On the phone, tap Ferry's notification \"Let your Mac see this phone's files\" and turn on \"Allow access to manage all files\". The files appear here by themselves."
         case .response(let op, let code): return String(format: "Phone refused operation 0x%04X: %@", op, ResponseCode.name(code))
         case .protocolError(let s): return "Protocol error: \(s)"
         case .notFound(let p): return "Not found: \(p)"

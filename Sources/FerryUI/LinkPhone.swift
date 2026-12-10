@@ -12,6 +12,7 @@ final class LinkPhone: MTPTransport {
     private let fs: FsClient
     private let name: String
     private let onNeedsPermission: () -> Void
+    private var permissionLoggedAt = Date.distantPast
     private static let storageID: UInt32 = 0x0001_0001
 
     private struct Entry { var path: String; var folder: Bool; var size: UInt64; var mtime: Date; var parent: UInt32 }
@@ -153,8 +154,12 @@ final class LinkPhone: MTPTransport {
         }
         func param(_ i: Int) -> UInt32 { i < p.count ? p[i] : 0 }
         func fail(_ e: Error) {
+            if "\(e)" == "needs_permission" {
+                // Retried every few seconds until the person allows it on the phone: one log line a minute is enough.
+                if Date().timeIntervalSince(permissionLoggedAt) > 60 { permissionLoggedAt = Date(); linkLog("phone files: the phone hasn't allowed file access yet") }
+                onNeedsPermission(); return err(ResponseCode.ferryNeedsFileAccess)
+            }
             linkLog("phone files: \(MTPKitName(op)) failed: \(e)")
-            if "\(e)" == "needs_permission" { onNeedsPermission(); return err(0x2019) }   // device busy
             err(0x2002)
         }
 
