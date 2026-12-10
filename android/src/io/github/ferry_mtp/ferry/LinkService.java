@@ -72,6 +72,47 @@ public class LinkService extends Service implements Link.Listener {
     private int backoff = 1000;
     /** When connecting started failing (0 while connected or on the first try). */
     private long failingSince;
+    // ---- staying reachable while the phone sleeps (3.25) ----
+    // Overnight the link once stayed down 92 min with the phone locked on battery, the Mac awake and calling it every
+    // 20 s. The phone logged nothing, and its retry timer (a Handler) does not run while the CPU sleeps. Now an alarm
+    // that fires in Doze retries too, and network, Doze and blocking changes are logged for the Mac to read.
+    private static final String ACTION_RETRY = "io.github.ferry_mtp.ferry.RETRY";
+    private android.app.PendingIntent retryAlarm;
+    private int failedTries;
+    private long downAtElapsed, downAtUptime;
+    private boolean linkDown() { Link l = link; return l == null || l.closed; }
+    private android.os.PowerManager.WakeLock tryWake;
+    private int alarmTries;
+    private boolean blockedNow;
+    /** Try the Mac now, holding the CPU awake for the one try. A real change (screen on, charger, Doze ended, network
+     *  back) starts the backoff over; the sleep-proof alarm only makes the next try happen, with no reset. */
+    private void reconnectNow(String why, boolean fresh) {
+        if (!isPaired(this) || !linkDown()) return;
+        if (!fresh) alarmTries++;
+        if (tryWake == null) { tryWake = getSystemService(android.os.PowerManager.class).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ferry:reconnect"); tryWake.setReferenceCounted(false); }
+        tryWake.acquire(20_000);
+        if (fresh) { backoff = 1000; macQuit = false; lastDiscovery = 0; }
+        worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop);
+    }
+    private void releaseTryWake() { android.os.PowerManager.WakeLock w = tryWake; if (w != null && w.isHeld()) w.release(); }
+    private void scheduleRetryAlarm(long inMs) {
+        if (retryAlarm == null) retryAlarm = android.app.PendingIntent.getBroadcast(this, 7, new Intent(ACTION_RETRY).setPackage(getPackageName()),
+                android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+        // Inexact and allowed in Doze: needs no permission (Android spaces these out to about one per 9 min in deep Doze).
+        getSystemService(android.app.AlarmManager.class).setAndAllowWhileIdle(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + inMs, retryAlarm);
+    }
+    private void cancelRetryAlarm() { if (retryAlarm != null) getSystemService(android.app.AlarmManager.class).cancel(retryAlarm); }
+    private String batteryState() {
+        try {
+            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+            int bucket = getSystemService(android.app.usage.UsageStatsManager.class).getAppStandbyBucket();
+            return (pm.isIgnoringBatteryOptimizations(getPackageName()) ? "unrestricted" : "optimised")
+                    + (am.isBackgroundRestricted() ? ", background restricted" : "") + ", standby bucket " + bucket
+                    + (pm.isPowerSaveMode() ? ", battery saver on" : "");
+        } catch (Exception e) { return "unknown (" + e + ")"; }
+    }
     private int statusRedraws;
     private volatile boolean stopNow;
     private volatile Link usbLink;
@@ -174,6 +215,7 @@ public class LinkService extends Service implements Link.Listener {
         HandlerThread t = new HandlerThread("link"); t.start();
         worker = new Handler(t.getLooper());
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        fs.start();
         // USB as the phone sees it, sent to the Mac's log when it changes (to explain a cable that drops).
         registerReceiver(new android.content.BroadcastReceiver() {
             String last = "";
@@ -209,13 +251,39 @@ public class LinkService extends Service implements Link.Listener {
         getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(android.net.Network n) {
                 Log.i(TAG, "network available");
+                if (linkDown() && downAtElapsed != 0) FerryInput.log("network: back", true);
                 if (link == null || link.closed) { backoff = 1000; macQuit = false; lastDiscovery = 0; worker.removeCallbacksAndMessages(null); worker.post(LinkService.this::connectLoop); }
+            }
+            @Override public void onBlockedStatusChanged(android.net.Network n, boolean blocked) {
+                if (blocked == blockedNow) return;
+                blockedNow = blocked;
+                FerryInput.log("network: Android " + (blocked ? "blocked" : "unblocked") + " Ferry's network", true);
+                if (!blocked) reconnectNow("network unblocked", true);
             }
             @Override public void onLost(android.net.Network n) {
                 Log.i(TAG, "network lost");
+                FerryInput.log("network: lost" + (linkDown() ? "" : " (the link was up)"), true);
                 Link l = link; if (l != null) l.close();
             }
         });
+        registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) { if (linkDown()) reconnectNow("timer", false); }
+        }, new IntentFilter(ACTION_RETRY), RECEIVER_NOT_EXPORTED);
+        IntentFilter pf = new IntentFilter(android.os.PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
+        pf.addAction(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED); pf.addAction(Intent.ACTION_POWER_CONNECTED);
+        registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+                String a = String.valueOf(i.getAction());
+                if (a.equals(android.os.PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)) {
+                    boolean idle = pm.isDeviceIdleMode();
+                    FerryInput.log("doze: " + (idle ? "on" : "off") + (linkDown() ? " (link down)" : ""), true);
+                    if (!idle) reconnectNow("Doze ended", true);
+                } else if (a.equals(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)) {
+                    FerryInput.log("battery saver: " + (pm.isPowerSaveMode() ? "on" : "off"), true);
+                } else reconnectNow("charger plugged in", true);
+            }
+        }, pf, RECEIVER_EXPORTED);
         main.postDelayed(this::keepalive, 25_000);
         main.postDelayed(this::cableWatch, 1000);
         startWakeListener();
@@ -368,10 +436,20 @@ public class LinkService extends Service implements Link.Listener {
             if (failingSince == 0) setStatus("Connecting to " + p.getString("macName", "Mac") + "…");
             l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(p.getString("lt", ""), Base64.DEFAULT));
             backoff = 1000; macQuit = false; failingSince = 0;
+            if (downAtElapsed != 0 && failedTries > 0) {
+                long down = SystemClock.elapsedRealtime() - downAtElapsed, awake = SystemClock.uptimeMillis() - downAtUptime;
+                FerryInput.log("reconnect: back after " + down / 60_000 + " min and " + failedTries + " failed tries (" + alarmTries
+                        + " woken by the sleep-proof timer); the phone slept " + Math.max(0, down - awake) / 60_000 + " min of it");
+            }
+            releaseTryWake();
             session(l);
         } catch (Exception e) {
             Log.w(TAG, "connect to " + host + " failed: " + e);
             l.close();
+            if (failedTries++ == 0) {
+                downAtElapsed = SystemClock.elapsedRealtime(); downAtUptime = SystemClock.uptimeMillis();
+                FerryInput.log("reconnect: first try failed: " + e + "; battery: " + batteryState());
+            }
             if (failingSince == 0) failingSince = SystemClock.elapsedRealtime();
             setStatus("Not connected to " + p.getString("macName", "your Mac") + ". It connects when they're on the same Wi-Fi or plugged in.");
             startDiscovery();
@@ -380,12 +458,16 @@ public class LinkService extends Service implements Link.Listener {
         boolean longAway = failingSince != 0 && SystemClock.elapsedRealtime() - failingSince > 2 * 60_000;
         backoff = Math.min(backoff * 2, macQuit || longAway ? 60_000 : 10_000);
         worker.postDelayed(this::connectLoop, backoff);
+        // While the Mac stays away the alarm spaces out to 5 min; the wake packet, Wi-Fi and Bonjour still connect at once.
+        if (linkDown()) scheduleRetryAlarm(longAway ? 5 * 60_000 : Math.max(backoff, 30_000));
+        releaseTryWake();
     }
 
     /** Runs an open session on the worker thread until it ends. */
     private void session(Link l) {
         link = l;
         failingSince = 0;            // also for a cable session, which doesn't go through connectLoop
+        failedTries = 0; alarmTries = 0; downAtElapsed = 0; cancelRetryAlarm(); releaseTryWake();
         if (statusRedraws > 0) FerryInput.log("status: connection notification redrawn " + statusRedraws + " times since the last session");
         statusRedraws = 0;
         stopDiscovery();
@@ -400,7 +482,7 @@ public class LinkService extends Service implements Link.Listener {
         NotifListener.resendActive();
         FerryInput.log("setup: restricted settings " + (restrictedSettings(this) ? "still needed" : "allowed") + ", control service "
                 + (FerryInput.on() ? "on" : FerryInput.switchedOn(this) ? "not running (its switch in Settings is still on)"
-                   : "off (its switch in Settings is off)"));
+                   : "off (its switch in Settings is off)") + "; battery: " + batteryState());
         Crashes.report();
         sendLock();
         if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
@@ -928,6 +1010,7 @@ public class LinkService extends Service implements Link.Listener {
             if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) { MirrorService ms = MirrorService.instance; if (ms != null) ms.screenWentOff(); }
             boolean unlocked = Intent.ACTION_USER_PRESENT.equals(i.getAction()) || (Intent.ACTION_SCREEN_ON.equals(i.getAction())
                     && !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked());
+            if (Intent.ACTION_SCREEN_ON.equals(i.getAction()) || unlocked) reconnectNow("screen on", true);
             if (unlocked) {
                 MirrorService ms = MirrorService.instance;
                 if (ms != null) ms.requestKeyframe();
@@ -1076,7 +1159,12 @@ public class LinkService extends Service implements Link.Listener {
                 try { Thread.sleep(500); } catch (InterruptedException e) { return; }
                 l = link;
             }
-            if (l == null || l.closed || l == cutFrom) { if (attempt > 0) FerryInput.log("file to Mac: gave up, the Mac was not back in 2 minutes", true); return; }
+            if (l == null || l.closed || l == cutFrom) {
+                FerryInput.log("file to Mac: gave up on " + name + ", the Mac was not " + (attempt > 0 ? "back" : "connected") + " within 2 minutes", true);
+                // The person shared it and waited: say so on the phone instead of ending silently.
+                event(90, "Not sent: " + name, "Your Mac wasn't connected. Share it again when the Mac is nearby and awake.", null);
+                return;
+            }
             String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt);
             if (cut == null) return;
             cutFrom = l;

@@ -26,7 +26,10 @@ public protocol PhoneProvider: AnyObject {
     /// Calls `changed` on the main thread whenever a phone may have been plugged in or out.
     func startWatching(_ changed: @escaping () -> Void)
     func phones() -> [PhoneDescriptor]
+    /// The phone with this id never answered (its file mode is stuck): offer another route to it first, if there is one.
+    func notAnswering(_ id: UInt64)
 }
+public extension PhoneProvider { func notAnswering(_ id: UInt64) {} }
 
 /// Real phones over USB, with hot-plug notifications from IOKit (no polling).
 public final class USBPhoneProvider: PhoneProvider {

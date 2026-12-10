@@ -67,11 +67,14 @@ public final class FsClient {
     /// Writes `data` at `offset` (trunc cuts the file there first, which also creates it). A write at a fixed offset
     /// is safe to repeat, so when the link moves (Wi-Fi ↔ cable) mid-write the whole piece is sent again on the new
     /// session instead of failing after the timeouts (seen 2026-12-08: an upload died 66 s after the cable came in).
-    public func write(_ path: String, offset: UInt64, data: Data, trunc: Bool, mtime: Date? = nil) throws {
+    /// The phone app (0.4.108+) writes a new upload under a hidden name and shows it only at `commit`, so an upload
+    /// cut off by the Mac app dying never leaves a half file under the real name (3.24).
+    public var phoneHasParts = false
+    public func write(_ path: String, offset: UInt64, data: Data, trunc: Bool, mtime: Date? = nil, part: Bool = false) throws {
         var tries = 0
         while true {
             guard let s = liveSession() else { throw Failure(description: "The phone is not connected") }
-            do { try write(on: s, path, offset: offset, data: data, trunc: trunc, mtime: mtime); return }
+            do { try write(on: s, path, offset: offset, data: data, trunc: trunc, mtime: mtime, part: part && phoneHasParts); return }
             catch let e as Moved { tries += 1; if tries > 3 { throw Failure(description: "The connection kept changing: \(e)") } }
         }
     }
@@ -110,11 +113,22 @@ public final class FsClient {
         } while true
     }
 
-    private func write(on s: Session, _ path: String, offset: UInt64, data: Data, trunc: Bool, mtime: Date?) throws {
+    /// Shows a finished upload under its real name (see `phoneHasParts`).
+    public func commit(_ path: String, mtime: Date?) throws {
+        guard phoneHasParts else { return }
+        var m: [String: Any] = ["t": "fs_commit", "path": path]
+        if let mtime { m["mtime"] = Int64(mtime.timeIntervalSince1970 * 1000) }
+        let a = try call(m)
+        guard a["ok"] as? Bool == true else { throw Failure(description: a["err"] as? String ?? "The phone could not finish the file") }
+    }
+
+    private func write(on s: Session, _ path: String, offset: UInt64, data: Data, trunc: Bool, mtime: Date?, part: Bool) throws {
         let open = newReq()
         lock.lock(); let w0 = Wait(); waits[open] = w0; lock.unlock()
         defer { lock.lock(); waits[open] = nil; lock.unlock() }
-        s.send(["t": "fs_w", "req": open, "path": path, "off": offset, "trunc": trunc])
+        var msg: [String: Any] = ["t": "fs_w", "req": open, "path": path, "off": offset, "trunc": trunc]
+        if part { msg["part"] = true }
+        s.send(msg)
         // Chunks follow at once (the phone handles everything in order); back-pressure by waiting for each hand-off.
         var o = 0
         let step = 256 * 1024

@@ -34,6 +34,28 @@ final class FsServer {
     private final File root = Environment.getExternalStorageDirectory();
 
     FsServer(LinkService l) { link = l; }
+    /** From the service's onCreate (its context is ready then): no upload survives a restart. */
+    void start() { ops.execute(() -> dropStaleParts(0)); }
+
+    // ---- uploads under a hidden name until the Mac says they are complete (3.24) ----
+    // A new upload is written to ".ferry-part-<name>" next to its real place and renamed by fs_commit, so a Mac app that
+    // dies mid-upload never leaves a half file under the real name. Parts are remembered with their start time and
+    // removed when Ferry starts (no upload survives a restart) or once they are 6 hours old.
+    private static File partFile(File f) { return new File(f.getParentFile(), ".ferry-part-" + f.getName()); }
+    private android.content.SharedPreferences parts() { return link.getSharedPreferences("ferry_parts", Context.MODE_PRIVATE); }
+    private void dropStaleParts(long maxAgeMs) {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, ?> e : parts().getAll().entrySet()) {
+            long at = e.getValue() instanceof Long ? (Long) e.getValue() : 0;
+            if (maxAgeMs > 0 && now - at < maxAgeMs) continue;
+            if (writePaths.containsValue(e.getKey())) continue;
+            File p = new File(e.getKey());
+            if (p.getName().startsWith(".ferry-part-") && (!p.exists() || p.delete())) {
+                parts().edit().remove(e.getKey()).apply();
+                FerryInput.log("files: removed an upload the Mac never finished: " + p.getName().substring(12));
+            }
+        }
+    }
 
     static boolean allowed() { return Environment.isExternalStorageManager(); }
 
@@ -106,8 +128,16 @@ final class FsServer {
                     File f = resolve(m.optString("path"));
                     File parent = f.getParentFile();
                     if (parent != null && !parent.isDirectory()) throw new Exception("no such folder");
-                    RandomAccessFile w = new RandomAccessFile(f, "rw");
                     long off = m.optLong("off");
+                    if (m.optBoolean("part")) {
+                        f = partFile(f);
+                        // A later piece whose earlier ones are gone (the phone app restarted): fail the upload cleanly
+                        // rather than writing a file with a hole in it.
+                        if (off > 0 && (!f.exists() || f.length() < off)) throw new Exception("the upload was interrupted; send the file again");
+                        if (!parts().contains(f.getPath())) parts().edit().putLong(f.getPath(), System.currentTimeMillis()).apply();
+                        dropStaleParts(6 * 3600_000L);
+                    }
+                    RandomAccessFile w = new RandomAccessFile(f, "rw");
                     if (m.optBoolean("trunc")) w.setLength(off);
                     w.seek(off);
                     closeWrite(req);
@@ -123,8 +153,19 @@ final class FsServer {
                     if (!closeWrite(id)) throw new Exception("write failed");
                     if (p != null) {
                         if (m.has("mtime")) new File(p).setLastModified(m.optLong("mtime"));
-                        scan(p);
+                        if (!new File(p).getName().startsWith(".ferry-part-")) scan(p);      // a part is scanned at fs_commit
                     }
+                    break;
+                }
+                case "fs_commit": {               // the Mac's upload is complete: show it under its real name
+                    File f = resolve(m.optString("path")), p = partFile(f);
+                    for (Integer id : new java.util.ArrayList<>(writePaths.keySet())) if (p.getPath().equals(writePaths.get(id))) closeWrite(id);
+                    if (!p.exists()) throw new Exception("the upload is missing on the phone");
+                    if (m.has("mtime")) p.setLastModified(m.optLong("mtime"));
+                    if (f.exists() && !f.isDirectory()) f.delete();
+                    if (!p.renameTo(f)) throw new Exception("could not finish the file");
+                    parts().edit().remove(p.getPath()).apply();
+                    scan(f.getPath());
                     break;
                 }
                 case "fs_mkdir": {
@@ -135,6 +176,8 @@ final class FsServer {
                 case "fs_delete": {
                     File f = resolve(m.optString("path"));
                     if (f.getCanonicalPath().equals(root.getCanonicalPath())) throw new Exception("refused");
+                    File pf = partFile(f);
+                    if (pf.exists()) { pf.delete(); parts().edit().remove(pf.getPath()).apply(); }
                     if (!delete(f)) throw new Exception("could not delete");
                     scan(f.getPath());
                     break;

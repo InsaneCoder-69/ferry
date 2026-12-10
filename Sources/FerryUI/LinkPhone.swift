@@ -26,6 +26,8 @@ final class LinkPhone: MTPTransport {
     private var declared: UInt32 = 0
     private var expectZLP = false
     private var pendingSend: (handle: UInt32, size: UInt32)?
+    /// An upload started with an empty SendObject: segments may follow (BeginEdit … EndEdit), or it was an empty file.
+    private var uncommitted: UInt32?
     // phone -> host
     private var queue: [Data] = []
 
@@ -158,6 +160,10 @@ final class LinkPhone: MTPTransport {
 
         if op != OpCode.openSession && op != OpCode.getDeviceInfo && !sessionOpen { return err(0x2003) }
         do {
+            if let u = uncommitted, ![OpCode.beginEditObject, OpCode.sendPartialObject, OpCode.endEditObject, OpCode.deleteObject].contains(op) {
+                uncommitted = nil
+                if let e = entries[u] { try? fs.commit(e.path, mtime: e.mtime) }
+            }
             switch op {
             case OpCode.openSession:
                 sessionOpen = true; ok()
@@ -232,21 +238,26 @@ final class LinkPhone: MTPTransport {
             case OpCode.sendObject:
                 guard let ps = pendingSend, let d = data, let e = entries[ps.handle] else { return err(0x2002) }
                 pendingSend = nil
-                try fs.write(e.path, offset: 0, data: d, trunc: true, mtime: e.mtime)
+                try fs.write(e.path, offset: 0, data: d, trunc: true, mtime: e.mtime, part: true)
                 entries[ps.handle]?.size = UInt64(d.count)
+                if d.isEmpty { uncommitted = ps.handle } else { try fs.commit(e.path, mtime: e.mtime) }
                 ok()
             case OpCode.beginEditObject:
+                if uncommitted == param(0) { uncommitted = nil }       // segments follow: EndEdit commits
                 guard let e = entries[param(0)], !e.folder else { return err(0x2009) }
                 ok()
             case OpCode.sendPartialObject:
                 guard let e = entries[param(0)], let d = data else { return err(0x2002) }
                 let off = UInt64(param(1)) | UInt64(param(2)) << 32
-                try fs.write(e.path, offset: off, data: d, trunc: false)
+                try fs.write(e.path, offset: off, data: d, trunc: false, part: true)
                 entries[param(0)]?.size = max(e.size, off + UInt64(d.count))
                 ok()
             case OpCode.endEditObject:
+                if uncommitted == param(0) { uncommitted = nil }
+                if let e = entries[param(0)] { try fs.commit(e.path, mtime: e.mtime) }
                 ok()
             case OpCode.deleteObject:
+                if uncommitted == param(0) { uncommitted = nil }
                 guard let e = entries[param(0)] else { return err(0x2009) }
                 try fs.call(["t": "fs_delete", "path": e.path])
                 for (k, x) in entries where x.path == e.path || x.path.hasPrefix(e.path + "/") { entries[k] = nil; handleFor[x.path] = nil }
@@ -293,10 +304,20 @@ final class CombinedProvider: PhoneProvider {
     var linkPhone: (() -> PhoneDescriptor?)?
     init(usb: PhoneProvider) { self.usb = usb }
     func startWatching(_ changed: @escaping () -> Void) { self.changed = changed; usb.startWatching(changed) }
+    /// USB phones whose file mode never answered, until they are plugged in again (a new id) or 5 minutes pass.
+    /// Seen on realme with Developer options off: picking File transfer while the cable link ran left the phone's
+    /// MTP service silent (not even USB status requests), until a re-plug.
+    private var stuck: [UInt64: Date] = [:]
+    private let stuckLock = NSLock()
+    func notAnswering(_ id: UInt64) { stuckLock.lock(); stuck[id] = Date(); stuckLock.unlock() }
     func phones() -> [PhoneDescriptor] {
         let u = usb.phones()
-        if !u.isEmpty { return u }
-        return linkPhone?().map { [$0] } ?? []
+        let link = linkPhone?().map { [$0] } ?? []
+        if u.isEmpty { return link }
+        stuckLock.lock(); let st = stuck; stuckLock.unlock()
+        let isStuck: (PhoneDescriptor) -> Bool = { p in st[p.id].map { Date().timeIntervalSince($0) < 300 } ?? false }
+        let fresh = u.filter { !isStuck($0) }
+        return fresh + link + u.filter(isStuck)
     }
     func notify() { DispatchQueue.main.async { self.changed?() } }
     /// A phone in its own file mode (MTP) is on the Mac's USB.
