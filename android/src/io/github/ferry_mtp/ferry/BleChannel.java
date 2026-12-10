@@ -125,6 +125,7 @@ final class BleChannel {
             long now = SystemClock.elapsedRealtime();
             if (gatt != null || scanCb != null || now - lastWantAt < 5_000) return;
             lastWantAt = now;
+            FerryInput.log("ble: the Mac asked (want scan matched)");
             connect("the Mac asked");
         });
     }
@@ -180,7 +181,11 @@ final class BleChannel {
     /** Starts finding the Mac; true while that (or a connection) is under way. */
     private static boolean connect(String reason) {
         if (gatt != null || scanCb != null) return true;
-        if (linkUp || !LinkService.isPaired(app) || !mayTry()) return false;
+        if (linkUp || !LinkService.isPaired(app) || !mayTry()) {
+            FerryInput.log("ble: not connecting for " + reason + " (" + (linkUp ? "link up" : !LinkService.isPaired(app) ? "not paired"
+                    : Companion.mine(app) == null ? "no association" : nearKnown ? "Mac not near" : "tried in the last 10 min") + ")");
+            return false;
+        }
         BluetoothAdapter a = adapter();
         if (a == null) return false;
         if (!granted(Manifest.permission.BLUETOOTH_CONNECT) || !granted(Manifest.permission.BLUETOOTH_SCAN)) { askOnce(); return false; }
