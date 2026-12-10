@@ -73,8 +73,24 @@ The plaintext's first byte is its type:
 | `sms_result` | phone→Mac | `id`, `ok`, `error` |
 | `ping` | both | the Mac sends one every 10 s and drops the connection after 30 s without hearing from the phone; the phone sends one every 25 s and drops it after 30 s of silence from the Mac |
 | `pong` | phone→Mac | the phone's answer to each `ping` |
+| `mac_beacon` | phone→Mac | the phone is about to make an Android companion association: start the Mac beacon now (may ask for Bluetooth on the Mac) |
+| `mac_beacon_state` | Mac→phone | `state`: `advertising`, `starting`, `off`, `poweredOff`, `unauthorized`, `unsupported` or `failed`; sent on `mac_beacon` and on every change |
+
+`info` also carries `companion`: `on`, `off` or `unsupported` (the phone's Android companion association with this Mac).
 
 Unknown `t` values are ignored, never treated as an error.
+
+## Mac beacon (Bluetooth LE, not on the link)
+
+While a phone is paired and Bluetooth is allowed for Ferry, the Mac advertises one 128-bit service UUID and the local name `Mac` (never the computer's name). macOS lets an app advertise only those two fields, so the token is the UUID itself:
+
+- `slot = floor(unix seconds / 900)` (15 minutes).
+- `UUID bytes = 7A 1F 00 02 ‖ HMAC-SHA256(LT, "ferry-mac-adv" ‖ u64be(slot))[0..12]`, written in UUID-string order.
+- Test vector: LT = bytes 0x00…0x1F, slot 1984000 → `7A1F0002-7DD6-9580-5896-E3BDC750D89C` (checked by ferry-harness and by android/test/MacTokenTest.java at every phone build).
+
+With several phones paired, the Mac advertises the token of the phone that connected last. The Mac re-advertises at each new slot and whenever the system dropped the advertisement. Without a Bluetooth permission it starts only on the phone's `mac_beacon`, never at launch.
+
+The phone uses it once: Android's companion association dialog (`CompanionDeviceManager.associate`, no device profile) filters on the UUIDs for slots s−1, s and s+1, so only its own Mac matches. Afterwards Android watches the associated device for presence and binds `MacPresenceService`, which reconnects the link at once.
 
 ## USB control (not on the link)
 

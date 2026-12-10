@@ -37,6 +37,33 @@ public enum LinkCrypto {
     }
 }
 
+/// The Mac's Bluetooth LE beacon (ecosystem plan steps 0–1; see LINK-PROTOCOL.md, "Mac beacon").
+///
+/// macOS lets an app advertise only a local name and service UUIDs (no service data), so the rotating token *is*
+/// the service UUID: a fixed 4-byte prefix 7A1F0002 followed by the first 12 bytes of
+/// HMAC-SHA256(LT, "ferry-mac-adv" ‖ u64be(slot)), with slot = unix seconds / 900. Only the phone holding LT can
+/// predict it. Must stay byte-identical to MacToken.java on the phone.
+public enum MacBeaconToken {
+    public static let slotSeconds: Int64 = 900
+    public static let prefix: [UInt8] = [0x7A, 0x1F, 0x00, 0x02]
+
+    public static func slot(at date: Date = Date()) -> Int64 { Int64(floor(date.timeIntervalSince1970)) / slotSeconds }
+
+    /// The 16 UUID bytes, in the order they are written in the UUID string.
+    public static func bytes(secret: Data, slot: Int64) -> Data {
+        var msg = Data("ferry-mac-adv".utf8)
+        withUnsafeBytes(of: slot.bigEndian) { msg.append(contentsOf: $0) }
+        let mac = HMAC<SHA256>.authenticationCode(for: msg, using: SymmetricKey(data: secret))
+        return Data(prefix) + Data(mac).prefix(12)
+    }
+
+    /// Upper-case UUID string, e.g. "7A1F0002-XXXX-XXXX-XXXX-XXXXXXXXXXXX".
+    public static func uuidString(secret: Data, slot: Int64) -> String {
+        let h = Array(bytes(secret: secret, slot: slot).map { String(format: "%02X", $0) }.joined())
+        return [0..<8, 8..<12, 12..<16, 16..<20, 20..<32].map { String(h[$0]) }.joined(separator: "-")
+    }
+}
+
 /// One direction of AES-256-GCM with a strict counter nonce.
 public struct FrameCipher {
     let key: SymmetricKey

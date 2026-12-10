@@ -209,8 +209,11 @@ public class MainActivity extends Activity {
                 : v -> openListener.run());
         // Owner's trust rule: no trips into Settings for normal use. Staying alive in the background is Android's own
         // one-tap pop-up, asked once by itself after pairing, not a to-do item.
+        // Companion association first (ecosystem step 1): with it Android lets Ferry run in the background by itself,
+        // so the battery pop-up below is not needed. Offered once, and only when it can work (Bluetooth on, connected).
+        if (Companion.shouldOffer(this)) offerCompanion();
         boolean battery = pm.isIgnoringBatteryOptimizations(getPackageName());
-        if (!battery && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
+        if (!battery && !Companion.busy && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
             LinkService.prefs(this).edit().putBoolean("batteryAsked", true).apply();
             FerryInput.expectBatteryUntil = android.os.SystemClock.uptimeMillis() + 15_000;
             try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); }
@@ -227,6 +230,12 @@ public class MainActivity extends Activity {
                 requestPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, 2));
         step(has(CallMonitor.permissions()), "Calls: see who's calling, answer or call from the Mac", v -> requestPermissions(CallMonitor.permissions(), 3));
         step(has(PresenceBeacon.permissions()), "Lock the Mac when you walk away (Bluetooth)", v -> requestPermissions(PresenceBeacon.permissions(), 4));
+        if (LinkService.isPaired(this) && Companion.cdm(this) != null)
+            step(Companion.mine(this) != null, "Reconnect by itself when the Mac is near (Bluetooth on both)", v -> {
+                if (!Companion.bluetoothOn(this)) Toast.makeText(this, "Turn on Bluetooth on this phone first", Toast.LENGTH_LONG).show();
+                else if (!LinkService.status.startsWith("Connected")) Toast.makeText(this, "Connect to your Mac first", Toast.LENGTH_SHORT).show();
+                else if (!Companion.busy) Companion.start(this);
+            });
         int xOn = 0;
         for (int i = 0; i < extras.getChildCount(); i++) if (!extras.getChildAt(i).isEnabled()) xOn++;
         extrasHeader.setText("Extras (not needed; features ask when used): " + xOn + " of " + extras.getChildCount() + " on" + (extrasOpen ? "   ▾" : "   ▸"));
@@ -317,9 +326,23 @@ public class MainActivity extends Activity {
 
     private static final int PICK_FILE = 9;
 
+    /** The one-time companion offer: one plain line, then Android's own one-tap dialog. Never asked again. */
+    private void offerCompanion() {
+        Companion.busy = true;
+        LinkService.prefs(this).edit().putBoolean("cdmAsked", true).apply();
+        FerryInput.log("companion: offered (once)");
+        new android.app.AlertDialog.Builder(this)
+                .setMessage("Let Android know your Mac so Ferry reconnects by itself.")
+                .setPositiveButton("Continue", (d, w) -> Companion.start(this))
+                .setNegativeButton("Not now", (d, w) -> { FerryInput.log("companion: not now"); Companion.busy = false; refresh(); })
+                .setOnCancelListener(d -> { Companion.busy = false; refresh(); })
+                .show();
+    }
+
     /** A picked file goes through the same path as Android's share sheet → Send to Mac. */
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == Companion.REQ) { Companion.result(this, res, data); return; }
         if (req != PICK_FILE || res != RESULT_OK || data == null) return;
         java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
         if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());

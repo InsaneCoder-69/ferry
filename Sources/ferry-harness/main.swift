@@ -4,6 +4,7 @@ import Foundation
 import MTPKit
 import FerryCore
 import FakePhone
+import LinkCore
 
 setvbuf(stdout, nil, _IOLBF, 0)
 var passed = 0, failed = 0
@@ -345,6 +346,22 @@ test("folder operations: new folder, rename, delete") {
     e = nil
     c.delete([made!]) { e = .some($0) }
     check(wait { e != nil } && names(p, in: a).isEmpty, "deleted")
+}
+
+test("Mac beacon token: fixed vector shared with the phone (MacTokenTest.java)") {
+    // LT = bytes 0x00…0x1F. The same strings are checked on the phone side by android/test/MacTokenTest.java
+    // and were computed independently with Python's hmac module.
+    let lt = Data(0..<32)
+    check(MacBeaconToken.uuidString(secret: lt, slot: 0) == "7A1F0002-49B3-BD8B-C5FB-72E1F97C33B6", "slot 0")
+    check(MacBeaconToken.uuidString(secret: lt, slot: 1_984_000) == "7A1F0002-7DD6-9580-5896-E3BDC750D89C", "slot 1984000")
+    check(MacBeaconToken.uuidString(secret: lt, slot: 2_000_000_000) == "7A1F0002-6BB3-D46B-9D69-27CE4DC4C92C", "slot 2e9")
+    // Both sides derive the same token from the same secret and slot; another secret or slot gives another one.
+    let other = Data(repeating: 0xAB, count: 32)
+    check(MacBeaconToken.bytes(secret: lt, slot: 7) == MacBeaconToken.bytes(secret: lt, slot: 7), "deterministic")
+    check(MacBeaconToken.bytes(secret: lt, slot: 7) != MacBeaconToken.bytes(secret: lt, slot: 8), "slot changes the token")
+    check(MacBeaconToken.bytes(secret: lt, slot: 7) != MacBeaconToken.bytes(secret: other, slot: 7), "secret changes the token")
+    check(MacBeaconToken.bytes(secret: lt, slot: 7).count == 16 && MacBeaconToken.bytes(secret: lt, slot: 7).prefix(4) == Data([0x7A, 0x1F, 0x00, 0x02]), "16 bytes, fixed prefix")
+    check(MacBeaconToken.slot(at: Date(timeIntervalSince1970: 899)) == 0 && MacBeaconToken.slot(at: Date(timeIntervalSince1970: 900)) == 1, "15-minute slots")
 }
 
 try? FileManager.default.removeItem(at: tmp)

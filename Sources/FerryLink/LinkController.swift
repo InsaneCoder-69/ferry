@@ -93,6 +93,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                          post: { [weak self] t, b in self?.post(id: "qssend", title: t, body: b) })
     private var activity: NSObjectProtocol?
     lazy var ble = BlePresence(log: { linkLog("ble: " + $0) })
+    lazy var macBeacon = MacBeacon(log: { linkLog("mac beacon: " + $0) })
     private var farSince: Date?, lastBleLock = Date.distantPast
     private var sleeping = false
     let hid = UsbHid()     // one controller for the whole app: two would fight over the same AOA HID ids
@@ -431,6 +432,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self?.post(id: "paired", title: "Paired with \(name)", body: "Your phone will reconnect by itself from now on.")
         } }
         do { try server.start() } catch { linkLog("listen failed: \(error)") }
+        macBeacon.onState = { [weak self] st in self?.session?.send(["t": "mac_beacon_state", "state": st]) }
+        refreshMacBeacon(allowPrompt: false)
         wired.onChange = { [weak self] in self?.rebuildMenu() }
         wired.onUp = { [weak self] phoneIp in
             // The cable now carries IP, not the accessory link: wake the phone on its cable address so the Ferry link
@@ -559,6 +562,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         dropPartialDownloads()
         session = s
         phoneName = s.peerName
+        if !s.peerId.isEmpty { UserDefaults.standard.set(s.peerId, forKey: "beaconPhoneId") }
+        refreshMacBeacon(allowPrompt: false)
         if let h = s.peerHost { UserDefaults.standard.set(h, forKey: "phoneHost") }
         refreshHotspotState()
         lockTimer?.invalidate()
@@ -643,7 +648,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             mirror?.airControl = phoneInput
             mirror?.phoneAppOld = phoneAppOld
+            if let c = m["companion"] as? String {
+                linkLog("phone: companion association \(c)")
+                if c == "on" { refreshMacBeacon(allowPrompt: true) }   // Bluetooth was allowed when it was made
+            }
             rebuildMenu()
+        case "mac_beacon":
+            // The phone is about to ask Android to associate with this Mac: advertise now, asking for Bluetooth
+            // on the Mac if it was never allowed. The answer (and every later change) goes back as mac_beacon_state.
+            linkLog("phone: wants the Mac's Bluetooth beacon (companion association)")
+            refreshMacBeacon(allowPrompt: true)
+            session?.send(["t": "mac_beacon_state", "state": macBeacon.state])
         case "lock_state":
             phoneLock = m
             mirror?.lockState(m)
@@ -1594,6 +1609,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             post(id: "file:" + files[0].path, title: files.count == 1 ? "Received with Quick Share" : "Received \(files.count) files with Quick Share",
                  body: files.map(\.lastPathComponent).joined(separator: ", "))
         }
+    }
+
+    /// The Mac's Bluetooth beacon for the phone's Android companion association (ecosystem plan steps 0–1).
+    /// One token fits in an advertisement, so it is the one of the phone that connected last. Without a prompt-free
+    /// Bluetooth permission it starts only when the phone asks (`allowPrompt`), never as a surprise at launch.
+    func refreshMacBeacon(allowPrompt: Bool) {
+        let last = UserDefaults.standard.string(forKey: "beaconPhoneId")
+        let id = last.flatMap { store.pairs[$0] != nil ? $0 : nil } ?? store.pairs.keys.sorted().first
+        guard let id, let secret = store.secret(for: id), secret.count >= 16 else { macBeacon.stop(); return }
+        macBeacon.start(secret: secret, allowPrompt: allowPrompt)
     }
 
     /// Bluetooth presence: a fresh random token per session, advertised by the phone, so the Mac can tell distance (RSSI)

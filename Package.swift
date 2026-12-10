@@ -35,7 +35,7 @@ let package = Package(
         .target(name: "FakePhone", dependencies: ["MTPKit", "FerryCore"]),
         .executableTarget(name: "mtpkit-selftest", dependencies: ["MTPKit", "FakePhone"]),
         // Headless tests of FerryCore against the simulated phone.
-        .executableTarget(name: "ferry-harness", dependencies: ["FerryCore", "FakePhone"]),
+        .executableTarget(name: "ferry-harness", dependencies: ["FerryCore", "FakePhone", "LinkCore"]),
         // Renders the app's windows against the simulated phone to PNG files, for visual review.
         .executableTarget(name: "ferry-shots", dependencies: ["FerryUI", "FakePhone"]),
         // Drives the real window (drops, drag-out, rename, delete, alerts, Stop, Quit) against the simulated phone,
