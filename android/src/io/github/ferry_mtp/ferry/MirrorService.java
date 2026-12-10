@@ -143,6 +143,7 @@ public class MirrorService extends Service {
         long frames = 0, bytes = 0, t0 = System.nanoTime();
         // Where a frame's time goes on the phone: capture→encoder output ("encode"), then the link write ("send").
         long[] enc = new long[1024], wr = new long[1024]; int n = 0;
+        boolean warmup = true;            // the first 10 s after a (re)start include the share prompt and the encoder warming up
         while (draining) {
             int idx;
             try { idx = c.dequeueOutputBuffer(info, 100_000); } catch (Exception e) { break; }
@@ -168,17 +169,21 @@ public class MirrorService extends Service {
                 double fps = frames / ((now - t0) / 1e9);
                 FerryInput.log(String.format(java.util.Locale.US, "mirror: phone sent %.0f fps (cap %.0f), %.1f Mbit/s; encode %s; send %s",
                         fps, fpsCap, bytes * 8 / ((now - t0) / 1e9) / 1e6, spread(enc, n), spread(wr, n)), false);
-                // Frames queueing in the encoder (slow p95 with a raised median): feed it fewer, at about what it managed.
-                if (n > 20 && fpsCap > 15) {
+                // Frames queueing in the encoder: feed it fewer, at about what it managed. Judged only while the screen
+                // moves (a still screen sends little, and its repeat frames say nothing about speed), never in the
+                // warm-up, and only on a real backlog: measured 2026-12-10, a realme GT 6T runs 32-57 ms with no backlog
+                // (35 ms to the Mac), the emulator's software encoder 492 ms.
+                double mbit = bytes * 8 / ((now - t0) / 1e9) / 1e6;
+                if (!warmup && n > 20 && fpsCap > 15 && mbit >= 1.5) {
                     long[] v = java.util.Arrays.copyOf(enc, n); java.util.Arrays.sort(v);
                     long med = v[n / 2] / 1000, p95 = v[n * 95 / 100] / 1000;
-                    if (med > 40 && p95 > 150) {
+                    if (med > 80 && p95 > 150) {
                         fpsCap = Math.max(15, Math.round(Math.min(fpsCap, fps) * 0.8f));
                         FerryInput.log("mirror: the encoder fell behind (" + med + " ms median, " + p95 + " ms p95): feeding it " + Math.round(fpsCap) + " fps");
                         main.post(() -> { w = 0; reconfigureIfNeeded(); });
                     }
                 }
-                frames = 0; bytes = 0; t0 = now; n = 0;
+                frames = 0; bytes = 0; t0 = now; n = 0; warmup = false;
             }
         }
     }
@@ -244,6 +249,7 @@ public class MirrorService extends Service {
         main.removeCallbacks(idleStop);
         userHere = false;
         w = h = 0;
+        fpsCap = 60;                  // each viewing starts at full speed; a slow start earlier doesn't stick
         notifyState("Showing your screen on your Mac");
         reconfigureIfNeeded();
         holdScreen();
