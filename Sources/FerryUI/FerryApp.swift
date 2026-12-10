@@ -154,12 +154,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             link?.start()
             // Phone Files over the link (cable or Wi-Fi) whenever the phone isn't plugged in in its normal file mode.
             if let l = link {
-                var asked = false
+                var askedAt = Date.distantPast      // the phone's notification lasts 10 min: ask again after that
                 combined.linkPhone = { [weak l] in
                     guard let l, l.fs.isAlive, l.phoneFiles != nil else { return nil }
                     return PhoneDescriptor(id: 0xF3A7, name: l.linkPhoneName, owner: nil, open: {
                         LinkPhone(fs: l.fs, name: l.linkPhoneName, onNeedsPermission: {
-                            DispatchQueue.main.async { if !asked { asked = true; l.askFilesPermission() } }
+                            DispatchQueue.main.async { if Date().timeIntervalSince(askedAt) > 600 { askedAt = Date(); l.askFilesPermission() } }
                         })
                     }, isPresent: { l.fs.isAlive })
                 }

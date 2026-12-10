@@ -1116,7 +1116,7 @@ public class LinkService extends Service implements Link.Listener {
         switch (prefs(c).getInt("restrictedStage", 0)) {
             case 0: return "Android blocks this for apps installed from a file. Tap here, then tap the grey Ferry line; Android says it was denied. Tap Close and come back.";
             case 1: return "Next: tap here for App info → ⋮ (top right) → Allow restricted settings, then come back.";
-            default: return "Now turn it on. Still grey? App info → ⋮ (top right) → Allow restricted settings.";
+            default: return "Now turn it on. Still grey? Tap the grey Ferry line once, then App info → ⋮ (top right) → Allow restricted settings.";
         }
     }
     static Intent appInfo(Context c) {
