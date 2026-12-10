@@ -364,6 +364,152 @@ test("Mac beacon token: fixed vector shared with the phone (MacTokenTest.java)")
     check(MacBeaconToken.slot(at: Date(timeIntervalSince1970: 899)) == 0 && MacBeaconToken.slot(at: Date(timeIntervalSince1970: 900)) == 1, "15-minute slots")
 }
 
+// MARK: - Private network (ecosystem step 4): PrivNetRules and PrivNetMachine
+
+test("private network: when it is used") {
+    let big = PrivNetJob.file(bytes: 100_000_000), small = PrivNetJob.file(bytes: 4_999_999)
+    check(PrivNetRules.refusal(job: big, path: .none, canAsk: true, enabled: true) == nil, "no link, a side channel, a big file: yes")
+    check(PrivNetRules.refusal(job: .screen, path: .none, canAsk: true, enabled: true) == nil, "Phone Screen with no link: yes")
+    check(PrivNetRules.refusal(job: .file(bytes: 5_000_000), path: .none, canAsk: true, enabled: true) == nil, "5 MB exactly: yes")
+    check(PrivNetRules.refusal(job: small, path: .none, canAsk: true, enabled: true) != nil, "under 5 MB: no")
+    check(PrivNetRules.refusal(job: big, path: .none, canAsk: false, enabled: true) != nil, "no way to ask the phone: no")
+    check(PrivNetRules.refusal(job: big, path: .cable, canAsk: true, enabled: true) != nil, "the cable is already direct: no")
+    check(PrivNetRules.refusal(job: big, path: .network, canAsk: true, enabled: true) != nil, "shared network: no")
+    check(PrivNetRules.refusal(job: big, path: .none, canAsk: true, enabled: false) != nil, "switched off: no")
+    check(PrivNetRules.refusal(job: .test, path: .network, canAsk: true, enabled: false) == nil, "the test hook runs even on a shared Wi-Fi")
+    check(PrivNetRules.refusal(job: .test, path: .cable, canAsk: true, enabled: true) != nil, "...but never instead of the cable")
+}
+
+test("private network: the lines it shows") {
+    check(PrivNetRules.noticeLine(home: "Home", wifiOn: true, job: .file(bytes: 1))
+          == "Your Mac will leave Home for about a minute to reach the phone directly.", "the plan's line")
+    check(PrivNetRules.noticeLine(home: nil, wifiOn: true, job: .test).contains("leave its Wi-Fi"), "name hidden: still one plain line")
+    check(PrivNetRules.noticeLine(home: "Home", wifiOn: true, job: .screen).contains("while Phone Screen is open"), "screen: no false 'a minute'")
+    check(PrivNetRules.noticeLine(home: nil, wifiOn: false, job: .test).contains("turn on Wi-Fi"), "Wi-Fi was off")
+    for w in ["permission", "unsupported", "incompatible", "background", "disallowed", "no_channel", "noanswer", "nolink", "phonelost", "phonestopped", "cap", "nohome", "join:not found", "x"] {
+        let l = PrivNetRules.failLine(w)
+        check(!l.isEmpty && !l.contains("\n") && l.count < 120, "one short line for \(w): \(l)")
+    }
+    check(PrivNetRules.backLine(home: "Home", wifiOn: true, ok: true) == "Your Mac is back on Home.", "back line")
+    check(PrivNetRules.backLine(home: "Home", wifiOn: true, ok: false).contains("Wi-Fi menu"), "couldn't go back: says what to do")
+}
+
+test("private network: going home and the launch check") {
+    let t = Date(timeIntervalSince1970: 1_000)
+    var mk = PrivNetMarker(home: "Home", wifiWasOn: true, wasJoined: true, hotspot: "AndroidShare_1234", gateway: "192.168.77.1", at: t)
+    check(PrivNetMarker.decode(mk.encoded()) == mk, "marker survives a relaunch (encode/decode)")
+    check(PrivNetMarker.decode(Data("junk".utf8)) == nil && PrivNetMarker.decode(nil) == nil, "a bad marker reads as none")
+    check(PrivNetRules.homeSteps(mk) == [.joinHome("Home"), .powerCycle], "known home: rejoin it, then Wi-Fi off/on")
+    mk.home = nil
+    check(PrivNetRules.homeSteps(mk) == [.powerCycle], "name hidden: Wi-Fi off/on")
+    check(PrivNetRules.homeSteps(PrivNetMarker(home: nil, wifiWasOn: true, wasJoined: false, hotspot: "A", at: t)) == [.disassociate], "was on no network: leave the phone's")
+    check(PrivNetRules.homeSteps(PrivNetMarker(home: nil, wifiWasOn: false, wasJoined: false, hotspot: "A", at: t)) == [.powerOff], "Wi-Fi was off: off again")
+    mk.home = "Home"
+    check(PrivNetRules.mustReturnAtLaunch(mk, ssid: "AndroidShare_1234", gateway: nil, hasAddress: true, wifiOn: true), "still on the phone's network: go back")
+    check(!PrivNetRules.mustReturnAtLaunch(mk, ssid: "Home", gateway: "192.168.1.1", hasAddress: true, wifiOn: true), "already home: drop the marker")
+    check(PrivNetRules.mustReturnAtLaunch(mk, ssid: nil, gateway: "192.168.77.1", hasAddress: true, wifiOn: true), "name hidden, the phone's router: go back")
+    check(!PrivNetRules.mustReturnAtLaunch(mk, ssid: nil, gateway: "10.0.0.1", hasAddress: true, wifiOn: true), "name hidden, another router: home")
+    mk.gateway = nil
+    check(PrivNetRules.mustReturnAtLaunch(mk, ssid: nil, gateway: nil, hasAddress: false, wifiOn: true), "on no network where it was on one: go back")
+    check(PrivNetRules.mustReturnAtLaunch(PrivNetMarker(home: nil, wifiWasOn: false, wasJoined: false, hotspot: "A", at: t), ssid: nil, gateway: nil, hasAddress: false, wifiOn: true), "Wi-Fi was off and is on: turn it off")
+}
+
+/// Drives a machine with a fake clock.
+struct PN {
+    var m = PrivNetMachine(); var now = Date(timeIntervalSince1970: 50_000)
+    mutating func on(_ e: PrivNetMachine.Event) -> [PrivNetMachine.Action] { m.on(e, now: now) }
+    /// Ticks every 0.5 s for \`s\` seconds; returns every action.
+    mutating func run(_ s: Double, busy: Bool = false) -> [PrivNetMachine.Action] {
+        var out: [PrivNetMachine.Action] = []
+        for _ in 0..<Int(s * 2) { now += 0.5; out += m.on(.tick(busy: busy), now: now) }
+        return out
+    }
+    /// Up to a running job on the private link.
+    mutating func toRunning(_ job: PrivNetJob = .file(bytes: 100_000_000)) {
+        _ = on(.start(job)); _ = on(.ready(ssid: "AndroidShare_1", pass: "pw")); _ = run(2.5); _ = on(.joined(ok: true, why: "")); _ = on(.privateSessionUp)
+    }
+}
+
+test("private network: a whole round") {
+    var p = PN()
+    check(p.on(.start(.file(bytes: 100_000_000))) == [.askPhone] && p.m.state == .asking, "asks the phone")
+    check(p.on(.start(.screen)).isEmpty, "a second job while asking just waits")
+    check(p.on(.ready(ssid: "AndroidShare_1", pass: "pw")) == [.notice] && p.m.state == .notice, "the line before leaving")
+    check(p.run(1.5).isEmpty && !p.m.leftHome, "doesn't leave before the line had its 2 s")
+    check(p.run(1) == [.leave(ssid: "AndroidShare_1", pass: "pw")] && p.m.leftHome && p.m.state == .joining, "then leaves")
+    check(p.on(.joined(ok: true, why: "")) == [.wake] && p.m.state == .linking, "joined: wakes the phone")
+    check(p.run(2).filter { $0 == .wake }.count == 2, "wakes again each second until the link is up")
+    check(p.on(.privateSessionUp) == [.runJobs] && p.m.state == .running, "link up: the job runs")
+    _ = p.run(40, busy: true)
+    check(p.m.state == .running, "stays while the job runs")
+    let a = p.run(1.5)
+    check(p.m.state == .ending && !a.contains(.goHome), "job ended: waits a moment for another one")
+    check(p.run(1) == [.stopPhone, .goHome] && p.m.state == .returning, "then goes home within 2 s of the end")
+    check(p.on(.returned(ok: true)) == [.finish(failure: nil)] && p.m.state == .idle && !p.m.leftHome, "done, no failure")
+}
+
+test("private network: keeps the phone's hotspot alive only while needed") {
+    var p = PN(); p.toRunning()
+    let a = p.run(65, busy: true)
+    check(a.filter { $0 == .keepPhone }.count == 2, "privnet_busy every 30 s (the phone stops after 2 min without)")
+}
+
+test("private network: a second job after the first one ends keeps the round") {
+    var p = PN(); p.toRunning()
+    _ = p.run(3, busy: true); _ = p.run(1)
+    check(p.m.state == .ending, "ending")
+    _ = p.run(0.5, busy: true)
+    check(p.m.state == .running, "a new job: running again, no trip home in between")
+}
+
+test("private network: every failure goes home") {
+    var p = PN(); p.toRunning()
+    check(p.on(.sessionLost).isEmpty && p.m.state == .lost, "link dropped: lost")
+    check(p.on(.privateSessionUp) == [.runJobs] && p.m.state == .running, "back within the grace: carries on")
+    _ = p.on(.sessionLost)
+    let a = p.run(10.5)
+    check(a.contains(.goHome) && p.m.state == .returning && p.m.failure == "phonelost", "lost for 10 s: home")
+
+    p = PN(); _ = p.on(.start(.test)); _ = p.on(.ready(ssid: "A", pass: "p")); _ = p.run(2.5)
+    check(p.on(.joined(ok: false, why: "not found")) == [.stopPhone, .goHome] && p.m.failure == "join:not found", "join failed: home")
+
+    p = PN(); _ = p.on(.start(.test)); _ = p.on(.ready(ssid: "A", pass: "p")); _ = p.run(2.5); _ = p.on(.joined(ok: true, why: ""))
+    let b = p.run(20.5)
+    check(b.contains(.goHome) && p.m.failure == "nolink", "no link over the phone's network in 20 s: home")
+
+    p = PN(); p.toRunning()
+    check(p.on(.phoneStopped) == [.goHome] && p.m.failure == "phonestopped", "the phone turned it off: home")
+
+    p = PN(); p.toRunning()
+    check(p.on(.otherSessionUp) == [.stopPhone, .goHome] && p.m.failure == nil, "the cable came: the job moves there, home")
+
+    p = PN(); p.toRunning()
+    check(p.on(.abort("abort")) == [.stopPhone, .goHome] && p.m.failure == "abort", "privnet:abort / the menu: home at once")
+    check(p.on(.abort("again")).isEmpty, "a second abort while going home does nothing")
+
+    p = PN(); p.toRunning(.screen)
+    _ = p.run(3600, busy: true)
+    check(p.m.state == .running, "Phone Screen may run an hour")
+    p = PN(); p.toRunning(.file(bytes: 100_000_000))
+    let c = p.run(15 * 60, busy: true)
+    check(c.contains(.goHome) && p.m.failure == "cap", "a file round never keeps the Mac away past 15 min")
+    check(p.on(.returned(ok: false)) == [.finish(failure: "cap")], "the first reason is the one reported")
+}
+
+test("private network: before leaving, nothing to undo") {
+    var p = PN(); _ = p.on(.start(.file(bytes: 9_000_000)))
+    check(p.on(.phoneFailed("permission")) == [.finish(failure: "permission")] && p.m.state == .idle && !p.m.leftHome, "phone refused: never left")
+    p = PN(); _ = p.on(.start(.test))
+    let a = p.run(25.5)
+    check(a == [.stopPhone, .finish(failure: "noanswer")] && p.m.state == .idle, "no answer in 25 s: stop, never left")
+    p = PN(); _ = p.on(.start(.test)); _ = p.on(.phoneAsking)
+    check(p.run(40).isEmpty && p.m.state == .asking, "the phone is asking for Nearby devices: waits longer")
+    check(p.run(36) == [.stopPhone, .finish(failure: "noanswer")], "...but not forever")
+    p = PN(); _ = p.on(.start(.test)); _ = p.on(.ready(ssid: "A", pass: "p"))
+    check(p.on(.abort("abort")) == [.stopPhone, .finish(failure: "abort")] && !p.m.leftHome, "stopped during the line: never left")
+    check(p.on(.returned(ok: true)).isEmpty && p.on(.privateSessionUp).isEmpty, "stray events when idle do nothing")
+}
+
 try? FileManager.default.removeItem(at: tmp)
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
