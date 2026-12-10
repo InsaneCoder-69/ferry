@@ -28,6 +28,23 @@ From Android's and Apple's documentation (not yet measured):
 - A force-stopped Android app receives nothing until it is opened again, companion or not. Nothing fixes that without the phone maker.
 - macOS: Core Bluetooth can scan and advertise from an ordinary app with no special signing. A sleeping Mac cannot be woken by Bluetooth.
 
+## Step 0 result (realme RMX3853, Android 16, MacBook Air; 2026-12-10 20:33–21:36 IST)
+
+Build: phone 0.4.117, Mac 21d8f1e (helper's steps 0–1 merged). Driven by scratchpad step0.sh: `blescan` every 5 min (13 scans), Mac beacon held off 20:52–20:58 and 21:16–21:22 (`beacon:off`/`beacon:on`).
+
+| Question | Answer (from the log) |
+|---|---|
+| Can a normal app associate with the Mac? | **Yes.** Offer on Ferry's screen → Android's dialog → Allow: associated 4 s after the offer, id 6, no Mac prompt (Ferry already had Bluetooth on the Mac). Background run reported "allowed". |
+| Does Android watch the Mac's presence? | **Yes.** "Mac nearby" at once after association; "out of range" 9–10 s after the Mac's beacon stopped. |
+| Does the Mac change its Bluetooth address every 15 min? | **Not seen.** Same resolvable private address (68:CA:C4:…) in all 11 scans that saw the beacon over 61 min, across 5 token slots and 3 beacon restarts. The plan's "about every 15 min" assumption did not hold while the Mac was awake. Untested: after sleep, Bluetooth restart, reboot. |
+| What keeps presence alive? | **The address, not Ferry's token** (suspected, strong): with Ferry's beacon off, the token scan found nothing, yet Android reported "Mac nearby" again within 1–2 min both times, i.e. it heard the Mac's own system advertising from the same address. 0.4.118's probe also scans the stored address to prove it. |
+| Noise | Presence flaps ("out of range", back in 1–6 s) every 2–5 min with the beacon on, about every 30 s with it off. Disappearing only logs, and "nearby" does nothing while the link is up, so no harm; step 1 must never act on a single "out of range". |
+| Android 36 quirk | Each arrival fired both `onDevicePresenceEvent` and the old `onDeviceAppeared` → fixed in 0.4.118 (old callbacks ignored on 36+). |
+
+Verdict: **go for step 1** (association + presence works on Android 16 and costs the person one tap). The open part, whether presence survives an address change, is answered by step 1's own overnight test (the Mac sleeps → new address on wake?). **Step 2 does not depend on it**: the phone finds the Mac's GATT service by Ferry's token UUID, whatever the address.
+Not covered: Android 13–15 (callbacks differ: by address below 36), other phone makers, Intel Macs.
+Seen during the test, not caused by it as far as the log shows: the cable data line dropped at 20:36, 20:44 and 20:53 (Wi-Fi took over each time; the last one in the same second the owner's call started).
+
 ## The steps
 
 Hours are focused work plus the phone tests. The size figures are estimates from how much code each step adds (Java compiles to about 20–25 bytes per line, Swift to about 60–80).
