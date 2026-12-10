@@ -327,11 +327,17 @@ public class MainActivity extends Activity {
     private static final int PICK_FILE = 9;
 
     /** The one-time companion offer: one plain line, then Android's own one-tap dialog. Never asked again. */
+    private android.app.AlertDialog companionDialog;
+    @Override protected void onDestroy() {
+        if (companionDialog != null && companionDialog.isShowing()) { companionDialog.dismiss(); Companion.cancel(); }
+        else if (Companion.busy) Companion.cancel();
+        super.onDestroy();
+    }
     private void offerCompanion() {
         Companion.busy = true;
         LinkService.prefs(this).edit().putBoolean("cdmAsked", true).apply();
         FerryInput.log("companion: offered (once)");
-        new android.app.AlertDialog.Builder(this)
+        companionDialog = new android.app.AlertDialog.Builder(this)
                 .setMessage("Let Android know your Mac so Ferry reconnects by itself.")
                 .setPositiveButton("Continue", (d, w) -> Companion.start(this))
                 .setNegativeButton("Not now", (d, w) -> { FerryInput.log("companion: not now"); Companion.busy = false; refresh(); })

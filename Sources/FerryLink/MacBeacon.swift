@@ -31,6 +31,7 @@ final class MacBeacon: NSObject, CBPeripheralManagerDelegate {
     private var manager: CBPeripheralManager?
     private var secret: Data?
     private var advertisedSlot: Int64?
+    private var pending = false             // startAdvertising called, its callback not yet in
     private var failedSlot: Int64?          // a slot whose advertisement failed: tried again at the next slot only
     private var timer: DispatchSourceTimer?
 
@@ -86,14 +87,14 @@ final class MacBeacon: NSObject, CBPeripheralManagerDelegate {
         guard let manager, let secret else { return }
         guard manager.state == .poweredOn else { return }
         let slot = MacBeaconToken.slot()
-        if slot == advertisedSlot && manager.isAdvertising { return }
+        if slot == advertisedSlot && (manager.isAdvertising || pending) { return }
         if slot == failedSlot { return }
         if advertisedSlot != nil && slot == advertisedSlot { log("advertisement was dropped by the system: restarting") }
         manager.stopAdvertising()
         let uuid = CBUUID(data: MacBeaconToken.bytes(secret: secret, slot: slot))
         manager.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [uuid],
                                   CBAdvertisementDataLocalNameKey: Self.localName])
-        advertisedSlot = slot
+        advertisedSlot = slot; pending = true
         // The UUID is logged only by its fixed prefix and slot: the rest is the token.
         log("advertising slot \(slot)")
     }
@@ -115,6 +116,7 @@ final class MacBeacon: NSObject, CBPeripheralManagerDelegate {
         default: name = "unknown"
         }
         log("Bluetooth \(name)")
+        pending = false
         if peripheral.state == .poweredOn {
             advertisedSlot = nil; failedSlot = nil
             refresh()
@@ -125,6 +127,7 @@ final class MacBeacon: NSObject, CBPeripheralManagerDelegate {
     }
 
     func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
+        pending = false
         if let error {
             log("advertising failed: \(error.localizedDescription)")
             failedSlot = advertisedSlot; advertisedSlot = nil      // tried again at the next slot

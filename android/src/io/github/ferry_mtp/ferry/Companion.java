@@ -48,7 +48,7 @@ final class Companion {
         try {
             if (!c.getPackageManager().hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)) return null;
             return c.getSystemService(CompanionDeviceManager.class);
-        } catch (Exception e) { return null; }
+        } catch (Throwable e) { return null; }
     }
 
     static boolean bluetoothOn(Context c) {
@@ -56,7 +56,7 @@ final class Companion {
             BluetoothManager bm = c.getSystemService(BluetoothManager.class);
             BluetoothAdapter a = bm == null ? null : bm.getAdapter();
             return a != null && a.isEnabled();
-        } catch (Exception e) { return false; }
+        } catch (Throwable e) { return false; }
     }
 
     /** Ferry's association with the Mac, or null. */
@@ -68,7 +68,7 @@ final class Companion {
             int want = LinkService.prefs(c).getInt("cdmId", -1);
             for (AssociationInfo a : all) if (a.getId() == want) return a;
             return all.isEmpty() ? null : all.get(0);
-        } catch (Exception e) { return null; }
+        } catch (Throwable e) { return null; }
     }
 
     /** "on", "off" or "unsupported", for the Mac's log. */
@@ -130,7 +130,7 @@ final class Companion {
                 @Override public void onAssociationCreated(AssociationInfo info) { created(a.getApplicationContext(), info); done(a); }
                 @Override public void onFailure(CharSequence error) { FerryInput.log("companion: not associated: " + error); done(a); }
             });
-        } catch (Exception e) {
+        } catch (Throwable e) {
             FerryInput.log("companion: associate failed: " + e);
             done(a);
         }
@@ -144,6 +144,12 @@ final class Companion {
         if (code == Activity.RESULT_OK && info != null) created(a.getApplicationContext(), info);
         else if (code != Activity.RESULT_OK) FerryInput.log("companion: Android's dialog closed without an association (result " + code + ")");
         done(a);
+    }
+
+    /** The activity went away (rotation, reclaimed): its dialog and the wait for the Mac end with it. */
+    static void cancel() {
+        busy = false; waiting = null;
+        if (timeout != null) main.removeCallbacks(timeout);
     }
 
     private static void done(Context c) {
@@ -175,7 +181,7 @@ final class Companion {
                 m.startObservingDevicePresence(addr.toString());
             }
             if (loud) FerryInput.log("companion: watching for the Mac nearby (" + (Build.VERSION.SDK_INT >= 36 ? "by association" : "by address") + ")");
-        } catch (Exception e) {
+        } catch (Throwable e) {
             FerryInput.log("companion: can't watch for the Mac: " + e);
         }
     }
@@ -192,7 +198,7 @@ final class Companion {
         if (m != null) {
             try {
                 for (AssociationInfo a : m.getMyAssociations()) { m.disassociate(a.getId()); FerryInput.log("companion: removed the old Mac's association " + a.getId()); }
-            } catch (Exception e) { FerryInput.log("companion: can't remove the old association: " + e); }
+            } catch (Throwable e) { FerryInput.log("companion: can't remove the old association: " + e); }
         }
         LinkService.prefs(c).edit().remove("cdmId").remove("cdmAsked").apply();
     }
