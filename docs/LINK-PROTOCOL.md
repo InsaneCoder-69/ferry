@@ -95,6 +95,7 @@ The plaintext's first byte is its type:
 | `camera_stop` / `camera_key` | Mac→phone | stop the camera / resend header and keyframe |
 | `camera_state` | phone→Mac | `state`: asking / on / off; `rot` sensor orientation (degrees); `front`; `reason` when off |
 | `hotspot_prompt` | Mac→phone | ask the user to turn the hotspot on: notification, and the tethering screen opened directly when "Display over other apps" is allowed |
+| `hotspot_wait` | phone→Mac | `why`: "locked" (0.4.149): the hotspot comes on after the unlock; the Mac waits up to 2 min with an "Unlock your phone" notification instead of asking for the password |
 | `hotspot_state` | phone→Mac | `on`: true when the hotspot is already on (best effort) |
 | `mirror_state` | phone→Mac | `state`: `asking`, `on` (with `w`, `h`, `rot` = Surface.ROTATION_*), `off` (with `reason`) |
 | `otp` | phone→Mac | `code`, `from`: a one-time code read from an incoming SMS |

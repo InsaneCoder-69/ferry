@@ -1114,6 +1114,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "hotspot_creds":
             if let ssid = m["ssid"] as? String, let pw = m["pass"] as? String, !ssid.isEmpty { phoneHotspotCreds(ssid: ssid, password: pw) }
         case "privnet_state", "privnet_ready", "privnet_fail", "privnet_stopped": privnet.handle(m)     // step 4
+        case "hotspot_wait":                        // the phone is locked: its hotspot comes on after the unlock
+            if hotspotWaitingCreds {
+                hotspotPhoneLocked = true
+                linkLog("hotspot: the phone is locked; waiting for the unlock \(hotspotSinceTap)")
+                post(id: "hotspot", title: "Unlock your phone", body: "Its hotspot turns on after you unlock it; this Mac then joins by itself.")
+            }
         case "hotspot_state":
             let on = m["on"] as? Bool ?? false
             linkLog("hotspot: phone reports it is \(on ? "on" : "off") \(hotspotSinceTap)")
@@ -1878,7 +1884,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         session?.send(["t": "hotspot_prompt"])
         linkLog("hotspot: asked the phone \(hotspotSinceTap)")
         post(id: "hotspot", title: "Turning on your phone's hotspot", body: "This Mac joins it by itself in a few seconds.")
-        hotspotWaitingCreds = true
+        hotspotWaitingCreds = true; hotspotPhoneLocked = false
         // P1.4: the phone's own name and password usually arrive first; joining the saved pair at once as well made two
         // associations per tap. The saved pair is the fallback after 2 s without the phone's answer.
         if let (ssid, pw) = saved {
@@ -1888,13 +1894,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 self.startHotspotJoin(ssid: ssid, password: pw, prompted: true)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
-            guard let self, self.hotspotWaitingCreds else { return }
-            self.hotspotWaitingCreds = false
-            if self.hotspotJoin == nil { self.askHotspotAgain(wrong: nil) }
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in self?.hotspotNoAnswer(tap: self?.hotspotTapAt) }
     }
     var hotspotWaitingCreds = false
+    var hotspotPhoneLocked = false
     /// P1.4 timing: every hotspot hop is logged with the time since the tap.
     var hotspotTapAt: Date?
     var hotspotSinceTap: String { hotspotTapAt.map { String(format: "(%.1f s after the tap)", Date().timeIntervalSince($0)) } ?? "" }
@@ -1943,6 +1946,21 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     @objc func hotspotLocationCheck() { linkLog("hotspot: location \(hotspotLocation.authorizationStatus.rawValue) canSeeNames=\(HotspotJoin.canSeeNames)") }
 
     /// The saved hotspot name isn't on the air: ask for the right name and password once, then join.
+    /// 25 s after the tap without the phone's name and password. A locked phone gets 2 min for the unlock, then a quiet
+    /// notification; the typed-password window is only for a phone that answered and still couldn't read them.
+    func hotspotNoAnswer(tap: Date?) {
+        guard hotspotWaitingCreds, hotspotJoin == nil, tap == hotspotTapAt else { return }
+        if hotspotPhoneLocked {
+            if let t = tap, Date().timeIntervalSince(t) < 140 {
+                return DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.hotspotNoAnswer(tap: tap) }
+            }
+            hotspotWaitingCreds = false
+            linkLog("hotspot: the phone stayed locked; gave up \(hotspotSinceTap)")
+            return post(id: "hotspot", title: "Phone hotspot not turned on", body: "Your phone stayed locked. Unlock it and choose Hotspot again.")
+        }
+        hotspotWaitingCreds = false
+        askHotspotAgain(wrong: nil)
+    }
     func askHotspotAgain(wrong: String?) {
         linkLog("hotspot: no network named as saved; asking for the hotspot's name and password")
         RunLoop.main.perform(inModes: [.common]) { [weak self] in      // modals from the run loop, never a main-queue block

@@ -1189,6 +1189,8 @@ public class LinkService extends Service implements Link.Listener {
                     send(json("hotspot_state").put2("on", true));
                     if (!FerryInput.on()) return;                // else: visit the page anyway to read its name and password
                 }
+                // Locked: Settings can't open until the person unlocks; the Mac waits instead of asking for a password.
+                if (getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()) send(json("hotspot_wait").put2("why", "locked"));
                 if (FerryInput.on()) FerryInput.hotspotOn(this);
                 else HotspotHelper.promptTurnOn(this, CH_EVENTS, prefs(this).getString("macName", "Your Mac"));
                 openFromBackground(HotspotHelper.settingsIntent(this), 104);
