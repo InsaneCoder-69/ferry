@@ -1329,7 +1329,9 @@ public class LinkService extends Service implements Link.Listener {
         try { allowed = getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()); }
         catch (Exception e) { return; }
         SharedPreferences p = prefs(this);
-        boolean seen = p.getBoolean("batteryAllowedSeen", false);
+        // "Asked once" counts as "was allowed": an update that flips it before this build first ran (seen 12-11 on the
+        // realme, 0.4.137 → 0.4.138) would otherwise never show.
+        boolean seen = p.getBoolean("batteryAllowedSeen", false) || p.getBoolean("batteryAsked", false);
         if (allowed && !seen) p.edit().putBoolean("batteryAllowedSeen", true).apply();
         boolean flipped = batteryFlipped(seen, allowed);
         if (lastBatteryAllowed != null && lastBatteryAllowed != allowed)

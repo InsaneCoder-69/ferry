@@ -1949,6 +1949,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog("solo: \(soloPhone ?? "off"); paired: " + store.pairs.map { "\($0.key)=\($0.value["name"] ?? "")" }.joined(separator: ", "))
                 if let only = soloPhone, let s = session, s.peerId != only { s.send(["t": "bye"]); s.close("solo test") }
             }
+            else if c == "battsetup" { linkLog("test: asking the phone for background run"); askPhoneBattery() }
             else if c == "fastlane:reset" { UserDefaults.standard.removeObject(forKey: "fastLaneFailed"); linkLog("fast lane: test reset") }
             else if c.hasPrefix("sendfile:") { send(file: URL(fileURLWithPath: String(c.dropFirst(9)))) }
             else if c.hasPrefix("reply:") {           // reply:<key>##<text>, as the notification's Reply button does
