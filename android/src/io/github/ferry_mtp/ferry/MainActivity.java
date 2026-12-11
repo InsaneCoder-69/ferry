@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
         extrasHeader.setOnClickListener(v -> { extrasOpen = !extrasOpen; refresh(); });
         col.addView(extrasHeader);
         extras = new LinearLayout(this); extras.setOrientation(LinearLayout.VERTICAL); col.addView(extras);
+        Button lg = button("Share a log for a bug report", v -> shareLog()); lg.setAlpha(0.8f); col.addView(lg);
 
         ScrollView sv = new ScrollView(this); sv.addView(col);
         // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars.
@@ -521,6 +522,22 @@ public class MainActivity extends Activity {
         boolean any = false; for (int x : r) any |= x == 0;
         if (any && s != null) s.send(LinkService.json("perms_changed"));
         refresh();
+    }
+
+    /** P6.7: this phone's own recent log, personal fields removed; the person picks where it goes (Ferry sends nothing). */
+    private void shareLog() {
+        new Thread(() -> {
+            String ver = "?";
+            try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) { }
+            String text = LogRedact.header(ver) + "Names, addresses, numbers and anything in quotes are removed. Read it before you share it.\n\n"
+                    + LogRedact.clean(LogRedact.ownLog(), Settings.Global.getString(getContentResolver(), "device_name"),
+                            LinkService.prefs(this).getString("macName", null));
+            runOnUiThread(() -> {
+                Intent s = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, "Ferry phone log").putExtra(Intent.EXTRA_TEXT, text);
+                startActivity(Intent.createChooser(s, "Share Ferry's log"));
+            });
+        }, "log-share").start();
     }
 
     private Button button(String s, View.OnClickListener l) {

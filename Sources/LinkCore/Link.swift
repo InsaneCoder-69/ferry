@@ -5,6 +5,7 @@ import CryptoKit
 public func linkLog(_ s: String) {
     let line = "\(ISO8601DateFormatter().string(from: Date())) \(s)\n"
     FileHandle.standardError.write(Data(line.utf8))
+    LogRing.add(line)
 }
 
 /// Where long-term pairing secrets live. Kept behind a protocol so it can move to the Keychain.

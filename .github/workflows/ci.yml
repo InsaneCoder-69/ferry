@@ -9,7 +9,7 @@ jobs:
   build-and-test:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build
         run: swift build -c release
       - name: Engine tests (simulated phone)
@@ -23,7 +23,7 @@ jobs:
           kb=$(du -sk build/Ferry.app | cut -f1)
           echo "Ferry.app: ${kb} KB"
           [ "$kb" -lt 5120 ]
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: Ferry.app
           path: build/Ferry.app
@@ -32,8 +32,8 @@ jobs:
   phone:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -41,7 +41,7 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
       - name: Phone build + host tests
         run: android/build.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: Ferry.apk
           path: android/build/Ferry.apk

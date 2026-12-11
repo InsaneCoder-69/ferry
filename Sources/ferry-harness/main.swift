@@ -885,5 +885,12 @@ test("keyring: a removed device can come back: a code pairing works again, and a
 }
 
 try? FileManager.default.removeItem(at: tmp)
+test("log export: personal fields removed, times and states kept (same vectors as the phone)") {
+    for (input, names, want) in LogRedact.vectors {
+        let got = LogRedact.clean(input, names: names)
+        check(got == want, "redact: \(want)" + (got == want ? "" : " (got \(got))"))
+    }
+}
+
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
