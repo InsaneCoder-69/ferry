@@ -197,19 +197,20 @@ This replaces every "paid upgrade" in 4.1. Nothing in this plan depends on money
    apps that fail Gatekeeper (disabled from 2026-09-01, Homebrew 5.0 notes and discussion #7050); a project tap with
    a source-built formula is possible later.
 5. **Android install: no fee; one-time setup only where Google enforces verification** (P6.3a). Google's verified
-   account is the only thing money would buy, and there is no waiver for open source, non-profits or India (official
-   FAQ, 2026-12-11). At ₹0 the phone app stays unregistered: in countries where verification is enforced (Brazil,
+   account is the only thing money would buy; no waiver for open source, non-profits or India was found on Google's
+   FAQ or full-distribution pages (read 2026-12-11; the only waiver is for the 50-device limited account). At ₹0 the phone app stays unregistered: in countries where verification is enforced (Brazil,
    Indonesia, Singapore, Thailand since 2026-09-30; worldwide in 2027; India not named), each new phone does Google's
    "advanced flow" once. Elsewhere, install is as today. **This is the one place ₹0 costs quality**, and it conflicts
-   with the rule "users never open Developer options": the owner chose ₹0 (12-11 late), so the rule becomes
-   "only once per phone, only where Google requires it, guided step by step by the Mac, and switched off again after".
+   with the rule "users never open Developer options". The owner asked for both ₹0 and no loss of quality; they
+   collide only here. **Default chosen by Claude, the owner can overrule:** ₹0 wins, and the rule becomes "only once
+   per phone, only where Google requires it, guided step by step by the Mac, and switched off again after".
 6. **Nobody's time is bought either.** Volunteers, emulators and free device labs test; the owner never needs to pay
    for a device or a service.
 
 ### 4.1 Zero budget (owner, 2026-12-11: no money at all; "choose whatever path"; superseded by 4.2 where they differ)
-Every choice below costs ₹0. Money enters only if sponsors give it, and then only for the two optional fees.
+Every choice below costs ₹0. Where this table and 4.2 differ, 4.2 wins: no paid upgrade is planned.
 
-| Gate | Chosen path at ₹0 | Paid upgrade, only when sponsored |
+| Gate | Chosen path at ₹0 | Paid alternative (not planned) |
 |---|---|---|
 | D1 relay and push | Free Cloudflare account (Workers + Durable Objects free plan) and free Firebase project, created by the owner. The relay code lives in the repo with a one-click "deploy your own" so anyone can run their own copy on their own free account; the project's shared relay only sends wake pushes and carries small items. Apply to Cloudflare's open-source credits (Project Alexandria) once Ferry has users | none needed |
 | D2 distribution | GitHub Releases for both apps (the Mac carries the phone app); unregistered with Google, so a one-time "advanced flow" per phone only where verification is enforced (4.2 rule 5, P6.3a). F-Droid (free, builds from source; no Google libraries, so its build wakes through UnifiedPush only) and IzzyOnDroid; Obtainium works with GitHub Releases | none (4.2) |
@@ -379,7 +380,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - **P2.3** Tally update in ECOSYSTEM-PLAN with R-rows; push after localci.
 - Exit: every Phase 1 bar met on the realme, the second phone and the emulators, or a named wall.
 
-### Phase 3 — Relay: no shared Wi-Fi without leaving it, and far apart (needs D1; ~40 h)
+### Phase 3 — Relay: no shared Wi-Fi without leaving it, and far apart (needs D1; ~45 h with P3.5 required)
 
 **P3.1 Spike: can the phone receive FCM without Gradle?** (nobody, 4 h)
 - Now: the phone app builds with bare SDK tools; the Firebase SDK is a set of AAR libraries with dependencies.
@@ -394,6 +395,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   pair's id, never a name). WebSocket with hibernation; holds sealed frames up to 60 s for a peer that is waking.
   The Mac keeps one outbound WebSocket only while it has no local link to the phone; the phone connects only when woken
   or when its local links are all gone. Message format: the link's existing frames, sealed with the existing session keys.
+  Scope since 4.2: wake, address exchange for P3.5, and small sealed items (clipboard text, notifications, a text
+  reply) only when no direct path forms; never files or Phone Screen.
 - Security: the Worker authenticates each side with a token derived from the pairing secret (HKDF label "ferry-relay"),
   stores nothing after delivery, logs no payload.
 - Test: Mac and phone exchange a clipboard frame through the Worker with local links forced closed (`door:`), ≤ 1 s
@@ -412,9 +415,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 **P3.4 Ladder integration** (8 h)
 - How: `LinkController` gains a relay session kind beside usb/wifi; it is used only when no local link exists; a local
   link replaces it at once (the way Wi-Fi replaces a stale cable session today). Phone Screen and files > 20 MB stay on
-  local links; when only the relay exists, the Mac offers the private network for them as today.
+  local links by default; far apart they may use a direct path (P3.5) only if the person turns on "Phone Screen and
+  big files over mobile data" (off by default, with the data cost shown); never the relay.
 - Test (at home, no travel needed): phone on mobile data with its Wi-Fi off, Mac on home Wi-Fi: copy both ways ≤ 3 s,
-  notification ≤ 3 s, a text reply ≤ 5 s, a 10 MB file; then turn the phone's Wi-Fi back on: link moves to LAN ≤ 5 s.
+  notification ≤ 3 s, a text reply ≤ 5 s (direct path or mailbox), a 10 MB file over a direct path only (skipped and
+  logged if none forms); then turn the phone's Wi-Fi back on: link moves to LAN ≤ 5 s.
 
 **P3.5 Direct path before relay** (required since 4.2; 12 h)
 - Why: at ₹0 the project's relay can carry wakes and address exchange for everyone, but not everyone's data. Data
@@ -422,8 +427,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - How: after the wake, both sides send their addresses through the Worker: IPv6 addresses, plus the public IPv4
   address and port learned from free STUN (`stun.cloudflare.com`). Both then send UDP to each other at the same time
   (hole punching) and run the link's existing sealed frames over it (QUIC or the link's own framing over UDP); try
-  for 2 s, then fall back to the sealed mailbox for small items only. Phone Screen and big files far apart go only
-  over a direct path; without one, the Mac says so instead of relaying them.
+  for 2 s, then fall back to the sealed mailbox for small items only. Phone Screen and big files far apart stay off
+  unless the person opts in (P3.4); with no direct path, the Mac says so instead of relaying them.
 - Test: record how often a direct path forms on the owner's carrier and home router, and on a second carrier
   (P1.12's phone, if the owner chooses); success rate and setup time are logged per network, never names.
 - Pass: direct path ≤ 3 s when it forms; fallback never slower than without P3.5.
@@ -440,7 +445,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Budget (research report, Cloudflare pricing page 2026-11): 100,000 requests/day per account; incoming WebSocket
   messages count 20 to 1, outgoing are free. A far-apart session that goes direct (P3.5) costs about 5–10 requests
   (wake, address exchange, close), so one free account carries roughly 10,000–20,000 far-apart sessions a day
-  (estimate, to be measured in P3.4). Nearby use costs no requests at all. Rules: relay only when no local link
+  (estimate, to be measured in P3.4). Add the Mac's standing WebSocket while it is away from the phone: each
+  reconnect after sleep or a network change is a request (estimate 5–20 a day per away Mac). Durable Objects on the
+  free plan also cap active time at 13,000 GB-s a day (about 29 hours of one object awake, at 128 MB), so the
+  objects must hibernate between messages; over any free limit, that operation fails with an error, not a bill
+  (Cloudflare Durable Objects pricing page). Nearby use costs no requests at all. Rules: relay only when no local link
   exists (already the rule), a per-pair daily quota in the Durable Object, never a paid plan (4.2 rule 1), and the
   "deploy your own" path below. Cloudflare's open-source credits (Project Alexandria) are applied for when Ferry
   has users; they are free, not money.
@@ -561,14 +570,16 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 - **P6.2** Privacy statement in the README: what never leaves the devices; what the relay and push service can see
   (timing and size, not content).
 - **P6.3** Distribution per D2: GitHub release with both apps. Mac: the website's first instruction is the one-line
-  `install.sh` (no quarantine mark, so no "Open Anyway": documented by Apple DTS, not yet tested here; suspected
-  until P6.8's fresh-install test on a Mac that never ran Ferry); the browser download is the second way, with "Open Anyway" steps and
+  `install.sh` (no quarantine mark, so no "Open Anyway": documented by Apple DTS; checked on the test Mac 12-11,
+  macOS 27.2.1: a file fetched with curl carries no `com.apple.quarantine`, only `com.apple.provenance`; launch on a
+  Mac that never ran Ferry stays suspected until P6.8's fresh-install test); the browser download is the second way, with "Open Anyway" steps and
   screenshots (System Settings → Privacy & Security → Open Anyway). F-Droid and IzzyOnDroid listings; Obtainium
-  instructions; later, a project Homebrew tap with a source-built formula.
+  instructions; later, a project Homebrew tap with a source-built formula. Note: the latest public release is v1.0.0
+  (2026-12-05, 550 KB), so the one-line install gives an old build until a new release is cut (P6.8).
 - **P6.3a Android developer verification (Google), at ₹0.** Since August 2026 Google requires apps installed outside
   Play on certified Android phones to come from a verified developer: enforced in Brazil, Indonesia, Singapore and
   Thailand from 2026-09-30, worldwide in 2027 (Android Developers guides; India not named). The verified account costs
-  $25 with no waiver for open source or India (official FAQ, read 2026-12-11), so at ₹0 Ferry stays unregistered
+  $25 (no waiver for open source or India found on the FAQ or full-distribution pages, read 2026-12-11), so at ₹0 Ferry stays unregistered
   (4.2 rule 5). Google's FAQ, quoted facts:
   - Unregistered apps install and update only with the "advanced flow" on, or through ADB.
   - Advanced flow: turn on developer mode, a check that nobody is coaching you, restart, wait one day, confirm with
@@ -620,8 +631,8 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 | 12-13 Sun | P1.14 cable rows | **plug the C-to-C cable** |
 | 12-13 night | P1.1 night 2 | unplug at bedtime |
 | 12-14 → 12-18 | P2.2 one phone update, then the 5-night count; P3.2–P3.4 | 5 nights unplugged; **second-phone block ~60 min whenever the owner chooses (P1.9, P1.11, P1.12)** |
-| 12-17 → | P3.5–P3.7, Phase 4 by priority, Phase 5 | **owner walkthrough (P5.7)** |
-| release | Phase 6 | **D2, D3** |
+| 12-17 → | P3.5 (required), P3.6–P3.9, Phase 4 by priority, Phase 5 | **owner walkthrough (P5.7)** |
+| release | Phase 6 (₹0 rules, 4.2) | **D2 listings (F-Droid, IzzyOnDroid)** |
 
 ---
 
