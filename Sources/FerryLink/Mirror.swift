@@ -170,10 +170,12 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     private func airKey(_ k: String) { send(["t": "in_key", "k": k]) }
 
     /// One touch API for both transports. p is in the phone's natural orientation (0...1).
-    private func touch(_ down: Bool, _ p: CGPoint, move: Bool = false) {
+    private func touch(_ down: Bool, _ p: CGPoint, move: Bool = false, probe: Int = 0) {
         if useAir {
             let (x, y) = shownPoint(p)
-            send(["t": "in_touch", "a": !down ? 2 : (move ? 1 : 0), "x": x, "y": y])
+            var m: [String: Any] = ["t": "in_touch", "a": !down ? 2 : (move ? 1 : 0), "x": x, "y": y]
+            if probe != 0 { m["probe"] = probe }          // test only: the phone reports when the finger lifted
+            send(m)
             return
         }
         hid.touch(down, p.x, p.y, move: move)
@@ -344,8 +346,19 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     private var latT0: Date?
     func latencyTest(_ vx: Double, _ vy: Double) {
         latT0 = Date()
-        touch(true, naturalPoint(vx, vy))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.touch(false, self?.naturalPoint(vx, vy) ?? .zero) }
+        probeSeq += 1; let id = probeSeq; probeSentAt = Date()
+        touch(true, naturalPoint(vx, vy), probe: id)
+        if !useAir { linkLog("mirror click timing: the click goes as a USB mouse; only the changed-frame time is measured") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.touch(false, self?.naturalPoint(vx, vy) ?? .zero, probe: id) }
+    }
+
+    /// The phone's answer to a timed click (3.16): how long it held the finger and how soon it lifted after the "up"
+    /// arrived. A click lands on time when the hold is close to the 40 ms the Mac sent and the lift follows within a frame.
+    private var probeSeq = 0, probeSentAt = Date.distantPast
+    func probeDone(_ m: [String: Any]) {
+        guard (m["probe"] as? Int) == probeSeq else { return }
+        let rt = Int(Date().timeIntervalSince(probeSentAt) * 1000)
+        linkLog("mirror click timing: down and up sent 40 ms apart; the phone held the finger \(m["held"] as? Int ?? -1) ms and lifted it \(m["lift"] as? Int ?? -1) ms after the up arrived; down sent → lift reported back \(rt) ms")
     }
 
     /// Smoothness probe: a 0.6 s finger swipe across the picture (x0 → x1 at height y), logging frame pacing.

@@ -728,6 +728,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("phone unlock: \(m["ok"] as? Bool == true ? "ok" : "failed (\(m["why"] ?? ""))")")
             mirror?.unlockResult(m)
         case "uc_state": universal.phoneState(m)
+        case "touch_done": mirror?.probeDone(m)
         case "uc_edge": universal.phoneEdge(m)
         case "uc_scrolled": universal.phoneScrolled()
         case "photo": photos?.add(m)
@@ -1707,6 +1708,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         switch m["t"] as? String {
         case "clip":
             handle(m)
+            // A receipt, so the phone sends a copy again that Bluetooth lost (12-11: 1 of 3 lost next to a ring).
+            if let text = m["text"] as? String { macBeacon.bleSend(["t": "clip_ok", "ok": true, "n": (text as NSString).length]) }
         case "clip_ok":
             clipWaiting = nil                     // the phone has the Mac's copy: don't send it again when the link is back
             handle(m)

@@ -873,7 +873,7 @@ public class LinkService extends Service implements Link.Listener {
                 break;
             case "file_end": closeIncoming(m.optInt("id")); break;
             case "mirror_start": macWantsMirror = true; main.post(this::askMirror); break;
-            case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y")); break;
+            case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y"), m.optInt("probe")); break;
             case "in_key": FerryInput.key(m.optString("k")); break;
             case "uc": FerryInput.pointer(m.optInt("on"), m.optDouble("x"), m.optDouble("y")); break;
             case "in_text": FerryInput.text(m.optString("s")); break;

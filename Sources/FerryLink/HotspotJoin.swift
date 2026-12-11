@@ -185,8 +185,19 @@ final class HotspotJoin {
                     // so take the exact name, else the one that differs only in those.
                     let key = { (x: String) in x.lowercased().filter { $0.isLetter || $0.isNumber } }
                     let ts = Date()
-                    let all = (try? cw.scanForNetworks(withName: nil)) ?? []
-                    let scan = String(format: "scan %.1f s, %d networks", Date().timeIntervalSince(ts), all.count)
+                    var all = Array((try? cw.scanForNetworks(withName: nil)) ?? [])
+                    var took = Date().timeIntervalSince(ts)
+                    var scan = String(format: "scan %.1f s, %d networks", took, all.count)
+                    // macOS answers a scan asked within seconds of the last one from its cache (0.0 s), so most
+                    // "not seen" were no look at all (12-11: 2 real scans in 22 s). Then ask for this name directly:
+                    // a directed probe for the phone's network.
+                    if took < 0.5, !all.contains(where: { $0.ssid == ssid }) {
+                        let td = Date()
+                        let named = Array((try? cw.scanForNetworks(withName: ssid, includeHidden: true)) ?? [])
+                        let tookNamed = Date().timeIntervalSince(td)
+                        all += named; took = max(took, tookNamed)
+                        scan += String(format: "; by name %.1f s, %d found", tookNamed, named.count)
+                    }
                     if let net = all.first(where: { $0.ssid == ssid }) ?? all.first(where: { $0.ssid.map { key($0) == key(ssid) && !key(ssid).isEmpty } == true }) {
                         let ch = net.wlanChannel
                         let band = ch.map { $0.channelBand == .band5GHz ? "5 GHz" : $0.channelBand == .band2GHz ? "2.4 GHz" : $0.channelBand == .band6GHz ? "6 GHz" : "?" } ?? "?"
@@ -202,7 +213,9 @@ final class HotspotJoin {
                         } catch { log("join failed: \(error.localizedDescription)"); leftHome = true }
                     } else {
                         log("Looking for \"\(ssid)\" \(at()): not seen (\(scan))")
-                        notSeen += 1; if notSeen >= 10 * names.count { fail(HotspotJoin.notFound); return }
+                        // Only a real look counts as a miss; cached answers run on until the deadline instead.
+                        if took >= 0.5 { notSeen += 1 }
+                        if notSeen >= 6 * names.count { fail(HotspotJoin.notFound); return }
                     }
                     if Date() >= deadline { fail("Could not join \(ssid) within \(Int(timeout)) seconds. Check the phone's hotspot is on."); return }
                     Thread.sleep(forTimeInterval: 2)

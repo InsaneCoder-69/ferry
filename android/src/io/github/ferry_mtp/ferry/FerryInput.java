@@ -875,9 +875,26 @@ public class FerryInput extends AccessibilityService {
     private long lastAt;
 
     /** a: 0 down, 1 move, 2 up. x, y: 0…1 of the screen as it is shown now (current rotation). */
-    static void touch(int a, double x, double y) {
+    static void touch(int a, double x, double y, int probe) {
         FerryInput f = instance;
-        if (f != null) f.h.post(() -> f.onTouch(a, x, y));
+        if (f != null) f.h.post(() -> { f.onProbe(a, probe); f.onTouch(a, x, y); });
+    }
+
+    /** Test only (the Mac's timed click, 3.16): when the down and up arrived and when the finger really lifted. */
+    private int probeId;
+    private long probeDownAt, probeUpAt;
+    private void onProbe(int a, int probe) {
+        if (probe == 0) { if (a == 0) probeId = 0; return; }
+        long now = SystemClock.uptimeMillis();
+        if (a == 0) { probeId = probe; probeDownAt = now; probeUpAt = 0; }
+        else if (a == 2 && probe == probeId) probeUpAt = now;
+    }
+    private void probeLifted() {
+        if (probeId == 0 || probeUpAt == 0) return;
+        long now = SystemClock.uptimeMillis();
+        LinkService s = LinkService.instance;
+        if (s != null) s.send(LinkService.json("touch_done").put2("probe", probeId).put2("held", now - probeDownAt).put2("lift", now - probeUpAt));
+        probeId = 0;
     }
 
     private void onTouch(int a, double vx, double vy) {
@@ -933,7 +950,7 @@ public class FerryInput extends AccessibilityService {
         boolean ok = dispatchGesture(new GestureDescription.Builder().addStroke(s).build(), new GestureResultCallback() {
             @Override public void onCompleted(GestureDescription g) {
                 inFlight = false;
-                if (!s.willContinue()) stroke = null;
+                if (!s.willContinue()) { stroke = null; probeLifted(); }
                 pump();
             }
             @Override public void onCancelled(GestureDescription g) {

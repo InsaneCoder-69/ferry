@@ -186,8 +186,27 @@ final class PrivateNet: NSObject {
         if m.state == .running, m.job == .test, !b, testHold > now { b = true }
         apply(m.on(.tick(busy: b), now: now))
         if m.state == .running { jobEndedAt = nil } else if before == .running, m.state == .ending { jobEndedAt = now }
+        radioCheck(now)
     }
     private var testHold = Date.distantPast
+    private var askSeq = 0
+
+    /// While the Mac sits on the phone's network: every 5 s, note a change of network or a weak signal, so a stalled
+    /// link (12-11: Phone Screen's session timed out after ~2 min with nothing logged) shows whether the Mac's Wi-Fi
+    /// moved or faded. Names are not logged: "the phone's" or "another".
+    private func radioCheck(_ now: Date) {
+        guard joinedAt != nil, [.linking, .running, .lost].contains(m.state), now >= radioNext,
+              let i = HotspotJoin.wifiInterface(), let cw = CWWiFiClient.shared().interface(withName: i) else { return }
+        radioNext = now.addingTimeInterval(5)
+        let ssid = cw.ssid(), rssi = cw.rssiValue()
+        let net = ssid == nil ? (cw.powerOn() ? "no network" : "Wi-Fi off") : ssid == marker?.hotspot ? "the phone's" : "another network"
+        let weak = ssid != nil && rssi < -80
+        if net != radioNet || weak != radioWeak {
+            log("the Mac's Wi-Fi: \(net)\(ssid == nil ? "" : ", rssi \(rssi), \(Int(cw.transmitRate())) Mbit/s")")
+            radioNet = net; radioWeak = weak
+        }
+    }
+    private var radioNext = Date.distantPast, radioNet = "", radioWeak = false
 
     @discardableResult private func send(_ msg: [String: Any]) -> Bool {
         if let s = link?.session, !s.isClosed { s.send(msg); return true }
@@ -203,7 +222,18 @@ final class PrivateNet: NSObject {
             switch a {
             case .askPhone:
                 let why: String = { switch m.job { case .file: return "file"; case .screen: return "screen"; case .test: return "test" } }()
+                let viaLink = link?.session.map { !$0.isClosed } ?? false
                 if !send(["t": "privnet_start", "why": why]) { log("couldn't reach the phone to ask") }
+                // A link that is dying (12-11: the phone's Wi-Fi switched off seconds before) swallows the ask and
+                // the round waited 25 s for nothing: with no answer in 3 s, ask once more over Bluetooth.
+                askSeq += 1
+                if viaLink, sideChannel != nil {
+                    let seq = askSeq
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                        guard let self, self.askSeq == seq, self.m.state == .asking else { return }
+                        if self.sideChannel?(["t": "privnet_start", "why": why]) == true { self.log("no answer in 3 s over the link; asked again over Bluetooth") }
+                    }
+                }
             case .notice:
                 let s = snap
                 let line = PrivNetRules.noticeLine(home: s?.home, wifiOn: s?.wifiOn ?? true, job: m.job)
@@ -307,6 +337,7 @@ final class PrivateNet: NSObject {
 
     private func finish(_ failure: String?) {
         timer?.invalidate(); timer = nil
+        radioNet = ""; radioWeak = false; radioNext = .distantPast
         let s = snap, left = leftThisRound
         leftThisRound = false
         let jobs = pending; pending = []
