@@ -114,6 +114,31 @@ What went into the freeze (Phase A):
 | R8 | Phone Screen over the phone's network (phone Wi-Fi on, cable out, home screen pages swiped by `swipeL/R`), realme | ~60 fps | Try 1 (08:51:46Z): link up in 4.9 s, then the session over the phone's network timed out after ~2 min with the window open (last phone stats 08:53:57Z, phone "session ended (wifi): Read timed out", new session 08:54:36Z, Mac left the network 08:54:48Z): **finding**, cause not known. Try 2 (08:55:51Z): joined in 7.4 s, **16 swipes at 53–61 fps**, frame age 36–38 ms median (p95 52–68 ms), 0 dropped; home 8.2 s after the window closed | met (try 2); the try 1 drop goes to the backlog |
 | R9 | Lid closed (step 1), cable out, realme | link back ≤ 60 s after wake | Clamshell sleep 08:58:12Z → full wake 09:15:03Z (pmset). The link came back 2 s into a maintenance dark wake (09:13:12Z → session open 09:13:14Z, phone "back after 14 min") and was live at full wake: no new session needed, `state` connected 09:15:40Z | met |
 
+
+### Tally against the pass bars (Phase D, 2026-12-11 14:55 IST; realme RMX3853 Android 16 + MacBook Air, 0.4.132/0.4.133)
+
+Owner, 14:50 IST: the night tests (overnight, screen-off Bluetooth copies, emulator re-runs) and the real call/text are
+moved to tonight or later; fixes start now, so those rows will run on the next build, not on 0.4.133.
+
+| Step | Pass bar | Result | Verdict |
+|---|---|---|---|
+| 1 | link back ≤ 60 s after the Mac wakes; 5/5 nights | lid closed 17 min: back 2 s into a dark wake, live at full wake (R9) | **met** (lid); nights **not run** (0/5, tonight) |
+| 2 | Mac copy pasteable ≤ 3 s, 20/20 | 20/20 in 0.30–0.92 s (C1.1) + 3/3 (R2) + 10/10 (R4), all with the phone's screen on ("held") | **met** held; screen-off **not run** (needs the phone off the charger: tonight) |
+| 2 | phone → Mac copy | 2/3, the 3rd lost in the same second as a ring; no receipt (C2.6) | **behind** |
+| 2 | ring; notification | ring 2/2, stops from Mac and phone (C2.5); notifications arrive (C2.7) | **met** |
+| 2 | 1 h idle < 1 % | 96 → 95 % (C2.13), whole-percent reading | **not proven** either way |
+| 3 | second device joins with one tap; removal ≤ 1 min | not re-run on the frozen build; earlier Android 14 emulator: one Add, refused within 1 s | **not run** (moved); a second Mac does not exist here |
+| 4 | 100 MB < 30 s; home < 10 s | 5.40 s transfer (R7), 9.4 s this morning; home 5.5 s / 8.2 s | **met**; one join took 24 s (end to end 32 s) |
+| 4 | Phone Screen ~60 fps | 53–61 fps, 36–38 ms frame age (R8) | **met**; first try's link timed out after ~2 min |
+| 4 | works with no shared Wi-Fi (phone Wi-Fi off) | the Mac never sees the phone's network (R3) | **behind** (backlog item 1) |
+| 5 | one tap turns notification access on | realme: Android's box + one Allow (R5); Android 13/16 emulators passed on 0.4.131 | **met**; 0.4.132's timer change not re-run on emulators |
+| 6 | relay | deferred by the owner | **not run** |
+| — | cut mid-send (3.9 / 3.11b) | 6/6 identical, 0 "gave up" (C1.2) | **met** |
+| — | click timing (3.16) | 1 reading of 6, 153 ms touch → first changed frame (R6) | **partial**: the meter needs a visible change |
+| — | cable rows (3.6 / 3.4 / 3.13 / 3.26, fast lane, Wired Internet long run) | waits for the USB-C to USB-C cable (Sunday) | **not run** |
+
+Not possible here: a second Mac, real Android 13/14/15 phones and other makers, Intel Macs.
+
 **Backlog (owner, 12-11 13:30 IST):** step 4 with the phone's Wi-Fi switched off (R3). Findings for after the tally: phone→Mac copy has no receipt (C2.6); a round asked over a dying session has no Bluetooth fallback (C2.8); Ferry should regain its own notification permission without waiting for the app to open, respecting a repeated off; Ferry should open the exact Notification access page (realme hides it); turning the phone's Wi-Fi off also ended the cable session for 2 s (07:46:17Z, "network: lost (the link was up)" → "session ended (usb)", suspected); Ferry's battery exemption read "optimised" after the idle hour (C2.13, suspected realme).
 
 ## The steps
