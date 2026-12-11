@@ -22,6 +22,7 @@ import {
   BUSY_CODE, BUSY_REASON, CLASS_MAILBOX, CLASS_NAMES, CONNECT_UNITS, SAVE_EVERY,
   LEVEL_TTL_MS, accountEstimate, decide, freshCounters, meterEstimate, roll, seeLevel, shouldReport, utcDay,
 } from "./policy.js";
+import { holdKey, onConnect } from "./hold.js";
 
 export interface Env {
   ROOMS: DurableObjectNamespace;
@@ -229,23 +230,33 @@ export class Room {
     const now = Date.now();
     const exp = now + HOLD_MS;
     // Keys sort in arrival order (time, then position in the queue), so held frames are flushed in order.
-    const key = `q:${to}:${String(now).padStart(15, "0")}:${String(held.size).padStart(4, "0")}`;
+    const key = holdKey(to, now, held.size);
     await this.ctx.storage.put(key, { exp, data } satisfies Held);
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > exp) await this.ctx.storage.setAlarm(exp);
     console.log(`relay: ${data.byteLength} B held`);
   }
 
-  /** Sends a side the frames held for it (oldest first) and deletes them. */
+  /**
+   * A side opened a new socket: drop what it sent on its old one that is still held (stale bytes of an ended
+   * session), then send it the frames held for it (oldest first) and delete them. See src/hold.js.
+   */
   private async flush(side: Side, ws: WebSocket): Promise<void> {
-    const held = await this.ctx.storage.list<Held>({ prefix: `q:${side}:` });
+    const held = await this.ctx.storage.list<Held>({ prefix: "q:" });
     if (held.size === 0) return;
+    const { drop, flush } = onConnect(side, [...held.keys()]);
+    if (drop.length) {
+      await this.ctx.storage.delete(drop);
+      console.log(`relay: ${drop.length} stale held frames dropped (sender reconnected)`);
+    }
     const now = Date.now();
-    for (const v of held.values()) {
+    for (const k of flush) {
+      const v = held.get(k)!;
       if (v.exp > now) { ws.send(v.data); console.log(`relay: ${v.data.byteLength} B delivered (held)`); }
     }
-    await this.ctx.storage.delete([...held.keys()]);
+    if (flush.length) await this.ctx.storage.delete(flush);
   }
+
 }
 
 interface MeterDay {

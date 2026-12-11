@@ -41,6 +41,8 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
       - name: Phone build + host tests
         run: android/build.sh
+      - name: Relay logic tests (free-tier shedding, held frames)
+        run: node relay/test/load.mjs && node relay/test/held.mjs
       - uses: actions/upload-artifact@v5
         with:
           name: Ferry.apk

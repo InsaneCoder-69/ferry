@@ -200,6 +200,7 @@ public class FerryInput extends AccessibilityService {
                                 + "can control the screen, so Ferry switched its Mac control off. Clipboard, notifications, "
                                 + "files, texts and calls keep working. When you're done paying, tap here and turn "
                                 + "“Ferry: use from Mac” back on."))
+                        .setSilent(true)         // no sound or buzz each time a bank app opens
                         .setContentIntent(pi).setAutoCancel(true).build());
         disableSelf();      // Android takes it out of the enabled list at once; onUnbind tells the Mac
     }

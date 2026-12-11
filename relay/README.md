@@ -8,7 +8,7 @@ A Mac and a phone that are far apart can't always reach each other directly. The
 
 - Frames are opaque. They are already sealed with the link's session keys before they reach the relay.
 - A frame is at most 64 KB. Only small items use the relay: wake and address exchange for the direct path (P3.5), and clipboard text, notifications or a text reply when no direct path forms. Files and Phone Screen never use it.
-- If the other side isn't connected, the room holds the frame for up to 60 s, for a side that is waking up. It holds at most 32 frames or 256 KB per side and drops anything over that. Held frames are deleted when they are delivered or when they expire.
+- If the other side isn't connected, the room holds the frame for up to 60 s, for a side that is waking up. It holds at most 32 frames or 256 KB per side and drops anything over that. Held frames are deleted when they are delivered or when they expire. When a side opens a new socket, whatever it sent on its old one that is still held is dropped: those are the leftovers of a session that has ended, and would break the next handshake. Frames held *for* that side are kept and sent to it, oldest first (`src/hold.js`; `node relay/test/held.mjs`).
 - The room answers a text `ping` with `pong` without waking up, using Cloudflare's WebSocket hibernation.
 
 Connect: `GET /v1/room/<room id>` as a WebSocket upgrade, with the headers `Authorization: Bearer <token>` and `Ferry-Side: mac|phone`. After that, send only binary frames. Each frame starts with one cleartext class byte, followed by the sealed bytes: `0` wake or control, `1` address exchange, `2` mailbox item. The relay forwards the whole frame unchanged.
