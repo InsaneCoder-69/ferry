@@ -886,22 +886,54 @@ public class LinkService extends Service implements Link.Listener {
         lastDiscovery = now;
         NsdManager nsd = getSystemService(NsdManager.class);
         String macName = prefs(this).getString("macName", "");
+        // SECURITY fix 4: from 0.4.146 Macs advertise a generic "Ferry-xxxx" name, so the Mac is told by its TXT "id"
+        // (Macs have published it all along). Resolving reads the TXT; Android before 14 resolves one service at a
+        // time, so the services found queue up, the last one that matched (saved as "macService") first.
+        String macService = prefs(this).getString("macService", "");
+        java.util.ArrayDeque<NsdServiceInfo> waiting = new java.util.ArrayDeque<>();
+        boolean[] resolving = {false};
         discovery = new NsdManager.DiscoveryListener() {
-            public void onServiceFound(NsdServiceInfo s) {
-                if (!s.getServiceName().equals(macName) && familyMac(s.getServiceName()) == null) return;
+            void next() {
+                NsdServiceInfo s;
+                synchronized (waiting) { if (resolving[0] || waiting.isEmpty()) return; s = waiting.poll(); resolving[0] = true; }
                 nsd.resolveService(s, new NsdManager.ResolveListener() {
-                    public void onResolveFailed(NsdServiceInfo s, int e) { }
+                    public void onResolveFailed(NsdServiceInfo s, int e) { done(); }
                     public void onServiceResolved(NsdServiceInfo s) {
-                        String h = pickHost(s);
-                        // Another Mac of this phone's Ferry devices while its own isn't answering: use that one.
-                        if (!s.getServiceName().equals(macName) && !switchMac(s.getServiceName())) return;
-                        Log.i(TAG, "found " + s.getServiceName() + " at " + h);
-                        prefs(LinkService.this).edit().putString("host", h).apply();
-                        backoff = 1000;
-                        worker.removeCallbacksAndMessages(null);
-                        worker.post(LinkService.this::connectLoop);
+                        try { found(s); } finally { done(); }
                     }
                 });
+            }
+            void done() { synchronized (waiting) { resolving[0] = false; } next(); }
+            void found(NsdServiceInfo s) {
+                String id = LinkNames.txtId(s.getAttributes()), cur = prefs(LinkService.this).getString("macId", "");
+                Keyring k = keyring(LinkService.this);
+                java.util.Map<String, String> family = new java.util.HashMap<>();
+                if (k != null) for (Keyring.Member m : k.list().live())
+                    if (m.kind.equals("mac") && !m.id.equals(cur) && !k.secretsFor(m.id).isEmpty()) family.put(m.id, m.name);
+                int what = LinkNames.match(s.getServiceName(), id, cur, macName, family.keySet());
+                if (what == LinkNames.NOT_OURS) return;
+                if (what == LinkNames.FAMILY) {
+                    // Another Mac of this phone's Ferry devices while its own isn't answering: use that one.
+                    byte[] sec = k.homeSecret(id);
+                    if (sec == null) return;
+                    FerryInput.log("keyring: " + prefs(LinkService.this).getString("macName", "this phone's Mac") + " isn't answering; using "
+                            + family.get(id) + " instead");
+                    prefs(LinkService.this).edit().putString("lt", Base64.encodeToString(sec, Base64.NO_WRAP)).putString("macId", id)
+                            .putString("macName", family.get(id)).apply();
+                }
+                String h = pickHost(s);
+                Log.i(TAG, "found " + s.getServiceName() + " at " + h);
+                prefs(LinkService.this).edit().putString("host", h).putString("macService", s.getServiceName()).apply();
+                backoff = 1000;
+                worker.removeCallbacksAndMessages(null);
+                worker.post(LinkService.this::connectLoop);
+            }
+            public void onServiceFound(NsdServiceInfo s) {
+                synchronized (waiting) {
+                    boolean likely = s.getServiceName().equals(macService) || s.getServiceName().equals(macName);
+                    if (likely) waiting.addFirst(s); else waiting.addLast(s);
+                }
+                next();
             }
             public void onServiceLost(NsdServiceInfo s) { }
             public void onDiscoveryStarted(String t) { }
@@ -1028,10 +1060,26 @@ public class LinkService extends Service implements Link.Listener {
             case "blescan": main.post(() -> Companion.probeScan(this)); break;
             case "contacts_list": fileSender.execute(() -> Contacts.list(this)); break;
             case "photo_get": { long pid = m.optLong("id"); fileSender.execute(() -> sendFile(RecentPhotos.uri(pid), false)); break; }
-            case "file":
-                if (m.optBoolean("clip")) openClip(m.optInt("id"), m.optString("name", "file"));
-                else openIncoming(m.optInt("id"), m.optString("name", "file"), m.optLong("size", -1));
+            case "file": {
+                int fid = m.optInt("id"); String fname = m.optString("name", "file"), rid = m.optString("rid", "");
+                long fsize = m.optLong("size", -1), from = m.optLong("from", 0);
+                if (m.optBoolean("clip")) openClip(fid, fname);
+                else if (from > 0 && !rid.isEmpty() && resumeIncoming(fid, fname, fsize, rid, from)) { }
+                else { openIncoming(fid, fname, fsize); if (!rid.isEmpty()) incomingRid.put(fid, rid); }
                 break;
+            }
+            case "file_q": {                             // P4.4: the Mac resumes a send to this phone
+                String rid = m.optString("rid", "");
+                prunePartials();
+                Partial p; synchronized (this) { p = partials.get(rid); }
+                send(json("file_have").put2("rid", rid).put2("have", p == null ? 0 : p.have));
+                break;
+            }
+            case "file_have": {
+                java.util.concurrent.ArrayBlockingQueue<Long> q = haveWaiters.get(m.optString("rid", ""));
+                if (q != null) q.offer(m.optLong("have", 0));
+                break;
+            }
             case "file_end": closeIncoming(m.optInt("id")); break;
             case "mirror_start": macWantsMirror = true; main.post(this::askMirror); break;
             case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y"), m.optInt("probe")); break;
@@ -1182,6 +1230,62 @@ public class LinkService extends Service implements Link.Listener {
         });
     }
 
+    // P4.4: resumable files (see the Mac's LinkController): a cut-off half file stays a pending download for 15 min
+    // under the send's resume id; "file_q" asks how much is here, and "file" with "from" continues it.
+    private static final class Partial { Uri uri; String name; long size, have, at; }
+    private final Map<Integer, String> incomingRid = new HashMap<>();
+    private final Map<String, Partial> partials = new HashMap<>();
+    private final Map<String, java.util.concurrent.ArrayBlockingQueue<Long>> haveWaiters = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private synchronized void prunePartials() {
+        long now = SystemClock.elapsedRealtime();
+        for (java.util.Iterator<Map.Entry<String, Partial>> it = partials.entrySet().iterator(); it.hasNext(); ) {
+            Partial p = it.next().getValue();
+            if (now - p.at < 15 * 60_000) continue;
+            try { getContentResolver().delete(p.uri, null, null); } catch (Exception ignored) { }
+            FerryInput.log("files: half file not resumed in 15 min, removed: " + p.name);
+            it.remove();
+        }
+    }
+
+    /** As the receiver: continue a kept half file at `from`. False when there is none to continue. */
+    private boolean resumeIncoming(int id, String name, long size, String rid, long from) {
+        Partial p;
+        synchronized (this) { p = partials.remove(rid); }
+        if (p == null || p.have < from) return false;
+        try {
+            ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(p.uri, "rw");
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(fd.getFileDescriptor()) {
+                @Override public void close() throws java.io.IOException { super.close(); fd.close(); }
+            };
+            fo.getChannel().truncate(from); fo.getChannel().position(from);
+            incoming.put(id, new java.io.BufferedOutputStream(fo, 1 << 20));
+            transferStarted();
+            incomingNames.put(id, p.uri.toString() + "\n" + name);
+            incomingSize.put(id, new long[]{size, from});
+            incomingRid.put(id, rid);
+            progress(id, name, from, size, false);
+            FerryInput.log("files: resuming " + name + " at " + from + " of " + size + " bytes");
+            return true;
+        } catch (Exception e) {
+            FerryInput.log("files: couldn't resume " + name + " (" + e + "); taking it from the start");
+            try { getContentResolver().delete(p.uri, null, null); } catch (Exception ignored) { }
+            return false;
+        }
+    }
+
+    /** As the sender: how much of `rid` the Mac already has (0 after 5 s: a Mac from before P4.4). */
+    private long askHave(Link l, String rid) {
+        java.util.concurrent.ArrayBlockingQueue<Long> q = new java.util.concurrent.ArrayBlockingQueue<>(1);
+        haveWaiters.put(rid, q);
+        try {
+            l.send(json("file_q").put2("rid", rid));
+            Long have = q.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+            return have == null ? 0 : have;
+        } catch (Exception e) { return 0; }
+        finally { haveWaiters.remove(rid); }
+    }
+
     private void openIncoming(int id, String name, long size) {
         ContentValues v = new ContentValues();
         v.put(MediaStore.Downloads.DISPLAY_NAME, name.replace('/', '_'));
@@ -1220,8 +1324,16 @@ public class LinkService extends Service implements Link.Listener {
             if (clip != null) { try { incoming.remove(id).close(); } catch (Exception ignored) { } clip.delete(); continue; }
             OutputStream o = incoming.remove(id);
             String info = incomingNames.remove(id);
+            String rid = incomingRid.remove(id);
+            long[] sz = incomingSize.remove(id);
             try { o.close(); } catch (Exception ignored) { }
-            if (info != null) {
+            if (info != null && rid != null && sz != null && sz[1] > 0) {         // P4.4: kept for a resume
+                Partial p = new Partial();
+                p.uri = Uri.parse(info.split("\n", 2)[0]); p.name = info.split("\n", 2)[1]; p.size = sz[0]; p.have = sz[1];
+                p.at = SystemClock.elapsedRealtime();
+                synchronized (this) { partials.put(rid, p); }
+                FerryInput.log("files: half file kept for a resume: " + p.name + " (" + p.have + " of " + p.size + " bytes)");
+            } else if (info != null) {
                 getContentResolver().delete(Uri.parse(info.split("\n", 2)[0]), null, null);
                 Log.i(TAG, "partial file removed: " + info.split("\n", 2)[1]);
             }
@@ -1235,6 +1347,7 @@ public class LinkService extends Service implements Link.Listener {
         if (clip != null) { closeClip(id, clip); return; }
         OutputStream o = incoming.remove(id);
         String info = incomingNames.remove(id);
+        incomingRid.remove(id);
         if (o == null || info == null) return;
         transferEnded();
         cancelProgress(id);
@@ -1703,6 +1816,7 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip) {
+        String rid = java.util.UUID.randomUUID().toString();     // P4.4: one resume id for every try of this file
         Link cutFrom = null;     // the link a try was cut on: its reader may not have noticed yet, so wait for another
         for (int attempt = 0; attempt < 5; attempt++) {
             Link l = link;
@@ -1717,7 +1831,7 @@ public class LinkService extends Service implements Link.Listener {
                 event(90, "Not sent: " + name, "Your Mac wasn't connected. Share it again when the Mac is nearby and awake.", null);
                 return;
             }
-            String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt);
+            String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt, rid);
             if (cut == null) return;
             cutFrom = l;
             FerryInput.log("file to Mac cut off (connection changed): " + cut + (attempt < 4 ? "; sending it again" : "; gave up after 4 tries"), true);
@@ -1725,16 +1839,23 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     /** One try. Returns null when done (or failed for a reason other than the link), else the file's name: the link was cut. */
-    private String sendFileOnce(Link l, Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, int attempt) {
+    private String sendFileOnce(Link l, Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, int attempt, String rid) {
         int id = 1 + new Random().nextInt(0x6FFFFFFF);      // 0x70000000 and up belong to Phone Files (FsServer)
         long t0 = System.nanoTime();
         transferStarted();
         boolean writing = false;     // a failed write means the link is gone, even before its reader notices
         try (InputStream in = openForTry(u, pfd, attempt)) {
             if (clip && size > 20L << 20) { FerryInput.log("clip: copied file too big for the clipboard (" + size + " bytes)"); return null; }
-            writing = true; l.send(json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip)); writing = false;
+            // P4.4: a re-send continues from what the Mac already has.
+            long from = 0;
+            if (attempt > 0 && !clip && size > 0) {
+                long have = askHave(l, rid);
+                if (have > 0 && have <= size && skip(in, have)) { from = have; FerryInput.log("file to Mac: resuming " + name + " at " + have + " of " + size + " bytes", true); }
+                else if (have > 0) { FerryInput.log("file to Mac: can't skip ahead in " + name + "; sending it whole", true); return sendFileOnce(l, u, pfd, name, size, clip, 0, java.util.UUID.randomUUID().toString()); }
+            }
+            writing = true; l.send(json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip).put2("rid", rid).put2("from", from)); writing = false;
             byte[] buf = new byte[256 * 1024];
-            int n; long sent = 0;
+            int n; long sent = from;
             progress(id, name, 0, size, true);
             while ((n = readFull(in, buf)) > 0) {
                 if (l.closed) return name;
@@ -1761,6 +1882,16 @@ public class LinkService extends Service implements Link.Listener {
             catch (Exception e) { in.close(); if (attempt > 0) FerryInput.log("file to Mac: the handle can't rewind; opening the file again", true); }
         }
         return getContentResolver().openInputStream(u);
+    }
+
+    /** Moves `in` forward by n bytes (the kept handle's channel when it has one). */
+    private static boolean skip(InputStream in, long n) {
+        try {
+            if (in instanceof java.io.FileInputStream) { ((java.io.FileInputStream) in).getChannel().position(n); return true; }
+            long left = n;
+            while (left > 0) { long k = in.skip(left); if (k <= 0) return false; left -= k; }
+            return true;
+        } catch (Exception e) { return false; }
     }
 
     private static int readFull(InputStream in, byte[] b) throws Exception {

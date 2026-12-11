@@ -303,6 +303,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: ≤ 1 %/h of the phone's capacity in each mode; report mAh/h.
 
 **P1.4 Hotspot tile: the unexplained 10 s (R23)**
+- 12-12 night: rounds blocked by a macOS Keychain password prompt: a new Ferry build can't read the saved hotspot
+  password without the Mac's password (likely part of the 10 s). Fixed (0.4.146): with the phone connected, the tap asks the phone first
+  and reads the Keychain only after 2 s without an answer; the phone's pair is compared by a hash in defaults, not a
+  Keychain read. The 3 rounds still to run; the prompt left on screen 03:44 needs the owner (Cancel is fine).
 - 12-11 night: 🟡 built (Mac logs keychain read ms and each hop "N s after the tap"; phone logs the ask; the saved pair
   joins only after 2 s without the phone's answer). Needs the 3 rounds.
 - Before: tap 11:49:45Z → first phone answer 11:49:55Z.
@@ -556,6 +560,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: 10/10 copies arrive ≤ 2 s. If it fails: the tile stays the path; document it.
 
 **P4.4 Resumable files across link changes and the relay**
+- 12-12 night: 🟡 built both ways (0.4.146): every send has a resume id (`rid`); a cut-off half file is kept
+  15 min (Mac: hidden `.part`; phone: pending download); a re-send asks `file_q`, gets `file_have`, continues with
+  `from`. Old peers don't answer in 5 s → from 0 as before. Device test below still to run.
 - Needs: P3.4. How: extend the `.ferry-part-` scheme (3.24) to resume from the last confirmed offset instead of
   re-sending. Test: cut at 50 % on each link pair (cable→Wi-Fi, Wi-Fi→relay), resume, hash identical, 5/5.
 

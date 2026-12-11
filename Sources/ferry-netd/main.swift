@@ -46,6 +46,12 @@ let peerRequirement: SecRequirement? = {
 }()
 let adHoc = !(peerRequirement.map { r in var s: CFString?; SecRequirementCopyString(r, [], &s); return (s as String?)?.contains("certificate") == true } ?? false)
 
+/// SECURITY fix 8: the developer switch, read on every connection so it takes effect without a restart.
+func allowAdHoc() -> Bool {
+    CFPreferencesCopyValue(allowAdHocKey as CFString, "dev.ferrylink.netd" as CFString, kCFPreferencesAnyUser, kCFPreferencesAnyHost) as? Bool == true
+}
+
+/// Who may talk to us (PeerPolicy.swift); logs why a client was refused.
 func peerAllowed(_ fd: Int32) -> Bool {
     var token = audit_token_t()
     var len = socklen_t(MemoryLayout<audit_token_t>.size)
@@ -53,16 +59,17 @@ func peerAllowed(_ fd: Int32) -> Bool {
     let tokenData = withUnsafeBytes(of: &token) { Data($0) }
     var code: SecCode?
     guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: tokenData] as CFDictionary, [], &code) == errSecSuccess,
-          let code, let req = peerRequirement else { return false }
-    guard SecCodeCheckValidity(code, [], req) == errSecSuccess else { return false }
-    if adHoc {     // an ad-hoc signature proves nothing about who built it: also require the installed app's path
-        var path: CFURL?
-        var st: SecStaticCode?
-        SecCodeCopyStaticCode(code, [], &st)
-        if let st { SecCodeCopyPath(st, [], &path) }
-        guard (path as URL?)?.path == "/Applications/Ferry.app" else { return false }
+          let code, let req = peerRequirement else { log("refused a client: its code signature can't be read"); return false }
+    let matches = SecCodeCheckValidity(code, [], req) == errSecSuccess
+    var path: CFURL?
+    var st: SecStaticCode?
+    SecCodeCopyStaticCode(code, [], &st)
+    if let st { SecCodeCopyPath(st, [], &path) }
+    switch peerDecision(signing: adHoc ? .adHoc : .certificate, matchesRequirement: matches, peerPath: (path as URL?)?.path,
+                        allowAdHoc: adHoc && allowAdHoc()) {
+    case .allow: return true
+    case .refuse(let why): log("refused a client: \(why)"); return false
     }
-    return true
 }
 
 // MARK: utun
@@ -210,9 +217,10 @@ guard bound == 0, listen(listener, 4) == 0 else { log("cannot listen on \(socket
 chmod(socketPath, 0o666)                                     // anyone may connect; only the Ferry app is served
 unpublish()                                                  // nothing left over from a crash
 log("version \(version) ready")
+if adHoc { log("this helper is ad-hoc signed: it serves no app unless an admin turns on developer builds (\(allowAdHocHow))") }
 while true {
     let c = accept(listener, nil, nil)
     if c < 0 { continue }
-    guard peerAllowed(c) else { log("refused a client that is not the Ferry app"); close(c); continue }
+    guard peerAllowed(c) else { close(c); continue }
     Thread.detachNewThread { serve(c) }
 }

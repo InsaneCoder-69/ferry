@@ -1,6 +1,6 @@
 # Ferry Link wire protocol, version 1
 
-The Mac listens on TCP port **47130** and advertises Bonjour `_ferrylink._tcp`. The phone connects. Byte order is big-endian throughout.
+The Mac listens on TCP port **47130** and advertises Bonjour `_ferrylink._tcp` under a generic name, `Ferry-` plus 4 hex digits, made once and kept (from 0.4.146; before that it used the computer's name). The TXT record `id` carries the Mac's id. Phones and the other Macs of the keyring tell Macs apart by `id`, never by the name. A phone falls back to the saved name only for a service with no `id`. The phone connects. Byte order is big-endian throughout.
 
 ## Framing
 
@@ -8,9 +8,9 @@ Every frame is `[u32 length][body]`, where `length` counts the body only. Maximu
 
 ## Handshake (plaintext JSON bodies)
 
-1. Phone → Mac: `{"v":1,"mode":"pair"|"resume","id":<phoneId>,"name":<str>,"ek":<b64 32 bytes>}`
-2. Mac → Phone: `{"v":1,"id":<macId>,"name":<str>,"ek":<b64>,"auth":<b64 HMAC>}`, or `{"err":<reason>}` followed by close.
-3. Phone → Mac: `{"auth":<b64 HMAC>}`
+1. Phone → Mac: `{"v":1,"mode":"pair"|"resume","id":<phoneId>,"name":<str>,"ek":<b64 32 bytes>}`, plus `"nm":1` from 0.4.146 (see Names below).
+2. Mac → Phone: `{"v":1,"id":<macId>,"name":<str>,"ek":<b64>,"auth":<b64 HMAC>}`, plus `"nms":<b64>` when the hello had `"nm":1`; or `{"err":<reason>}` followed by close.
+3. Phone → Mac: `{"auth":<b64 HMAC>}`, plus `"nms":<b64>` when step 2 had it.
 
 The Mac drops any connection that has not finished the handshake within 10 seconds.
 
@@ -33,6 +33,26 @@ Key derivation. HKDF-SHA256 throughout, with salt `"ferrylink-v1"` (UTF-8) and 3
 - `T = ekPhone ‖ ekMac`. The Mac's auth is `HMAC-SHA256(kAuth, "mac" ‖ T)` and the phone's is `HMAC-SHA256(kAuth, "phone" ‖ T)`. Both are verified in constant time.
 
 Each session uses fresh ephemeral keys, so session keys are forward-secret with respect to `LT`. An attacker without the code (pair) or `LT` (resume) cannot produce a valid auth.
+
+**Names** (SECURITY.md fix 4, from 0.4.146; `LinkNames.swift` and `LinkNames.java`, checked by the harness's NamesTests and the phone's NamesTest). Device names never travel in the clear between a new phone and a new Mac.
+
+- **The phone's hello.** A new phone sends `"name":"Android"` (a placeholder) and `"nm":1`.
+- **The Mac's answer.** A new Mac answering such a hello sends `"name":"Mac"` and `nms = seal(macName, "name-m2p")`.
+  - Only the holder of the code (pair) or `LT` (resume) can derive `ikm` and open it.
+  - The phone opens it only after verifying the Mac's `auth`.
+- **The phone's auth frame.** The phone adds `nms = seal(phoneName, "name-p2m")`. The Mac opens it after verifying the phone's `auth`, before it stores the pairing or reports the session, so the stored name is the real one.
+- **Sealing.** `seal(name, label) = AES-256-GCM(key = HKDF(ikm, label), nonce = 12 zero bytes, aad = T)`, sent as ciphertext ‖ tag.
+  - The name is UTF-8, cut at 128 bytes between characters.
+  - Each key seals one message, and `ikm` is new every session, so the fixed nonce is never reused.
+  - A sealed name that doesn't open leaves the placeholder; the session still opens.
+- **Compatibility for one release:**
+
+  | Phone | Mac | Result |
+  |---|---|---|
+  | old | new | The Mac gets no `nm`, so it answers with its real name in the clear and no `nms`. The old phone sends its real name in the clear, as before. |
+  | new | old | The old Mac ignores `nm` and `nms`. It shows the phone as "Android". The phone takes the Mac's clear name. |
+
+- **Still in the clear:** the keyring's join hello and answer (`"mode":"join"`, the device names shown for the confirm), and the Mac ↔ Mac keyring sync hello.
 
 ## Encrypted frames (after step 3)
 
@@ -63,8 +83,10 @@ The plaintext's first byte is its type:
 | `reply` | Mac→phone | `key`, `text` |
 | `dismiss` | Mac→phone | `key` |
 | `ring` | Mac→phone | |
-| `file` | both | `id`, `name`, `size`, then 0x02 chunks |
+| `file` | both | `id`, `name`, `size`, `clip`; from 0.4.146 also `rid` (resume id, same for every try) and `from` (start offset); then 0x02 chunks |
 | `file_end` | both | `id` |
+| `file_q` | both | `rid`: how much of this resumable send already arrived (P4.4, 0.4.146) |
+| `file_have` | both | `rid`, `have` (bytes kept; 0 = none). The re-send then carries `"from": have` in `file`; a half file is kept 15 min. Old peers never answer: the sender waits 5 s and starts from 0 |
 | `mirror_start` | Mac→phone | Mac's mirror window opened. The phone asks the user (Android requires consent per session) |
 | `mirror_stop` | Mac→phone | window closed |
 | `mirror_key` | Mac→phone | decoder lost sync: resend the stream header and a keyframe |

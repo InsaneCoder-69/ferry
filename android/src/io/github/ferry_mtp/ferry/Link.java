@@ -100,7 +100,8 @@ final class Link {
         byte[] ekPhone = LinkCrypto.rawPublic(eph);
         byte[] helloBytes = new JSONObject()
                 .put("v", 1).put("mode", code != null ? "pair" : "resume")
-                .put("id", phoneId).put("name", phoneName)
+                // SECURITY fix 4: the real name goes sealed in the auth frame; "nm": 1 asks the Mac to seal its own.
+                .put("id", phoneId).put("name", LinkNames.PHONE_PLACEHOLDER).put("nm", 1)
                 .put("ek", Base64.encodeToString(code != null ? LinkCrypto.mask(ekPhone, code, "pw-p2m") : ekPhone, Base64.NO_WRAP))
                 .toString().getBytes(StandardCharsets.UTF_8);
         byte[] first;
@@ -136,13 +137,21 @@ final class Link {
         for (byte[] x : tries) if (LinkCrypto.equal(macAuth, LinkCrypto.auth(LinkCrypto.hkdf(x, "auth"), "mac", t))) { ikm = x; break; }
         if (ikm == null) throw new Exception(code != null ? "wrong code" : "Mac failed authentication");
         byte[] kAuth = LinkCrypto.hkdf(ikm, "auth");
-        writeFrame(new JSONObject().put("auth", Base64.encodeToString(LinkCrypto.auth(kAuth, "phone", t), Base64.NO_WRAP))
-                .toString().getBytes(StandardCharsets.UTF_8));
+        JSONObject m3 = new JSONObject().put("auth", Base64.encodeToString(LinkCrypto.auth(kAuth, "phone", t), Base64.NO_WRAP));
+        // A Mac that sealed its name (0.4.146+) reads ours sealed too; an older one would only show it, so it gets none.
+        String sealedMac = r.optString("nms", "");
+        if (!sealedMac.isEmpty() && phoneName != null && !phoneName.isEmpty())
+            m3.put("nms", Base64.encodeToString(LinkNames.seal(phoneName, ikm, t, "name-p2m"), Base64.NO_WRAP));
+        writeFrame(m3.toString().getBytes(StandardCharsets.UTF_8));
         tx = new LinkCrypto.FrameCipher(LinkCrypto.hkdf(ikm, "p2m"));
         rx = new LinkCrypto.FrameCipher(LinkCrypto.hkdf(ikm, "m2p"));
         if (code != null) newSecret = LinkCrypto.hkdf(ikm, "lt");
         macId = r.getString("id");
         macName = r.optString("name", "Mac");
+        if (!sealedMac.isEmpty()) {
+            String n = LinkNames.open(Base64.decode(sealedMac, Base64.DEFAULT), ikm, t, "name-m2p");
+            if (n != null) macName = n;
+        }
         // The Mac pings every 10 s nearby (a dead Mac is noticed within 30 s); through the relay every 5 min, and the
         // relay's own pings (every 25 s) keep that socket reading.
         if (sock != null) sock.setSoTimeout(viaRelay ? 90_000 : 30_000);

@@ -77,6 +77,50 @@ public final class LinkServer {
     /// Test only (the Mac's `door:<s>` hook): until then, new link connections are dropped at once, as if the Mac
     /// were not on this network, so the phone's link stays down (unlike solo's "bye", which it answers by reconnecting).
     public var refuseUntil: Date?
+    /// Where the generic name and the phones seen with sealed names are kept (tests use their own suite).
+    public var namesDefaults: UserDefaults = .standard
+    /// The Bonjour name this Mac advertises now (LinkNames.advertisedName): the computer's name while any paired phone
+    /// is older than 0.4.146 (those find their Mac only by name), else "Ferry-xxxx". The person sees it in a phone's
+    /// list of Macs when pairing, so Ferry's window shows it too. Recomputed on every read.
+    public var serviceName: String {
+        LinkNames.advertisedName(macName: macName, generic: LinkNames.genericServiceName(namesDefaults),
+                                 paired: Set(pairedPhoneIds), sealedSeen: Set(namesDefaults.stringArray(forKey: LinkNames.seenKey) ?? []))
+    }
+    /// Phones paired with this Mac: code pairings plus the keyring's phones (as DeviceFamily.phoneIds).
+    public var pairedPhoneIds: [String] {
+        if let k = store as? Keyring {
+            return Array(Set(k.legacy?.pairs.keys.map { $0 } ?? []).union(k.list.live.filter { $0.kind == "phone" }.map(\.id)))
+        }
+        if let l = store as? LegacyPairStore { return Array(l.pairs.keys) }
+        return []
+    }
+    /// The name the listener advertises right now (on queue).
+    private var advertised: String?
+
+    /// Advertises serviceName if it changed: after a phone's handshake, and after a phone is paired, forgotten or
+    /// removed (LinkController calls it then). Thread-safe.
+    public func refreshServiceName() {
+        queue.async { [self] in
+            guard let l = listener else { return }
+            let name = serviceName
+            guard name != advertised else { return }
+            // NWListener takes a new service while running and re-registers it with Bonjour.
+            l.service = NWListener.Service(name: name, type: "_ferrylink._tcp", txtRecord: NWTXTRecord(["id": macId]).data)
+            linkLog("bonjour: advertising \(name == macName ? "this Mac's name (a paired phone is older than 0.4.146)" : name)")
+            advertised = name
+        }
+    }
+
+    /// A phone finished its handshake: note whether it asked for sealed names, and re-advertise if that changes things.
+    func sawPhone(id: String, sealed: Bool) {
+        var seen = Set(namesDefaults.stringArray(forKey: LinkNames.seenKey) ?? [])
+        let before = seen
+        if sealed { seen.insert(id) } else { seen.remove(id) }
+        if seen != before { namesDefaults.set(seen.sorted(), forKey: LinkNames.seenKey) }
+        refreshServiceName()
+    }
+    /// Test only: false answers as a Mac before 0.4.146 did (names in the clear, the new fields ignored).
+    public var sealsNames = true
 
     public init(macId: String, macName: String, store: PairStore) {
         self.macId = macId; self.macName = macName; self.store = store
@@ -87,8 +131,11 @@ public final class LinkServer {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         let l = try NWListener(using: NWParameters(tls: nil, tcp: tcp), on: NWEndpoint.Port(rawValue: Self.port)!)
-        // TXT "id": other Ferry Macs of the keyring find this one by its id (KeyringSync); phones ignore it.
-        l.service = NWListener.Service(name: macName, type: "_ferrylink._tcp", txtRecord: NWTXTRecord(["id": macId]).data)
+        // SECURITY fix 4: a generic "Ferry-xxxx" name, never the computer's. TXT "id": phones (from 0.4.146) and the
+        // other Ferry Macs of the keyring (KeyringSync) find this one by its id, not by the name.
+        let name = serviceName
+        l.service = NWListener.Service(name: name, type: "_ferrylink._tcp", txtRecord: NWTXTRecord(["id": macId]).data)
+        advertised = name
         l.stateUpdateHandler = { linkLog("listener: \($0)") }
         l.newConnectionHandler = { [weak self] c in
             guard let self else { return }
@@ -286,6 +333,9 @@ public final class Session {
         }
         peerId = id; peerName = m["name"] as? String ?? "Android"
         peerKind = m["kind"] as? String == "mac" ? "mac" : "phone"
+        // SECURITY fix 4: a phone from 0.4.146 asks for names sealed (LinkNames); older ones get the clear name.
+        let askedSealed = (m["nm"] as? Int) == 1
+        let sealNames = server.sealsNames && askedSealed
         let eph = Curve25519.KeyAgreement.PrivateKey()
         let ekMac = eph.publicKey.rawRepresentation
         var ekMacWire = ekMac
@@ -314,19 +364,29 @@ public final class Session {
         }
         let kAuth = LinkCrypto.hkdf(ikm, "auth")
         let t = ekPhone + ekMac
-        writeFrame(encode(["v": 1, "id": server.macId, "name": server.macName,
-                           "ek": ekMacWire.base64EncodedString(),
-                           "auth": LinkCrypto.hmac(kAuth, "mac", t).base64EncodedString()]))
+        var answer: [String: Any] = ["v": 1, "id": server.macId, "name": sealNames ? LinkNames.macPlaceholder : server.macName,
+                                     "ek": ekMacWire.base64EncodedString(),
+                                     "auth": LinkCrypto.hmac(kAuth, "mac", t).base64EncodedString()]
+        // Only the holder of the code (pair) or LT (resume) can derive ikm, so only the real phone can open it.
+        if sealNames { answer["nms"] = LinkNames.seal(server.macName, ikm: ikm, t: t, "name-m2p").base64EncodedString() }
+        writeFrame(encode(answer))
         let finish: (Data) -> Void = { [weak self] b in
             guard let self else { return }
-            guard let a = self.json(b)?["auth"] as? String, let got = Data(base64Encoded: a),
+            let m3 = self.json(b)
+            guard let a = m3?["auth"] as? String, let got = Data(base64Encoded: a),
                   LinkCrypto.equal(got, LinkCrypto.hmac(kAuth, "phone", t)) else { return self.close("phone auth failed") }
+            if sealNames {
+                if let n = (m3?["nms"] as? String).flatMap({ Data(base64Encoded: $0) }), let name = LinkNames.open(n, ikm: ikm, t: t, "name-p2m") {
+                    self.peerName = name
+                } else { linkLog("names: the phone's sealed name didn't open; showing \(self.peerName)") }
+            }
             self.tx = FrameCipher(key: LinkCrypto.hkdf(ikm, "m2p"))
             self.rx = FrameCipher(key: LinkCrypto.hkdf(ikm, "p2m"))
             if let lt {
                 self.server.store.save(phoneId: id, name: self.peerName, secret: lt)
                 self.server.onPaired?(self.peerName)
             }
+            if self.peerKind == "phone", self.server.sealsNames { self.server.sawPhone(id: id, sealed: askedSealed) }
             linkLog("session open: \(self.peerName) (\(mode), \(self.conn.kind))")
             if self.peerKind == "mac", let kr = self.server.keyring { return self.servePeerSync(kr) }   // not a phone session
             self.send(["t": "welcome", "paired": lt != nil])

@@ -47,6 +47,7 @@ final class DeviceFamily: NSObject {
     // MARK: list changes
 
     private func changed(removed: [String]) {
+        link.server.refreshServiceName()      // SECURITY fix 4: the last old phone gone → the generic Bonjour name
         if let s = link.session, removed.contains(s.peerId) {
             linkLog("keyring: closing the link to \(s.peerName): removed from your Ferry devices")
             s.close("removed from your Ferry devices")

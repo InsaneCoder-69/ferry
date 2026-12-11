@@ -63,6 +63,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var incoming: [UInt32: (FileHandle, URL, Int64)] = [:]
     /// The name an incoming file gets in Downloads once it is complete; until then it is a hidden ".ferry-….part" file.
     private var incomingName: [UInt32: String] = [:]
+    // P4.4: resumable files. A send carries a resume id ("rid"); a cut-off half file is kept for 15 min under it, and a
+    // re-send asks "file_q" first and continues from what arrived ("file_have"). Old peers never answer: from 0 as before.
+    private var incomingRid: [UInt32: String] = [:]
+    private var partials: [String: (url: URL, name: String, size: Int64, have: Int64, at: Date)] = [:]
+    private var haveWaiters: [String: (Int64) -> Void] = [:]
     var lockTimer: Timer?
     var lockDryRun = false
     var testFarUntil = Date.distantPast      // test hook blefar:<s>: Bluetooth reads "far" until then
@@ -936,6 +941,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog("phone app: update failed on the phone (status \(m["status"] as? Int ?? -1))")
             }
         case "push_token": relayRegisterPush(m, phoneId: session?.peerId ?? "")
+        case "file_q":                              // P4.4: the phone resumes a send to this Mac
+            if let rid = m["rid"] as? String { prunePartials(); session?.send(["t": "file_have", "rid": rid, "have": partials[rid]?.have ?? 0]) }
+        case "file_have":
+            if let rid = m["rid"] as? String { haveWaiters.removeValue(forKey: rid)?((m["have"] as? NSNumber)?.int64Value ?? 0) }
         case "battery_mode":
             let flipped = m["flipped"] as? Bool ?? false
             if flipped != phoneBatteryFlipped {
@@ -1033,8 +1042,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 old.forEach { try? FileManager.default.removeItem(at: $0) }
             }
             let final = (name as NSString).lastPathComponent
+            let rid = m["rid"] as? String, from = (m["from"] as? NSNumber)?.int64Value ?? 0
+            let size = (m["size"] as? NSNumber)?.int64Value ?? -1
+            // P4.4: the rest of a half file kept from a cut-off send.
+            if !clip, let rid, from > 0, let p = partials.removeValue(forKey: rid), p.have >= from, let h = try? FileHandle(forWritingTo: p.url) {
+                try? h.truncate(atOffset: UInt64(from)); _ = try? h.seekToEnd()
+                incoming[id] = (h, p.url, size); incomingName[id] = final; incomingRid[id] = rid
+                TransferBoard.shared.start("in:\(id)", name: final, size: size, toPhone: false)
+                TransferBoard.shared.add("in:\(id)", bytes: from)
+                linkLog("file: resuming \(final) at \(from) of \(size) bytes")
+                return
+            }
             let url = clip ? clipDir(out: false).appendingPathComponent(final) : Self.partURL(id: id, name: final)
-            if !clip { incomingName[id] = final }
+            if !clip { incomingName[id] = final; if let rid { incomingRid[id] = rid } }
             if clip { incomingClip.insert(id) }
             else if photos?.claim((name as NSString).lastPathComponent) == true { incomingPhoto.insert(id) }
             FileManager.default.createFile(atPath: url.path, contents: nil)
@@ -1046,6 +1066,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             guard let id = (m["id"] as? NSNumber)?.uint32Value, let f0 = incoming.removeValue(forKey: id) else { return }
             var f = f0
             let final = incomingName.removeValue(forKey: id)
+            incomingRid[id] = nil
             let got = (try? f.0.offset()).map { Int64($0) } ?? -1
             try? f.0.close()
             TransferBoard.shared.end("in:\(id)", ok: !(f.2 >= 0 && got != f.2))
@@ -1140,10 +1161,32 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// A transfer cut off by a disconnect leaves no half-written file behind.
     func dropPartialDownloads() {
         for (id, f) in incoming {
-            try? f.0.close(); try? FileManager.default.removeItem(at: f.1)
+            let have = (try? f.0.offset()).map { Int64($0) } ?? 0
+            try? f.0.close()
+            if let rid = incomingRid[id], let name = incomingName[id], have > 0 {     // P4.4: kept for a resume
+                partials[rid] = (f.1, name, f.2, have, Date())
+                TransferBoard.shared.end("in:\(id)", ok: false)
+                linkLog("partial file kept for a resume: \(name) (\(have) of \(f.2) bytes)")
+                continue
+            }
+            try? FileManager.default.removeItem(at: f.1)
             linkLog("partial file removed: \(incomingName[id] ?? f.1.lastPathComponent)")
         }
-        incoming.removeAll(); incomingName.removeAll()
+        incoming.removeAll(); incomingName.removeAll(); incomingRid.removeAll()
+        prunePartials()
+    }
+    /** Half files nobody resumed within 15 min are removed (never left looking like real files: they stay .part). */
+    private func prunePartials() {
+        for (rid, p) in partials where Date().timeIntervalSince(p.at) > 900 {
+            try? FileManager.default.removeItem(at: p.url); partials[rid] = nil
+            linkLog("partial file removed (not resumed in 15 min): \(p.name)")
+        }
+    }
+    /** P4.4: how much of `rid` the phone already has (0 after 5 s without an answer: an older phone app). */
+    private func askHave(_ s: Session, _ rid: String, _ done: @escaping (Int64) -> Void) {
+        haveWaiters[rid] = done
+        s.send(["t": "file_q", "rid": rid])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.haveWaiters.removeValue(forKey: rid)?(0) }
     }
 
     /// Where a file from the phone is written while it arrives: hidden, in Downloads (same disk, so the final rename is
@@ -1377,17 +1420,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// the phone already removed the half-file. At most 3 times after the link dropped, and within 2 minutes of the cut.
     /// The Mac's own move to a better link (Wi-Fi replaced by the cable) doesn't count against those 3, else a single
     /// cable drop and the move back would use up two of them; such moves stop after 6, so a flapping link still ends.
-    private func resend(_ url: URL, clip: Bool, tries: Int, moves: Int, since: Date = Date()) {
+    private func resend(_ url: URL, clip: Bool, tries: Int, moves: Int, since: Date = Date(), rid: String? = nil) {
         guard tries <= 3 else { return linkLog("file send gave up after 3 tries: \(url.lastPathComponent)") }
         guard moves <= 6 else { return linkLog("file send gave up: the link changed 6 times: \(url.lastPathComponent)") }
         guard let s = session, !s.isClosed else {
             if Date().timeIntervalSince(since) > 120 { return linkLog("file send gave up (phone not back in 2 min): \(url.lastPathComponent)") }
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.resend(url, clip: clip, tries: tries, moves: moves, since: since) }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.resend(url, clip: clip, tries: tries, moves: moves, since: since, rid: rid) }
         }
-        send(file: url, clip: clip, lane: false, tries: tries, moves: moves)
+        send(file: url, clip: clip, lane: false, tries: tries, moves: moves, rid: rid)
     }
 
-    func send(file url: URL, clip: Bool, lane useLane: Bool = true, tries: Int = 0, moves: Int = 0) {
+    func send(file url: URL, clip: Bool, lane useLane: Bool = true, tries: Int = 0, moves: Int = 0, rid ridIn: String? = nil) {
+        let rid = ridIn ?? UUID().uuidString.lowercased()
         // Step 4: no shared Wi-Fi and a big file: over the phone's private network (the re-sends and the fast lane's
         // fallback pass lane: false and never start a round).
         if !clip, useLane, let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
@@ -1396,12 +1440,27 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
            let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
            sz >= Self.fastLaneMinBytes, lane(url) { return }
         guard let s = session, let h = try? FileHandle(forReadingFrom: url) else { return }
-        let id = UInt32.random(in: 1..<0x7000_0000)      // 0x7000_0000 and up belong to Phone Files (FsClient)
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? -1
-        s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size, "clip": clip])
+        // P4.4: a re-send first asks how much already arrived.
+        if !clip, tries > 0 || moves > 0 {
+            return askHave(s, rid) { [weak self] have in
+                let from = (have > 0 && have <= size) ? have : 0
+                if from > 0 { linkLog("file send: resuming \(url.lastPathComponent) at \(from) of \(size) bytes") }
+                self?.sendBody(s, h, url: url, size: size, clip: clip, tries: tries, moves: moves, rid: rid, from: from)
+            }
+        }
+        sendBody(s, h, url: url, size: size, clip: clip, tries: tries, moves: moves, rid: rid, from: 0)
+    }
+
+    private func sendBody(_ s: Session, _ h: FileHandle, url: URL, size: Int64, clip: Bool, tries: Int, moves: Int, rid: String, from: Int64) {
+        guard !s.isClosed else { try? h.close(); return resend(url, clip: clip, tries: tries + 1, moves: moves, rid: rid) }
+        if from > 0 { try? h.seek(toOffset: UInt64(from)) }
+        let id = UInt32.random(in: 1..<0x7000_0000)      // 0x7000_0000 and up belong to Phone Files (FsClient)
+        s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size, "clip": clip, "rid": rid, "from": from])
         let tid = "out:\(id)"
         TransferBoard.shared.start(tid, name: url.lastPathComponent, size: size, toPhone: true,
                                    quiet: url.path.hasPrefix(Bundle.main.bundlePath))      // the phone app update
+        if from > 0 { TransferBoard.shared.add(tid, bytes: from) }
         DispatchQueue.global(qos: .userInitiated).async {
             let sem = DispatchSemaphore(value: 4)        // at most 4 chunks (1 MiB) in flight
             let t0 = Date()
@@ -1420,7 +1479,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     // different session here means the Mac moved the link itself rather than lost it.
                     let moved = self.session.map { $0 !== s && !$0.isClosed } ?? false
                     if moved { linkLog("file send: the link moved to \(self.session?.transportKind ?? "?"); this re-send is not counted as a try") }
-                    self.resend(url, clip: clip, tries: tries + (moved ? 0 : 1), moves: moves + (moved ? 1 : 0))
+                    self.resend(url, clip: clip, tries: tries + (moved ? 0 : 1), moves: moves + (moved ? 1 : 0), rid: rid)
                 }
             }
             s.send(["t": "file_end", "id": id])
@@ -1435,7 +1494,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let code = server.newPairingCode()
         let a = NSAlert()
         a.messageText = "Pair a phone"
-        a.informativeText = "On your phone, open Ferry, choose \(server.macName) and enter:\n\n\(code.prefix(3)) \(code.suffix(3))\n\nThe code works once and expires in 2 minutes."
+        a.informativeText = "On your phone, open Ferry, choose \(server.serviceName) (this Mac's name stays hidden until you pair) and enter:\n\n\(code.prefix(3)) \(code.suffix(3))\n\nThe code works once and expires in 2 minutes."
         a.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
         a.runModal()
@@ -1729,6 +1788,23 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // macOS may ask for the Mac's password before Ferry can read the saved hotspot password: read it off the
         // main thread so Ferry never freezes behind that prompt.
         hotspotTapAt = Date()
+        // A new Ferry build may not read the saved password without the Mac's password (the Keychain ties it to the
+        // build): with the phone connected, ask the phone first and touch the Keychain only if it doesn't answer in 2 s.
+        if !ask, let s = session, !s.isClosed {
+            joinHotspotWith(saved: nil, ask: false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.hotspotWaitingCreds, self.hotspotJoin == nil else { return }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let saved = HotspotJoin.saved()
+                    DispatchQueue.main.async {
+                        guard self.hotspotWaitingCreds, self.hotspotJoin == nil, let (ssid, pw) = saved else { return }
+                        linkLog("hotspot: no answer from the phone in 2 s; joining the saved pair \(self.hotspotSinceTap)")
+                        self.startHotspotJoin(ssid: ssid, password: pw, prompted: true)
+                    }
+                }
+            }
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let t0 = Date()
             let saved = HotspotJoin.saved()
@@ -1785,12 +1861,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     func phoneHotspotCreds(ssid: String, password: String) {
         let wasWaiting = hotspotWaitingCreds; hotspotWaitingCreds = false
         linkLog("hotspot: the phone sent its hotspot name and password \(hotspotSinceTap)")
+        // Compared by a hash kept in defaults, never by reading the Keychain (that read can prompt after an update).
+        let h = (ssid + "\u{0}" + password).sha256Hex, same = UserDefaults.standard.string(forKey: "hotspotPairHash") == h
         DispatchQueue.global(qos: .utility).async {
-            let old = HotspotJoin.saved()
-            if old?.ssid != ssid || old?.password != password { HotspotJoin.save(ssid: ssid, password: password) }
+            if !same, HotspotJoin.save(ssid: ssid, password: password) { UserDefaults.standard.set(h, forKey: "hotspotPairHash") }
             DispatchQueue.main.async {
                 guard wasWaiting || self.hotspotJoin != nil else { return }
-                if let j = self.hotspotJoin, old?.ssid == ssid, old?.password == password { _ = j; return }   // already joining these
+                if self.hotspotJoin != nil, same { return }   // already joining these
                 self.hotspotJoin?.cancelled = true
                 self.startHotspotJoin(ssid: ssid, password: password, prompted: true)
             }
@@ -2043,6 +2120,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c.hasPrefix("unpair:") {
                 let id = String(c.dropFirst(7)); let name = store.pairs[id]?["name"] ?? "?"
                 store.remove(phoneId: id); linkLog("unpair: forgot \(name) (\(id)); \(store.pairs.count) paired")
+                server.refreshServiceName()
                 if session?.peerId == id { session?.close("unpaired") }
                 refreshMacBeacon(allowPrompt: false)      // never keep advertising a forgotten phone's token
             }

@@ -153,8 +153,19 @@ Wire details are in [LINK-PROTOCOL.md](LINK-PROTOCOL.md).
 1. **High: permission auto-Allow (`FerryInput.permAllow`).** — 🟡 fixed 12-11 night (phone 0.4.138, not tested on a device): armed for 20 s by `FerryInput.expectPermission()`, which every Ferry permission request calls first (`MainActivity.askPermissions`, `NotifAskActivity`); 3 s more after each answer for chained boxes. Originally: Arm it only for a few seconds after Ferry itself calls `requestPermissions`. Also require the dialog text to name Ferry as a whole word ("Allow Ferry to"), not a substring.
 2. **Med: install auto-press (`FerryInput.pressInstall`).** — 🟡 fixed 12-11 night (untested): still inside `Updater`'s window, and now only when a node's whole text is exactly "Ferry"; a screen that merely mentions Ferry is logged and left alone. Originally: Press only inside the confirm activity that `Updater` itself launched, matched by its PackageInstaller session id. Also require the app label to be exactly "Ferry".
 3. **Med: secrets in plain files.** Move `pairs.json` secrets and the keyring private key into the Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, ACL limited to Ferry's signature). `PairStore` is already a protocol.
-4. **Med: names in plaintext.** Send device names only after the handshake, inside the encrypted session. Use a generic Bonjour name (for example "Ferry" plus a short random suffix) instead of the computer name.
+4. **Med: names in plaintext.** — 🟡 fixed 12-12 (0.4.146, not tested on a device).
+   - Between a new phone and a new Mac, names go only sealed with the handshake's keys. See LINK-PROTOCOL "Names"; checked by the harness's NamesTests and the phone's NamesTest.
+   - The Mac advertises Bonjour as `Ferry-xxxx`. The phone finds its Mac by TXT `id`.
+   - For one release, an old phone still gets the Mac's name in the clear.
+   - Still in the clear: keyring join and Mac ↔ Mac sync.
+
+   Originally: Send device names only after the handshake, inside the encrypted session. Use a generic Bonjour name (for example "Ferry" plus a short random suffix) instead of the computer name.
 5. **Med: no revocation from the phone.** — 🟡 fixed 12-11 night (untested): "Forget every Mac (lost or stolen Mac)" on the phone, after one confirmation, removes `lt`, every `lt:<mac>`, the keyring identity and list, `macId`/`macName`/`host` and the companion association, and closes the link. Originally: Add a "Forget this Mac" button on the phone that deletes `lt`, `macId` and the companion association.
 6. **Med: release signing.** Sign every published APK with the release key (P0.2), and make CI refuse to attach a debug-signed APK to a release.
 7. **Low: UDP wake.** — 🟡 fixed 12-12 night (Mac + phone 0.4.145, vectors in WakeTagTest/wakeTagTests): plain and privnet wakes carry the tag (slot = 30 s, ±2 accepted, every `lt`/`lt:*` tried); a phone takes bare wakes only until its first tagged one. Originally: Authenticate it: `ferry-wake ‖ HMAC(LT, "ferry-wake" ‖ slot)[0..8]`. Ignore datagrams that don't verify.
-8. **Low: ad-hoc builds and the helper.** Have `ferry-netd` refuse ad-hoc peers unless an explicit developer setting is on, or require the self-signed certificate for every build.
+8. **Low: ad-hoc builds and the helper.** — 🟡 fixed 12-12 (not tested on a device; policy checked by a unit driver).
+   - Signed with Ferry's certificate: `ferry-netd` serves only the app with the same leaf certificate, as before.
+   - Ad-hoc signed: it now serves nobody unless an admin runs `sudo defaults write /Library/Preferences/dev.ferrylink.netd AllowAdHocPeers -bool true` (developer builds). Even then it serves only `/Applications/Ferry.app`.
+   - Every refusal is logged with its reason (`/var/log/ferry-netd.log`).
+
+   Originally: Have `ferry-netd` refuse ad-hoc peers unless an explicit developer setting is on, or require the self-signed certificate for every build.
