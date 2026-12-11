@@ -338,6 +338,28 @@ public class LinkService extends Service implements Link.Listener {
 
     /** The Mac (re)starting or waking sends a UDP "ferry-wake" here: connect at once instead of waiting out the backoff. */
     static final int WAKE_PORT = 47131;
+    /** SECURITY.md fix 7: a wake must carry a tag made with one of this phone's pairing secrets. Until the first tagged
+     *  wake arrives (a Mac from before 0.4.145) a bare one is still taken; after that, never again. */
+    private boolean wakeTrusted(String msg) {
+        SharedPreferences p = prefs(this);
+        String tag = WakeTag.tagOf(msg);
+        if (tag == null) {
+            if (p.getBoolean("wakeTagSeen", false)) { logRefusedWake("no tag"); return false; }
+            return true;
+        }
+        java.util.List<byte[]> keys = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<String, ?> e : p.getAll().entrySet())
+            if ((e.getKey().equals("lt") || e.getKey().startsWith("lt:")) && e.getValue() instanceof String)
+                try { keys.add(Base64.decode((String) e.getValue(), Base64.DEFAULT)); } catch (Exception ignored) { }
+        if (!WakeTag.ok(tag, keys, System.currentTimeMillis())) { logRefusedWake("tag doesn't verify"); return false; }
+        if (!p.getBoolean("wakeTagSeen", false)) p.edit().putBoolean("wakeTagSeen", true).apply();
+        return true;
+    }
+    private long refusedWakeLogged;
+    private void logRefusedWake(String why) {
+        long now = SystemClock.elapsedRealtime();
+        if (now - refusedWakeLogged > 600_000) { refusedWakeLogged = now; FerryInput.log("wake: ignored one (" + why + ")"); }
+    }
     private long lastWake;
     private volatile String wakeHost;
     private void startWakeListener() {
@@ -349,6 +371,7 @@ public class LinkService extends Service implements Link.Listener {
                     ds.receive(pk);
                     String msg = new String(pk.getData(), 0, pk.getLength(), java.nio.charset.StandardCharsets.UTF_8);
                     if (!msg.startsWith("ferry-wake") || !isPaired(this)) continue;
+                    if (!wakeTrusted(msg)) continue;            // SECURITY.md fix 7
                     long now = android.os.SystemClock.elapsedRealtime();
                     Link cur = link;
                     // Step 4: the Mac joined this phone's private network and says so from there: move the link onto it.
@@ -483,7 +506,7 @@ public class LinkService extends Service implements Link.Listener {
         SharedPreferences p = prefs(c);
         SharedPreferences.Editor e = p.edit();
         for (String k : p.getAll().keySet())
-            if (k.equals("lt") || k.startsWith("lt:") || k.startsWith("kr_") || k.equals("macId") || k.equals("macName") || k.equals("host")) e.remove(k);
+            if (k.equals("lt") || k.startsWith("lt:") || k.startsWith("kr_") || k.equals("macId") || k.equals("macName") || k.equals("host") || k.equals("wakeTagSeen")) e.remove(k);
         e.commit();
         synchronized (LinkService.class) { keyringInstance = null; }
         Companion.forget(c);

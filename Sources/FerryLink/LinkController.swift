@@ -452,7 +452,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         guard session == nil else { return }
         let c = NWConnection(host: NWEndpoint.Host(host), port: 47131, using: .udp)
         c.start(queue: .global())
-        c.send(content: "ferry-wake".data(using: .utf8), completion: .contentProcessed { _ in c.cancel() })
+        c.send(content: wakeMessage().data(using: .utf8), completion: .contentProcessed { _ in c.cancel() })
+    }
+    /// SECURITY.md fix 7: the wake carries a tag made with the last phone's pairing secret (plain "ferry-wake" if none).
+    func wakeMessage(privnet: Bool = false) -> String {
+        let id = session?.peerId ?? UserDefaults.standard.string(forKey: "beaconPhoneId") ?? ""
+        guard let lt = store.secret(for: id) else { return privnet ? "ferry-wake privnet" : "ferry-wake" }
+        return WakeTag.message(secret: lt, privnet: privnet)
     }
 
     public func start() {

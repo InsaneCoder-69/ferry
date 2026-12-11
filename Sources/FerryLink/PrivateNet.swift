@@ -330,7 +330,8 @@ final class PrivateNet: NSObject {
         guard let g = gateway else { return }
         let c = NWConnection(host: NWEndpoint.Host(g), port: 47131, using: .udp)
         c.start(queue: .global())
-        c.send(content: "ferry-wake privnet".data(using: .utf8), completion: .contentProcessed { _ in c.cancel() })
+        let msg = link?.wakeMessage(privnet: true) ?? "ferry-wake privnet"
+        c.send(content: msg.data(using: .utf8), completion: .contentProcessed { _ in c.cancel() })
     }
 
     private func goHomeNow() {

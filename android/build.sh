@@ -96,6 +96,7 @@ java -cp "$T" io.github.ferry_mtp.ferry.LogRedactTest
 # Relay room id and token (P3.2) match the Mac's (RelayToken vectors).
 java -cp "$T" io.github.ferry_mtp.ferry.RelayTokenTest
 java -cp "$T" io.github.ferry_mtp.ferry.RelaySocketTest
+java -cp "$T" io.github.ferry_mtp.ferry.WakeTagTest
 if [ "$USE_FCM" = 1 ]; then
   # R8 with the libraries' consumer rules (proguard.txt), as Gradle's minify would. Ferry's own code is kept whole and
   # unoptimized: R8 can't scope -dontoptimize to one package, so it is global (~+140 KB; quality over size).
