@@ -466,7 +466,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
     /// SECURITY.md fix 7: the wake carries a tag made with the last phone's pairing secret (plain "ferry-wake" if none).
     func wakeMessage(privnet: Bool = false) -> String {
-        let id = session?.peerId ?? UserDefaults.standard.string(forKey: "beaconPhoneId") ?? ""
+        let id = session?.peerId ?? UserDefaults.standard.string(forKey: "phoneHostId")
+            ?? UserDefaults.standard.string(forKey: "beaconPhoneId") ?? ""
         guard let lt = store.secret(for: id) else { return privnet ? "ferry-wake privnet" : "ferry-wake" }
         return WakeTag.message(secret: lt, privnet: privnet)
     }
@@ -766,7 +767,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         family.sessionStarted(s)
         if !s.peerId.isEmpty { UserDefaults.standard.set(s.peerId, forKey: "beaconPhoneId") }
         refreshMacBeacon(allowPrompt: false)
-        if let h = s.peerHost, !privnet.isPrivate(h) { UserDefaults.standard.set(h, forKey: "phoneHost") }   // not the phone's private address
+        if let h = s.peerHost, !privnet.isPrivate(h) {
+            UserDefaults.standard.set(h, forKey: "phoneHost")
+            UserDefaults.standard.set(s.peerId, forKey: "phoneHostId")     // the wake to that address is tagged for this phone
+        }   // not the phone's private address
         refreshHotspotState()
         lockTimer?.invalidate()
         if activity == nil {

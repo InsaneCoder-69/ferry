@@ -561,6 +561,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: 10/10 pages open on the realme and the second phone. If it fails: fall back to sending the link as a clip.
 
 **P4.3 Phone→Mac copy with fewer taps**
+- 12-12: the ongoing notification already carries "Send clipboard to Mac" whenever linked (LinkService notification
+  builder); left is the owner's 10-copy timing on the realme.
 - Needs: P2. How: keep the tile and share; add an action "Send copy to Mac" on Ferry's ongoing notification while
   Ferry is in front and a copy is detected (Android allows the read only then).
 - Test: 10/10 copies arrive ≤ 2 s. If it fails: the tile stays the path; document it.
