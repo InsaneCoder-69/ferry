@@ -494,7 +494,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         wakePhone()
         // The phone ignores a wake while it still holds the old session (a quick quit-and-reopen): say it again shortly.
         for d in [0.6, 1.5, 4.0, 8.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.wakePhone() } }
-        wakeTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.wakePhone() }
+        wakeTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.wakePhone(); self?.relayTick() }
         // What the Mac sees on USB, logged only when it changes: the record to explain a cable that "drops".
         usbWatch = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             DispatchQueue.global(qos: .utility).async {
@@ -614,7 +614,63 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
     }
 
+    // ---------------------------------------------------------------- P3.4: the relay rung of the ladder
+    /// The relay's address (Settings: "Far-Apart Relay…", hook `relay:<url>`); nil = far apart is off.
+    var relayBase: URL? {
+        guard let v = UserDefaults.standard.string(forKey: "relayURL"), let u = URL(string: v), RelayTransport.allowed(u) else { return nil }
+        return u
+    }
+    /// The Mac's open room, waiting for the phone (only while there is no link at all).
+    private var relayWait: RelayTransport?
+    /// Every 20 s (with the wake timer): no link and a relay set → keep one room open for the last phone. The phone
+    /// tries the relay only after its nearby tries fail, and a nearby link replaces a relay session at once.
+    func relayTick() {
+        guard let base = relayBase, session == nil, !sleeping, !soloActive,
+              let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = store.secret(for: id) else {
+            if session != nil || relayBase == nil, let w = relayWait { w.cancel(); relayWait = nil }
+            return
+        }
+        if let w = relayWait, !w.isDead { return }
+        let t = RelayTransport(base: base, secret: lt)
+        relayWait = t
+        linkLog("relay: room open, waiting for the phone")
+        t.open(onFirstData: { [weak self] in
+            guard let self else { return }
+            self.server.accept(t)
+            DispatchQueue.main.async { if self.relayWait === t { self.relayWait = nil } }
+        })
+    }
+    func setRelay(_ v: String?) {
+        let d = UserDefaults.standard
+        if let v, let u = URL(string: v), RelayTransport.allowed(u) { d.set(u.absoluteString, forKey: "relayURL") } else { d.removeObject(forKey: "relayURL") }
+        relayWait?.cancel(); relayWait = nil
+        linkLog("relay: " + (relayBase == nil ? "off" : "set (\(relayBase!.scheme ?? "?"))"))
+        session?.send(["t": "relay", "url": relayBase?.absoluteString ?? ""])
+        relayTick(); rebuildMenu()
+    }
+    @objc func askRelay() {
+        let a = NSAlert()
+        a.messageText = "Far-apart relay"
+        a.informativeText = "When the phone is away from this Mac's Wi-Fi and cable, Ferry can still pass copies, notifications and texts through a relay: paste its address (wss://…). See relay/README in the project to run your own for free. Leave empty to turn far apart off."
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        f.stringValue = relayBase?.absoluteString ?? ""; f.placeholderString = "wss://ferry-relay.example.workers.dev"
+        a.accessoryView = f
+        a.addButton(withTitle: "Save"); a.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let v = f.stringValue.trimmingCharacters(in: .whitespaces)
+        if !v.isEmpty, URL(string: v).map(RelayTransport.allowed) != true {
+            let e = NSAlert(); e.messageText = "That address can't be used"; e.informativeText = "Use the wss:// address the relay's deploy printed."; e.runModal(); return
+        }
+        setRelay(v.isEmpty ? nil : v)
+    }
+
     func attach(_ s: Session) {
+        // P3.4: a relay session never replaces a nearby one (the phone may still be finishing a relay try).
+        if s.transportKind == "relay", let cur = session, cur.transportKind != "relay" {
+            linkLog("relay: turned away a relay session; the phone is linked nearby (\(cur.transportKind))")
+            s.close("nearby link is up"); return
+        }
         if soloActive, let only = soloPhone, s.peerId != only {
             linkLog("solo: turned away \(s.peerName) (\(s.transportKind)) while testing another phone")
             keepWaitingPhoneLogs(s)
@@ -643,6 +699,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         session?.close("replaced by \(s.transportKind)")
         dropPartialDownloads()
         session = s
+        if s.transportKind != "relay", let w = relayWait { w.cancel(); relayWait = nil }
+        s.send(["t": "relay", "url": relayBase?.absoluteString ?? ""])
         macBeacon.setLinkUp(true)
         phoneName = s.peerName
         family.sessionStarted(s)
@@ -1949,6 +2007,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog("solo: \(soloPhone ?? "off"); paired: " + store.pairs.map { "\($0.key)=\($0.value["name"] ?? "")" }.joined(separator: ", "))
                 if let only = soloPhone, let s = session, s.peerId != only { s.send(["t": "bye"]); s.close("solo test") }
             }
+            else if c.hasPrefix("relay:") { let v = String(c.dropFirst(6)); setRelay(v == "off" ? nil : v) }
             else if c == "battsetup" { linkLog("test: asking the phone for background run"); askPhoneBattery() }
             else if c == "fastlane:reset" { UserDefaults.standard.removeObject(forKey: "fastLaneFailed"); linkLog("fast lane: test reset") }
             else if c.hasPrefix("sendfile:") { send(file: URL(fileURLWithPath: String(c.dropFirst(9)))) }
@@ -2506,6 +2565,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         li.state = SMAppService.mainApp.status == .enabled ? .on : .off
         li.toolTip = "Ferry starts quietly in the menu bar when you log in, so your phone stays linked after a restart."
         m.addItem(li)
+        let ri = NSMenuItem(title: "Far-Apart Relay…", action: #selector(askRelay), keyEquivalent: ""); ri.target = self
+        ri.state = relayBase == nil ? .off : .on
+        ri.toolTip = "Copies, notifications and texts when the phone is away from this Mac's Wi-Fi (through a relay you choose)."
+        m.addItem(ri)
         let l = NSMenuItem(title: "Lock Mac When Phone Leaves", action: #selector(toggleLock), keyEquivalent: ""); l.target = self
         l.state = lockWhenAway ? .on : .off; m.addItem(l)
         let q = NSMenuItem(title: "Receive with Quick Share", action: #selector(toggleQuickShare), keyEquivalent: ""); q.target = self

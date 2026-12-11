@@ -17,6 +17,17 @@ public final class RelayTransport: LinkTransport {
     static let classMailbox: UInt8 = 2
 
     public let kind = "relay"
+    /// The socket failed or was closed (a waiting room that died before the phone came).
+    public var isDead: Bool { lock.withLock { deadWhy != nil } }
+    /// A relay address Ferry may use: wss:// anywhere; ws:// only to this machine or a private IPv4 network (tests).
+    public static func allowed(_ u: URL) -> Bool {
+        if u.scheme == "wss" { return u.host != nil }
+        guard u.scheme == "ws", let h = u.host else { return false }
+        if h == "localhost" || h == "127.0.0.1" { return true }
+        let p = h.split(separator: ".").compactMap { Int($0) }
+        guard p.count == 4 else { return false }
+        return p[0] == 10 || (p[0] == 192 && p[1] == 168) || (p[0] == 172 && (16...31).contains(p[1]))
+    }
     public var host: String? { nil }
     public let url: URL
     let token: String

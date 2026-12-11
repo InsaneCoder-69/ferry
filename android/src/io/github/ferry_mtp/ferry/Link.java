@@ -29,6 +29,9 @@ final class Link {
     private java.io.FileOutputStream usbOut;
     /** True when this link runs over the USB cable. */
     boolean overUsb;
+    /** True when this link runs through the far-apart relay (P3.4). */
+    boolean viaRelay;
+    String kind() { return overUsb ? "usb" : viaRelay ? "relay" : "wifi"; }
     volatile long lastRx = android.os.SystemClock.elapsedRealtime();
     final long born = android.os.SystemClock.elapsedRealtime();
     /** The Mac's address on a Wi-Fi link, else null. */
@@ -69,6 +72,7 @@ final class Link {
      */
     void openRelay(RelaySocket rs, String phoneId, String phoneName, byte[] lt) throws Exception {
         sock = rs;
+        viaRelay = true;
         in = new DataInputStream(rs.getInputStream());
         out = new DataOutputStream(rs.getOutputStream());
         handshake(phoneId, phoneName, null, lt);
