@@ -378,6 +378,20 @@ public class LinkService extends Service implements Link.Listener {
                         worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop);
                         continue;
                     }
+                    // Step 4: the session is over the phone's private network, but the Mac wakes us from somewhere else: it
+                    // left (12-11: its owner picked the usual Wi-Fi from the menu bar) and the session is dead; its goodbye
+                    // went out on the network it had just left. Reconnect to it now, not after the 17 s read timeout.
+                    String pv = PrivNet.wakePeer();
+                    if (cur != null && !cur.closed && !cur.overUsb && pv != null && pk.getAddress() != null && cur.peer() != null
+                            && pv.equals(cur.peer().getHostAddress()) && !pk.getAddress().equals(cur.peer())) {
+                        FerryInput.log("privnet: the Mac woke the phone from another network; its private session is gone, reconnecting there", true);
+                        cur.close();
+                        lastWake = now;
+                        wakeHost = pk.getAddress().getHostAddress();
+                        backoff = 1000; macQuit = false;
+                        worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop);
+                        continue;
+                    }
                     if (now - lastWake < 1000 || (cur != null && !cur.closed)) continue;
                     lastWake = now;
                     // Connect back to whoever woke us: over Wired Internet the Mac is on the cable's network, not Wi-Fi.
