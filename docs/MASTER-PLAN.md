@@ -178,6 +178,7 @@ setting so anyone can run their own Worker from the repo; Ferry works fully near
 | D7 | Phone as an extra Mac screen (private `CGVirtualDisplay`, may break on macOS updates)? | Experiment only after Phases 1–3 | P4.9 |
 | D8 | Release signing key for the phone app (today: debug key) — **decided 12-11: make it now (made)** | Make one project release key now, kept offline with a backup; every future APK signed with it (a key change forces users to reinstall) | P0.2 |
 | D9 | Open Ferry at login on the Mac? **Decided 12-11: yes, on by default with a menu switch.** Today it is not a login item: after the Mac restarted (2026-12-11 17:43 IST) the link stayed down ~4.5 h until Ferry was opened by hand | Yes, on by default with a switch in the menu (`SMAppService.mainApp`, no window at login, decision 12-08 kept); macOS shows its own "login item added" notice once | P1.17 |
+| D10 | UPI and bank apps refuse to pay while any Accessibility service is on (owner, 12-11). What does Ferry do? | **Decided 12-11: all three** — (1) every core feature works with Ferry's control switch off (the switch is an optional extra for remote control); (2) payment pause: when a UPI or bank app opens, Ferry switches its own service off at once (`disableSelf`) and shows one notification to switch it back on afterwards (only the person can); (3) updates install without the helper where Android allows (`setRequireUserAction`) | P1.18 |
 
 ---
 
@@ -398,6 +399,15 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   update the phone during the P1.1 nights). Found 12-11 night: Ferry is not a login item, so a restart leaves the phone unreachable until it is opened.
 - Needs: D9. How: `SMAppService.mainApp.register()` behind a menu switch, on by default; at login FERRY_QUIET behaviour
   (no window). Test: restart the Mac; `session open` within 60 s of the desktop appearing, no window.
+
+**P1.18 Payments keep working (D10)**
+- Now: 🔴 owner, 12-11: UPI apps block payments while Ferry's control switch is on, so people switch it off and lose
+  control features. How: (1) audit every `FerryInput` use and give each core feature a path without it; (2) payment
+  pause in `FerryInput` (known UPI and bank apps → `disableSelf()`, Mac told, one phone notification "Turn control back
+  on" opening Ferry's own Accessibility page); (3) `PackageInstaller` sessions with `setRequireUserAction(NOT_REQUIRED)`
+  and `UPDATE_PACKAGES_WITHOUT_USER_ACTION` so updates need no helper once Ferry installed itself.
+- Test: with the switch off, every row of FEATURES-ON-SCREEN that needs no control works; opening a payment app on the
+  emulator turns the service off within 1 s and shows the notification; an update installs with the switch off.
 
 ### Phase 2 — Fix and harden from Phase 1 (nobody, then re-test)
 - **P2.1** Every Phase 1 failure gets a fix with a host test where possible (`ferry-harness` for Mac state machines,

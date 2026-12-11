@@ -63,6 +63,17 @@ final class Link {
         handshake(phoneId, phoneName, null, lt);
     }
 
+    /**
+     * P3.4: the same handshake over the relay (resume mode only; {@link RelaySocket#connect}). The relay socket stands in
+     * for the TCP socket, so timeouts and close() work as on Wi-Fi; peer() is null, as on the cable.
+     */
+    void openRelay(RelaySocket rs, String phoneId, String phoneName, byte[] lt) throws Exception {
+        sock = rs;
+        in = new DataInputStream(rs.getInputStream());
+        out = new DataOutputStream(rs.getOutputStream());
+        handshake(phoneId, phoneName, null, lt);
+    }
+
     /** AOA reads must always ask for a whole bulk buffer (a shorter read can lose the rest of a packet). */
     private static final class UsbIn extends java.io.InputStream {
         private final java.io.FileInputStream f; private final byte[] b = new byte[262144]; private int pos, end;

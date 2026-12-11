@@ -1,0 +1,179 @@
+import Foundation
+
+/// The link over the relay (P3.4; LINK-PROTOCOL.md, "Relay auth" and "Relay frames and the free tier").
+/// A WebSocket to `<base>/v1/room/<room id>` carrying the link's own bytes, so `LinkServer.accept` runs the usual
+/// server handshake over it (resume mode only). Each `send` goes out as binary messages of at most 64 KB: class byte 2
+/// (mailbox) and then the bytes; incoming messages lose their class byte and fill a buffer that `receive(exactly:)`
+/// reads across message boundaries. A text "ping" every 25 s keeps the connection alive (the relay answers it
+/// without waking the room). The relay's busy answers (text `busy:<class>`, close 4429) end the transport with
+/// `RelayTransport.busy`, which the Mac shows as it is.
+///
+/// The Mac's room has to be open before the phone arrives, and a session that has not finished its handshake within
+/// 10 s is dropped. So: `open(onFirstData:)` first, then `server.accept(transport)` when the phone's first bytes come.
+public final class RelayTransport: LinkTransport {
+    public static let busy = "far apart is busy today; nearby works"
+    public static let maxMessage = 64 * 1024
+    public static let busyCode = 4429
+    static let classMailbox: UInt8 = 2
+
+    public let kind = "relay"
+    public var host: String? { nil }
+    public let url: URL
+    let token: String
+    let side: String
+    let session: URLSession
+    var pingEvery: TimeInterval = 25
+
+    private let lock = NSLock()
+    private var task: URLSessionWebSocketTask?
+    private var buf = Data()
+    private var waiting: (n: Int, cb: (Data?, String?) -> Void)?
+    private var queue: DispatchQueue?
+    private var onFail: ((String) -> Void)?
+    private var firstData: (() -> Void)?
+    private var deadWhy: String?
+    private var pinger: DispatchSourceTimer?
+
+    /// base: the relay's address (wss://…; ws:// only for tests). side: "mac" (the app) or "phone" (tests).
+    public init(base: URL, secret: Data, side: String = "mac", session: URLSession = .shared) {
+        url = base.appendingPathComponent("v1/room/\(RelayToken.roomId(secret: secret))")
+        token = RelayToken.authHeader(secret: secret)
+        self.side = side
+        self.session = session
+    }
+
+    /// Opens the room now. onFirstData runs once, on an internal queue, when the first link bytes arrive.
+    public func open(onFirstData: (() -> Void)? = nil) {
+        let t: URLSessionWebSocketTask? = lock.withLock {
+            if let f = onFirstData { firstData = f }
+            guard task == nil, deadWhy == nil else { return nil }
+            var req = URLRequest(url: url)
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue(side, forHTTPHeaderField: "Ferry-Side")
+            let t = session.webSocketTask(with: req)
+            task = t
+            return t
+        }
+        guard let t else { return }
+        t.resume()
+        receiveLoop(t)
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + pingEvery, repeating: pingEvery)
+        timer.setEventHandler { [weak self] in
+            guard let self, let t = self.lock.withLock({ self.deadWhy == nil ? self.task : nil }) else { return }
+            t.send(.string("ping")) { _ in }
+        }
+        lock.withLock { pinger = timer }
+        timer.resume()
+    }
+
+    public func start(queue: DispatchQueue, onFail: @escaping (String) -> Void) {
+        let dead: String? = lock.withLock { self.queue = queue; self.onFail = onFail; return deadWhy }
+        if let dead { queue.async { onFail(dead) }; return }
+        open()
+        pump()
+    }
+
+    public func receive(exactly n: Int, _ cb: @escaping (Data?, String?) -> Void) {
+        let dead: String? = lock.withLock {
+            if let d = deadWhy, buf.count < n { return d }
+            waiting = (n, cb); return nil
+        }
+        if let dead { return deliver { cb(nil, dead) } }
+        pump()
+    }
+
+    public func send(_ d: Data, done: @escaping (String?) -> Void) {
+        guard let t = lock.withLock({ deadWhy == nil ? task : nil }) else { return done(lock.withLock { deadWhy } ?? "not open") }
+        var parts: [Data] = []
+        var off = d.startIndex
+        repeat {
+            let end = min(off + Self.maxMessage - 1, d.endIndex)
+            parts.append(Data([Self.classMailbox]) + d[off..<end])
+            off = end
+        } while off < d.endIndex
+        sendParts(t, parts[...], done)
+    }
+
+    private func sendParts(_ t: URLSessionWebSocketTask, _ parts: ArraySlice<Data>, _ done: @escaping (String?) -> Void) {
+        guard let first = parts.first else { return done(nil) }
+        t.send(.data(first)) { [weak self] e in
+            if let e { self?.fail("send: \(e.localizedDescription)"); return done("\(e)") }
+            self?.sendParts(t, parts.dropFirst(), done)
+        }
+    }
+
+    public func cancel() {
+        let t: URLSessionWebSocketTask? = lock.withLock { task }
+        t?.cancel(with: .normalClosure, reason: nil)
+        fail("cancelled")
+    }
+
+    // MARK: incoming
+
+    private func receiveLoop(_ t: URLSessionWebSocketTask) {
+        t.receive { [weak self] r in
+            guard let self else { return }
+            switch r {
+            case .failure(let e):
+                self.fail(self.closeWhy(t) ?? "relay: \(e.localizedDescription)")
+            case .success(.string(let s)):
+                if s.hasPrefix("busy:") {
+                    t.cancel(with: .normalClosure, reason: nil)
+                    return self.fail(Self.busy)
+                }
+                self.receiveLoop(t)            // "pong"
+            case .success(.data(let d)):
+                guard !d.isEmpty else { return self.fail("relay: message without a class byte") }
+                let first: (() -> Void)? = self.lock.withLock {
+                    self.buf.append(d.dropFirst())
+                    defer { self.firstData = nil }
+                    return self.firstData
+                }
+                first?()
+                self.pump()
+                self.receiveLoop(t)
+            @unknown default:
+                self.receiveLoop(t)
+            }
+        }
+    }
+
+    /// The relay's close code and reason, read after the socket ended (4429 = busy).
+    private func closeWhy(_ t: URLSessionWebSocketTask) -> String? {
+        let reason = t.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        if t.closeCode.rawValue == Self.busyCode || reason == Self.busy { return Self.busy }
+        if t.closeCode != .invalid { return "relay closed (\(t.closeCode.rawValue)\(reason.isEmpty ? "" : ": \(reason)"))" }
+        if let h = t.response as? HTTPURLResponse, h.statusCode == 401 { return "relay refused this pair's token" }
+        return nil
+    }
+
+    private func deliver(_ f: @escaping () -> Void) {
+        if let q = lock.withLock({ queue }) { q.async(execute: f) } else { f() }
+    }
+
+    private func pump() {
+        let out: (DispatchQueue, (Data?, String?) -> Void, Data)? = lock.withLock {
+            guard let q = queue, let w = waiting, buf.count >= w.n else { return nil }
+            let d = Data(buf.prefix(w.n)); buf = Data(buf.dropFirst(w.n)); waiting = nil
+            return (q, w.cb, d)
+        }
+        if let (q, cb, d) = out { q.async { cb(d, nil) } }
+    }
+
+    private func fail(_ why: String) {
+        let (q, w, f, p): (DispatchQueue?, ((Data?, String?) -> Void)?, ((String) -> Void)?, DispatchSourceTimer?) = lock.withLock {
+            guard deadWhy == nil else { return (nil, nil, nil, nil) }
+            deadWhy = why
+            // A reader waiting for more than is buffered gets the failure; buffered bytes stay readable (pump).
+            var w: ((Data?, String?) -> Void)? = nil
+            if let ww = waiting, buf.count < ww.n { w = ww.cb; waiting = nil }
+            let f = onFail, p = pinger
+            onFail = nil; pinger = nil
+            return (queue, w, f, p)
+        }
+        p?.cancel()
+        if let q { q.async { w?(nil, why); f?(why) } } else { w?(nil, why) }
+        pump()
+    }
+}

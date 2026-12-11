@@ -84,6 +84,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var mirror: MirrorWindowController?
     /// The phone's "Ferry: use from Mac" accessibility service is on: touches and keys go over the link.
     var phoneInput = false
+    /// D10: the phone switched its control off itself because a payment app came to the front.
+    var phonePaused = false
+    /// D10: something on the Mac needed phone control while it was off (the only time it is asked for).
+    var controlWanted = false { didSet { if controlWanted != oldValue { rebuildMenu() } } }
     var phoneAppOld = false
     var phoneLock: [String: Any]?
     var hotspotJoin: HotspotJoin?
@@ -381,8 +385,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if session != nil && phoneBatteryFlipped {
             a.append(("Android switched Ferry on the phone back to “optimised” battery use (some phones do this after updates), so the Mac can lose the phone while it sleeps. Allow it again.", "Show on Phone", #selector(askPhoneBattery)))
         }
-        if session != nil && !phoneInput {
-            a.append(("On the phone, turn on “Ferry: use from Mac” (the one switch). The Mac then uses the phone with no prompts: screen, mouse and keyboard, hotspot.", "Show on Phone", #selector(askPhoneInput)))
+        // D10 (owner, 12-11): phone control is optional (payment apps refuse to pay while it is on), so it is only
+        // asked for after something needed it, or to say it is paused for a payment.
+        if session != nil && !phoneInput && phonePaused {
+            a.append(("Phone control is paused while a payment app is open on the phone. When you're done paying, tap “Mac control paused” on the phone to turn it back on.", nil, nil))
+        } else if session != nil && !phoneInput && controlWanted {
+            a.append(("Mouse, keyboard and hotspot on the phone need “Ferry: use from Mac” turned on there (optional; it pauses itself while you pay).", "Show on Phone", #selector(askPhoneInput)))
         }
         return a
     }
@@ -429,7 +437,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     lazy var universal: UniversalControl = { let u = UniversalControl(send: { [weak self] m in self?.session?.send(m) },
                                           canStart: { [weak self] in
                                               guard let self, self.session != nil else { return false }
-                                              if !self.phoneInput { linkLog("universal control: the phone's control service is off"); return false }
+                                              if !self.phoneInput { linkLog("universal control: the phone's control service is off"); self.controlWanted = true; return false }
                                               if self.phoneInCall { linkLog("universal control: not during a phone call"); return false }
                                               return self.mirror == nil
                                           }); u.hid = hid; u.cablePhone = { [weak self] in !(self?.usbSeen ?? "").isEmpty }; return u }()
@@ -753,7 +761,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "photos_done": photos?.done(m)
         case "input_state":
             phoneInput = m["on"] as? Bool ?? false
-            linkLog("phone control service: \(phoneInput ? "on" : "off")")
+            phonePaused = !phoneInput && m["paused"] as? Bool == true
+            if phoneInput { controlWanted = false }
+            linkLog("phone control service: \(phoneInput ? "on" : phonePaused ? "paused for a payment" : "off")")
             if !phoneInput, m["switched"] as? Bool == true { restartStuckControl() }
             mirror?.airControl = phoneInput
             rebuildMenu()

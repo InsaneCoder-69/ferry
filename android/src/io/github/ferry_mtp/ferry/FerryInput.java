@@ -102,6 +102,11 @@ public class FerryInput extends AccessibilityService {
         LinkService.ensure(this);
         LinkService.prefs(this).edit().putBoolean("inputWasOn", true).apply();
         getSystemService(android.app.NotificationManager.class).cancel(LinkService.INPUT_ASK);
+        getSystemService(android.app.NotificationManager.class).cancel(PAY_PAUSED);
+        if (LinkService.prefs(this).getLong("payPausedAt", 0) != 0) {
+            log("control: back on after a payment pause");
+            LinkService.prefs(this).edit().remove("payPausedAt").apply();
+        }
         LinkService ls = LinkService.instance;
         if (ls != null && ls.mirrorAfterInput) { ls.mirrorAfterInput = false; new android.os.Handler(getMainLooper()).postDelayed(ls::askMirror, 600); }
         LinkService s = LinkService.instance;
@@ -117,7 +122,8 @@ public class FerryInput extends AccessibilityService {
         instance = null;
         log("control service: Android unbound it; switch in Settings " + (switchedOn(this) ? "still on" : "off"));
         LinkService s = LinkService.instance;
-        if (s != null) s.send(LinkService.json("input_state").put2("on", false).put2("switched", switchedOn(this)));
+        boolean paused = SystemClock.uptimeMillis() - pausedAt < 10_000;
+        if (s != null) s.send(LinkService.json("input_state").put2("on", false).put2("switched", !paused && switchedOn(this)).put2("paused", paused));
         h.post(MainActivity::refreshIfVisible);
         return super.onUnbind(i);
     }
@@ -169,9 +175,43 @@ public class FerryInput extends AccessibilityService {
         return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
     }
 
+    // ---------------------------------------------------------------- D10: pause for payments
+    static final int PAY_PAUSED = 114;
+    /** uptime when Ferry last switched itself off for a payment app; onUnbind reports it to the Mac as a pause. */
+    static volatile long pausedAt;
+
+    static boolean payPauseOn(android.content.Context c) { return LinkService.prefs(c).getBoolean("payPause", true); }
+    /** Switched off for a payment app and not switched back on since. */
+    static boolean pausedForPayment(android.content.Context c) { return instance == null && LinkService.prefs(c).getLong("payPausedAt", 0) != 0; }
+
+    private void pauseForPayment(String pkg) {
+        pausedAt = SystemClock.uptimeMillis();
+        log("control: paused itself so a payment app can pay");   // which app stays private
+        LinkService.prefs(this).edit().putLong("payPausedAt", System.currentTimeMillis()).apply();
+        pointer(0, 0, 0);
+        android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 14, LinkService.accessibilityPage(this),
+                android.app.PendingIntent.FLAG_IMMUTABLE);
+        getSystemService(android.app.NotificationManager.class).notify(PAY_PAUSED,
+                new android.app.Notification.Builder(this, LinkService.CH_EVENTS)
+                        .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                        .setContentTitle("Mac control paused so you can pay")
+                        .setContentText("When you're done, tap to turn “Ferry: use from Mac” back on")
+                        .setStyle(new android.app.Notification.BigTextStyle().bigText("Payment apps won't pay while any app "
+                                + "can control the screen, so Ferry switched its Mac control off. Clipboard, notifications, "
+                                + "files, texts and calls keep working. When you're done paying, tap here and turn "
+                                + "“Ferry: use from Mac” back on."))
+                        .setContentIntent(pi).setAutoCancel(true).build());
+        disableSelf();      // Android takes it out of the enabled list at once; onUnbind tells the Mac
+    }
+
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         long now = SystemClock.uptimeMillis();
         int t = e.getEventType();
+        // D10: first thing, before anything else reads the payment app's screen.
+        if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && PayApps.is(String.valueOf(e.getPackageName())) && payPauseOn(this)) {
+            pauseForPayment(String.valueOf(e.getPackageName()));
+            return;
+        }
         // A finger on the phone, outside the Mac's own input (Ferry's presses count as Mac input): a click, or a burst
         // of scrolls. A carousel or feed that moves by itself scrolls once every few seconds, a swipe many times at once.
         if (ucOn && t == AccessibilityEvent.TYPE_VIEW_SCROLLED && now - scrolledSentAt > 150) {

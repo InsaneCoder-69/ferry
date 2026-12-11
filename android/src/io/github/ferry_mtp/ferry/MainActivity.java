@@ -273,8 +273,6 @@ public class MainActivity extends Activity {
         // Owner's decision: one switch. "Ferry: use from Mac" (Accessibility) is the one thing Ferry asks for; with it
         // Ferry answers its own prompts (screen share, permissions) by itself. Notification access is Android's own
         // separate switch, so it stays a step until Ferry can flip it itself.
-        step(FerryInput.on(), "Turn on Ferry (the one switch): Accessibility → Ferry: use from Mac. It lets the Mac use this phone like an iPhone: screen, mouse, hotspot, no prompts" + (FerryInput.on() ? "" : r),
-                restricted && !FerryInput.on() ? unblock(this::openInputSwitch) : v -> openInputSwitch());
         View.OnClickListener settingsWay = restricted && !listener ? unblock(openListener) : v -> openListener.run();
         // Android's own box works even while Android 13 greys the switch, so its step skips the restricted walk text.
         boolean box = !listener && notifBoxReady();
@@ -285,7 +283,8 @@ public class MainActivity extends Activity {
         // so the battery pop-up below is not needed. Offered once, and only when it can work (Bluetooth on, connected).
         // Order: pairing, then the one switch (which may need the restricted-settings walk), then this offer, then
         // notifications: with the association they are Android's one-tap box instead of the Settings page (step 5).
-        if (FerryInput.on() && Companion.shouldOffer(this)) offerCompanion();
+        // D10: the control switch is optional now, so the offer no longer waits for it.
+        if (Companion.shouldOffer(this)) offerCompanion();
         boolean battery = pm.isIgnoringBatteryOptimizations(getPackageName());
         if (!battery && !Companion.busy && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
             LinkService.prefs(this).edit().putBoolean("batteryAsked", true).apply();
@@ -294,6 +293,11 @@ public class MainActivity extends Activity {
             catch (Exception ignored) {}
         }
         into = extras;
+        // D10 (owner, 12-11): optional. Payment apps won't pay while it is on, so Ferry pauses it by itself then.
+        step(FerryInput.on(), (FerryInput.pausedForPayment(this) ? "Paused for a payment: turn it back on. " : "")
+                + "Control this phone from the Mac: mouse, keyboard, hotspot, no prompts (Accessibility → Ferry: use from Mac). "
+                + "Pauses itself while you pay" + (FerryInput.on() ? "" : r),
+                restricted && !FerryInput.on() ? unblock(this::openInputSwitch) : v -> openInputSwitch());
         step(battery, "Stay connected in the background", v ->
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
         if (oemKiller() != null) step(LinkService.prefs(this).getBoolean("oemAutostartDone", false),
