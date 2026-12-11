@@ -1,0 +1,17 @@
+# Ferry relay (P3.2). Untested: needs an account (owner decision D1).
+# No account id here on purpose: `wrangler deploy` asks for a login, or set CLOUDFLARE_ACCOUNT_ID in your shell.
+# account_id = "<your account id>"
+name = "ferry-relay"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# No [observability] block on purpose: platform request logs would record the URL, which holds the room id.
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+# SQLite-backed Durable Objects (believed required on the free plan; confirm at deploy).
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]

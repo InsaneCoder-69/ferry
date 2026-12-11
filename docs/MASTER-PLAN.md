@@ -410,15 +410,20 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: a token is issued; APK growth recorded. Pass: ≤ 1 MB added (phone budget 7–8 MB).
 - If it fails or is too big: UnifiedPush only, plus "far apart works while Ferry's notification is showing" (P3.6).
 
-**P3.2 Relay Worker (Cloudflare, free plan)** (account per D1; 12 h)
-- How: new folder `relay/` in the repo (TypeScript Worker + one Durable Object per paired pair, keyed by a hash of the
-  pair's id, never a name). WebSocket with hibernation; holds sealed frames up to 60 s for a peer that is waking.
+**P3.2 Relay Worker (Cloudflare, free plan)** (account per D1; 12 h) — 🟡 12-11 night: room id and auth token
+  derivation on Mac and phone with matching vectors (`RelayToken.swift` / `.java`, harness + `RelayTokenTest`);
+  `relay/` Worker + Durable Object written, syntax-checked only (no npm install); untested and undeployed until D1.
+  Open for P3.4: held frames sealed with old session keys after a wake; no end-to-end ack; idle-room expiry and room
+  spam on the free plan; confirm at deploy that no Cloudflare log keeps the path (it holds the room id).
+- How: new folder `relay/` in the repo (TypeScript Worker + one Durable Object per paired pair, keyed by a room id
+  derived from the pairing secret, never the pair's id or a name). WebSocket with hibernation; holds sealed frames up to 60 s for a peer that is waking.
   The Mac keeps one outbound WebSocket only while it has no local link to the phone; the phone connects only when woken
   or when its local links are all gone. Message format: the link's existing frames, sealed with the existing session keys.
   Scope since 4.2: wake, address exchange for P3.5, and small sealed items (clipboard text, notifications, a text
   reply) only when no direct path forms; never files or Phone Screen.
-- Security: the Worker authenticates each side with a token derived from the pairing secret (HKDF label "ferry-relay"),
-  stores nothing after delivery, logs no payload.
+- Security: the Worker authenticates each side with a token derived from the pairing secret (HKDF labels
+  "ferry-relay-room" for the room id, "ferry-relay-auth" for the token; the room pins the token's hash on first use and
+  compares in constant time), stores nothing after delivery, logs no payload (LINK-PROTOCOL "Relay auth").
 - Test: Mac and phone exchange a clipboard frame through the Worker with local links forced closed (`door:`), ≤ 1 s
   round trip from home Wi-Fi; Worker logs show only sizes.
 

@@ -152,6 +152,17 @@ Test hooks (Mac, `linkTestHook` only, `dev.ferrylink.cmd`):
 - `privnet:abort`: back to the Mac's own Wi-Fi at once.
 - `privnet:state`: logs the round's state.
 
+## Relay auth (P3.2, not yet used by the link)
+
+This section covers how the Mac and the phone authenticate to the relay when they are far apart. The relay is a Cloudflare Worker with one Durable Object (a "room") per paired Mac and phone; its code is in `relay/` and its README is `relay/README.md`. The relay never holds the pairing secret. Both values below come from LT (the pairing secret) with the link's HKDF-SHA256 (salt `ferrylink-v1`). Each has its own label, so neither one reveals LT, the link's keys, or the other value.
+
+- `room id = HKDF(LT, "ferry-relay-room")[0..16]`, written as 32 lowercase hex characters. It names the Durable Object. It comes only from the secret, never from the pair id or any name, so it can't be guessed from public data.
+- `auth token = HKDF(LT, "ferry-relay-auth")`, 32 bytes. It is sent as `Authorization: Bearer <64 lowercase hex>` and never in the URL.
+- Both sides of a pair use the same token. Separate tokens for each side would add nothing, because either side can derive both of them. The side is sent in the `Ferry-Side: mac|phone` header. That header only routes frames and is not authenticated.
+- Trust on first use: the room stores SHA-256 of the first token it receives. It compares every later token's hash in constant time and answers 401 if they differ. Apart from that hash, it stores only frames held for a side that is waking. Those are deleted when delivered or after 60 s. Each frame is at most 64 KB, and the room keeps at most 32 frames or 256 KB per side.
+- What the relay sees: IP addresses, timing, frame sizes, the room id, and the token while it is in transit (inside TLS). Frames are already sealed with the link's session keys. The relay can drop, delay or replay them, but it can't read or forge them. It logs only sizes and outcomes.
+- Test vectors (fake secrets) are in `RelayToken.vectors` (Sources/LinkCore/RelayToken.swift). ferry-harness checks them, and so does android/test/RelayTokenTest.java. For LT = bytes 0x01…0x20: room `5169cd916fcd63e48ab30629b087f79e`, token `7b7eb3ff348eed81b75ffeb60b125c8d6063125cb53202d8e9a0ed10ebebea07`.
+
 ## USB control (not on the link)
 
 Mouse and keyboard control goes over the USB cable, not the network: the Mac registers three HID devices on the phone with Android Open Accessory 2.0 (`ACCESSORY_REGISTER_HID` = 54, `SET_HID_REPORT_DESC` = 56, `SEND_HID_EVENT` = 57, `UNREGISTER_HID` = 55): a one-finger touchscreen (absolute 0–32767, the phone's natural orientation), a boot keyboard, and a consumer-control device (Home 0x223, Back 0x224). No phone app, ADB or permission is involved, and MTP keeps working. Ids are random per run: re-registering an id the phone still held wedged this phone's USB stack in testing.
