@@ -82,6 +82,12 @@ public final class WiredInternet {
             if case .failed = state, RndisSession.lastFailedSerial == found.serial { found.release(); return }
             guard NetHelper.installed else {
                 found.release()
+                if NetHelper.refusesUs {
+                    RndisSession.lastFailedSerial = found.serial
+                    linkLog("wired internet: the network helper refused this build (ad hoc signed); not reinstalling it")
+                    state = .failed(NetHelper.refusedText)
+                    return
+                }
                 if state != .needsHelper { state = .needsHelper }
                 if !helperDeclined && !installing { installing = true; DispatchQueue.main.async { self.installHelper() } }
                 return
@@ -147,6 +153,15 @@ enum NetHelper {
         defer { c.close() }
         return (try? c.call(["op": "version"]))?["version"] as? String == wantVersion
     }
+
+    /// The helper is there and answers others, but closes on this app (SECURITY fix 8: an ad-hoc build). Installing it
+    /// again would only ask for the admin password for nothing.
+    static var refusesUs: Bool {
+        guard FileManager.default.fileExists(atPath: installedPath), let c = try? Conn() else { return false }
+        defer { c.close() }
+        return (try? c.call(["op": "version"])) == nil
+    }
+    static let refusedText = "Ferry's network helper serves only Ferry builds signed with Ferry's certificate, and this one is ad hoc signed. Install a signed Ferry build (developers: sudo defaults write /Library/Preferences/dev.ferrylink.netd AllowAdHocPeers -bool true)."
 
     enum InstallResult { case ok, cancelled, failed(String) }
 
