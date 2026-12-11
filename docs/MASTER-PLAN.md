@@ -1,0 +1,449 @@
+# Ferry master plan: from here to a Mac + Android pair that beats Apple's
+
+Written 2026-12-11 (evening, IST) from every Ferry plan, log and decision so far, plus the research report
+"Ferry continuity and relay options" (2026-12-11). **This is the one index.** The other documents keep the evidence:
+
+| Document | What it holds | Use it for |
+|---|---|---|
+| `docs/decision.md` | every decision, who made it, why | before changing anything that a decision covers |
+| `docs/CONTINUITY-PLAN.md` | feature parity table (1.x), rigorous tests and bugs (3.x), dated run logs (2b–2s) | the history and evidence behind a feature |
+| `docs/ECOSYSTEM-PLAN.md` | the "devices know each other" steps 0–6, measured facts, tally, results R1–R23 | link-level evidence and pass bars |
+| `docs/FEATURES-ON-SCREEN.md` | where each feature is reached on both screens, which door it uses | UX and permissions |
+| `docs/LINK-PROTOCOL.md` | the wire messages | any protocol change |
+| this file | where we are, what to do next, in what order, how, and how it is tested | deciding the next action |
+
+---
+
+## 0. How to work this plan (read first, every agent)
+
+### 0.1 Item format
+Every item below has the same fields. An agent takes the **first item whose "Needs" are met**, in phase order, unless the
+owner says otherwise.
+
+- **ID** — stable name, used in commits and logs (`P1.4`, `P3.2` …).
+- **Now** — state today, with the evidence row (R-row in ECOSYSTEM-PLAN, 1.x / 3.x in CONTINUITY-PLAN).
+- **Needs** — `nobody` (agent alone), `owner` (a person's hands or decision), `night` (phone unplugged and idle for hours),
+  `cable` (the USB-C to USB-C cable, due 2026-12-13), `second phone`, `account` (an online service), or an earlier item.
+- **How** — files, functions, hooks, exact steps.
+- **Test** — what is run, on which device, and the pass bar. A result counts only if the log shows it; name the device.
+- **If it fails** — what to do next instead of guessing.
+
+### 0.2 Working rules (all agents, every item)
+1. **Evidence before claims.** Count only what the logs show. A cause is "suspected" until a log or a repeat proves it.
+   Every result names the device and build (e.g. "realme RMX3853 Android 16, phone 0.4.137, Mac 8526181").
+2. **One diagnostic run before a batch.** Never start a 10-trial batch before one trial with good logs has passed.
+3. **Batch phone updates.** A phone update restarts the app and costs the cable link once: run cable tests before
+   shipping a phone update, and ship phone changes together.
+4. **Deploy** only with the project's quiet deploy script (no windows pop on the Mac). Never quit Ferry normally during
+   USB tests (it hands USB back); kill it.
+5. **Push** only `feature/continuity-link`, fast-forward, by name, after `kit/localci.sh` exits 0, after scanning the full
+   diff for personal data (names, numbers, emails, serials, Wi-Fi and hotspot names, caller names). Never main, never force.
+6. **Privacy.** Never open, read or screenshot personal apps or content (photos, chats, messages, the notification
+   shade). No real calls or texts except between numbers the owner names. Never type the owner's PIN or passwords.
+   If a Phone Screen snapshot shows a personal app, delete it at once and do not describe it.
+7. **The owner's devices are in use.** Anything that takes the Mac off its Wi-Fi, opens a Mac window, makes a sound,
+   closes the lid or loads the Mac (emulators) waits for a break the owner agrees to. Off-Wi-Fi tests run as one script
+   that returns by itself, and the return time is told to the owner **before** it starts (the agent goes silent while the
+   Mac has no internet). Device-specific rules for the owner's machines are in the private handoff, not in this repo.
+8. **Before telling the owner what to tap,** check in code what triggers the prompt.
+9. **Every Android, every Mac.** Phone-side choices use AOSP behaviour; brand quirks are fallbacks only. Prefer changing
+   an existing permission's use over adding a permission. State which makers and versions a test did not cover.
+10. **Clean up.** Delete own test files by exact name; kill own background jobs, emulators and `caffeinate`; restore the
+    Mac clipboard; unpair test devices and remove them from the keyring.
+
+### 0.3 Legend
+✅ met with logged evidence · 🟡 built, not proven · 🔴 not built · ⛔ platform wall (what Ferry does instead is stated) ·
+✂️ removed by the owner · ❓ owner decision pending.
+
+---
+
+## 1. Where we are (2026-12-11, 18:30 IST)
+
+### 1.1 Builds and code
+| | State |
+|---|---|
+| Branch | `feature/continuity-link`; pushed at `69be9ef`; local commit `4f7ee90` (docs R23) not pushed yet |
+| Mac app | Swift package, ad-hoc signed (no Apple team), 3.0 MB on disk, CI size gate 5 MB; installed build `8526181` |
+| Phone app | Java, no Gradle (`android/build.sh`), minSdk 33 (Android 13), targetSdk 36, **debug-signed**; 0.4.137 (code 150) |
+| Test kit | `kit/` is the maintainers' private test kit beside the repo (not in it): `localci.sh`, `hook.sh` (drives the Mac app's test hooks), `safedeploy.sh`, `step4.sh`, `privhold.sh`, `hotspotrun.sh`, `batthour.sh`. Hooks themselves are in the Mac app (`LinkController.swift`, `DeviceFamily.swift`) |
+| Tests | `kit/localci.sh`: phone build + 4 host tests (124 checks), Swift release build, `mtpkit-selftest`, `ferry-harness` (869 checks), bundle |
+| Test devices | realme RMX3853 (Android 16), MacBook Air (macOS 27.2.1, Apple silicon); Android 13/14/16 emulators; a second phone (make and Android version not yet recorded) |
+
+### 1.2 What works today (evidence)
+| Area | Result | Evidence |
+|---|---|---|
+| Cable link (AOA, no USB debugging) | ✅ every feature over the cable, switch to Wi-Fi ~2 s | CONTINUITY 0.1 |
+| Same-Wi-Fi link, reconnect ~1 s, survives restarts and updates | ✅ | CONTINUITY 0.2–0.5, 3.3 |
+| Link back after the Mac's lid was closed 17 min | ✅ 2 s into a dark wake | ECOSYSTEM R9 |
+| Bluetooth LE side channel (no shared Wi-Fi) | ✅ Mac→phone copy 20/20 in 0.30–0.92 s; phone→Mac 3/3 with receipts; ring; notifications | ECOSYSTEM tally, R14 |
+| Phone's private network (no shared Wi-Fi, big jobs) | ✅ 100 MB in 9.4 s; joins 7.3/7.3/21.3 s with phone Wi-Fi off; Mac home again 5.5 s after; never saved on the Mac | R7, R20–R22 |
+| Phone's normal hotspot, nothing typed | ✅ internet through the phone; link moved to it 3 s after unplug; home 17 s after leaving | R23 |
+| Phone Screen | ✅ 53–61 fps, 36–38 ms frame age (private network); 15 fps idle over hotspot | R8, R23 |
+| Click timing from the Mac | ✅ 20/20 lifted within a frame (2–11 ms) | R18, R19 |
+| Notifications with reply, ring, battery, DND sync, live status, Handoff phone→Mac page | ✅ | CONTINUITY 1.4, 1.18, 1.19, 1.24, 1.25, 1.16 |
+| Files both ways, Phone Files, resume after a cut | ✅ 300 MB each way on the cable 15 MB/s; cut mid-send 6/6 identical | 1.6, 1.23, C1.2 |
+| Universal Control (pointer past the right edge) | ✅ built and verified; scroll and seamlessness still open (3.17) | 1.17 |
+| Device keyring, two phones on one Mac | ✅ on emulators (one Mac) | night/day runs |
+| Notification access in one tap (Android's own box) | ✅ realme + Android 13/16 emulators | step 5 |
+| Wired Internet (phone's internet over the cable) | ✅ verified once; long run waits for the C-to-C cable | 2d, 3.6 |
+| Fast lane (big files over the phone's file mode) | ✅ 1 GB in 30 s on realme | 0b |
+
+### 1.3 Not proven yet
+- A whole night with the phone asleep and unplugged (3.25: built, not seen; 0 of 5 nights).
+- Mac→phone copy with the phone's screen off ("cold"), and 1 h idle battery under 1 % (one whole-percent reading only).
+- Real calls and texts both ways (1.12, 1.14), any phone maker other than realme, real Android 13–15 phones, a fresh
+  install from scratch (never run), the locked-phone PIN typed on the Mac (1.3).
+- Cable rows 3.4, 3.6, 3.13, 3.26 and the Wired Internet hour (wait for the C-to-C cable).
+- Away from home (no relay exists; step 6 was deferred).
+
+### 1.4 Walls (proven or documented) and what Ferry does instead
+| Apple has | Why Ferry can't copy it | Ferry instead |
+|---|---|---|
+| AWDL: talk directly while staying on home Wi-Fi | An Android app cannot send raw Wi-Fi frames; OWL needs special Linux cards (research report). The Mac's Wi-Fi Aware interface `nan0` exists but its API is `@available(macOS, unavailable)` on macOS 27.2 (checked on the test Mac 2026-12-11); the realme reports no Wi-Fi Aware (ECOSYSTEM facts) | Bluetooth LE for small items, same-Wi-Fi LAN, the phone's private network for big jobs, relay when both have internet (Phase 3). Watch Apple's release notes for Mac Wi-Fi Aware (P6.9) |
+| Universal Control / Sidecar / Handoff between Apple devices | Gated by the same Apple Account (iCloud keys, Secure Enclave), not by the radio. Pretending to be an Apple device was blocked within 3 days for Beeper Mini (2023). Owner rule: never pretend to be an iPhone | Ferry's own versions over its own link (FEATURES-ON-SCREEN "Which door") |
+| Call audio on the Mac | Tested 2026-12-09: macOS hands-free role pairs, dial and hang-up work, voice channel returns `kIOReturnUnsupported` (1.13) | Calls are seen, answered, declined and dialled from the Mac; the voice stays on the phone |
+| Mirroring a locked phone | Android stops screen capture on lock | PIN typed on the Mac, phone kept dark, relocked after (1.3, to be proven with the owner typing the PIN) |
+| Background clipboard read on the phone | Android 10+: only the focused app or default keyboard | Mac→phone automatic; phone→Mac by tile, share or notification action (1.5) |
+| Auto Unlock | No public API to unlock the Mac session | Lock the Mac when the phone leaves (1.20) |
+| One-time codes in mirrored notifications (Android 15+) | Hidden unless the app holds a system-only permission | Codes show on the phone; owner rejected the watch profile that would grant it (step 5) |
+| Phone camera in other Mac apps | Needs a Camera Extension signed by a paid Apple team | ✂️ camera removed by the owner (1.8–1.10) |
+
+---
+
+## 2. The goal, as numbers ("better than Apple" made testable)
+
+| Quality | Bar Ferry must meet | Apple today (for comparison) | Status |
+|---|---|---|---|
+| Copy Mac→phone | warm ≤ 1 s, cold (screen off, idle) ≤ 3 s, 20/20 | Universal Clipboard: "briefly", no published number | warm ✅; cold 🟡 |
+| Copy phone→Mac | ≤ 1 tap, ≤ 2 s, 20/20 | automatic | ✅ (one tap is the Android wall) |
+| Click on the phone from the Mac | within one frame (≤ 16 ms after the up) | no published number | ✅ |
+| Phone Screen | ≥ 55 fps, frame age ≤ 50 ms median on cable/LAN | iPhone Mirroring: no published number | ✅ |
+| Reconnect after the Mac wakes | ≤ 5 s, 5/5 nights | instant | lid ✅, nights 🟡 |
+| No shared Wi-Fi, small items | ≤ 3 s, Mac never leaves its Wi-Fi | AWDL: Mac stays on Wi-Fi | BLE ✅; relay 🔴 |
+| No shared Wi-Fi, 100 MB | ≤ 30 s including join and return | AirDrop ~10 s (suspected) | ✅ 9–19 s + join |
+| Far apart (phone on mobile data) | link ≤ 5 s, copy ≤ 3 s, wake from Doze ≤ 10 s | Apple's proximity features stop when apart | 🔴 Phase 3 |
+| Battery, phone idle with link held | ≤ 1 % per hour, measured in mAh (P0.3) | no published number | 🟡 |
+| Setup | fresh install → every feature working in ≤ 5 min, every manual step shown with a "Show me" button, 0 dead ends, done by a first-time user without help | sign in once | 🔴 never run (P1.9) |
+| Security | every byte between the devices sealed with pairing keys; adverts reveal nothing to strangers; relay sees only sealed bytes | AWDL frames are unencrypted; old adverts leaked state (research) | link ✅; relay 🔴 |
+| Cost to every user | $0, open source | $0 with Apple hardware | ✅ |
+| Reach | any Android 13+ (decision D5), any Apple-silicon or Intel Mac on a supported macOS | Apple devices only | realme only so far |
+
+---
+
+## 3. The architecture, decided
+
+### 3.1 Which link carries what (the "link ladder")
+Ferry always uses the best path that exists, without asking, and moves mid-task. Chosen from the research debate and
+Ferry's own measurements (research report, "best link for each situation").
+
+| Situation | Order (first that works wins) | Remote service? |
+|---|---|---|
+| Cable plugged in | cable (AOA) → same-Wi-Fi LAN → BLE | no |
+| Same Wi-Fi | LAN (phone connects to the Mac) → BLE when the network isolates clients → relay (Phase 3) | only on isolating networks |
+| No shared Wi-Fi, nearby, both have internet | BLE for signals and small items → **relay for clipboard, notifications, texts, files ≤ 20 MB** (Phase 3) → phone's private network for Phone Screen and big files | relay, so the Mac keeps its Wi-Fi |
+| No shared Wi-Fi, Mac has no internet | BLE → phone's private network → phone's normal hotspot (gives the Mac internet too) | no |
+| Far apart | push wake → relay rendezvous → direct (IPv6 first) → relay | yes |
+| Phone asleep, nearby | companion presence + BLE nudge → link | no |
+| Phone asleep, far | high-priority push with a short visible notice → relay | yes |
+| Phone without Google Play services | all local paths unchanged; far apart via UnifiedPush distributor, else "far apart unavailable" (no always-on socket: battery) | UnifiedPush (optional) |
+
+### 3.2 Which outside service does what, and when it enters
+| Service | Role | Enters at | Cost | Who owns it (decision D1) |
+|---|---|---|---|---|
+| none | everything nearby | today | $0 | — |
+| GitHub | code, releases, CI | today | $0 | owner |
+| Cloudflare Workers + Durable Objects (free plan) | relay rendezvous, sealed-message mailbox, push sender holding the FCM key | P3.2 | $0 up to 100,000 requests/day per account (fails, does not bill, above it); paid plan from $5/month | ❓ D1 |
+| Firebase Cloud Messaging | wake a sleeping phone far away | P3.3 | $0 | ❓ D1 |
+| UnifiedPush (ntfy or other distributor) | wake on phones without Play services | P3.6 | $0 self-hosted | user's own choice |
+| Apple Developer Program | notarization (no "Open Anyway") | only if D3 = yes | $99/year | ❓ D3 |
+
+Rules for every service: the service never sees plaintext (sealed with the pairing keys already used on the link,
+`LinkCrypto.java` / `Sources/LinkCore/Crypto.swift`); a wake push carries only an opaque token; the relay URL is a
+setting so anyone can run their own Worker from the repo; Ferry works fully nearby with every service down.
+
+---
+
+## 4. Owner decisions (gates) — each blocks only the items named
+
+| ID | Question | Recommendation | Blocks |
+|---|---|---|---|
+| D1 | Who owns the relay and push accounts (Cloudflare, Firebase) for a public open-source app? | A project-owned free Cloudflare account and Firebase project; Worker code in the repo so anyone can self-host and point Ferry at it | P3.2–P3.7 |
+| D2 | Distribution: GitHub-only sideload, or also Google Play / F-Droid? | GitHub (the Mac carries and updates the phone app) now; Play later needs the Accessibility declaration video and SMS policy review; F-Droid forbids the FCM library | P6.3, P3.3 design |
+| D3 | Notarize the Mac app ($99/year) or keep "Open Anyway"? | Keep free now (decision 12-06); revisit when a first public release is cut | P6.4 |
+| D4 | Phone mic as a Mac microphone (audio plug-in, 1.11)? | Later; large, needs the Mac password once | P4.10 |
+| D5 | Android floor: stay at Android 13 (minSdk 33) or reach 10–12? | Stay at 13: notification-access box, Bluetooth and hotspot rules assume 13+; CONTINUITY-PLAN's "10–16" wording is outdated | P6.6 |
+| D6 | Second phone: make, model, Android version, SIM? | Record it; it unlocks P1.9–P1.12 | P1.9–P1.12 |
+| D7 | Phone as an extra Mac screen (private `CGVirtualDisplay`, may break on macOS updates)? | Experiment only after Phases 1–3 | P4.9 |
+| D8 | Release signing key for the phone app (today: debug key) | Make one project release key now, kept offline with a backup; every future APK signed with it (a key change forces users to reinstall) | P0.2 |
+
+---
+
+## 5. The phases
+
+Order: **P0 → P1 → P2 → P3 → P4 → P5 → P6.** P1 items that need nobody run while owner-needed items wait for one
+grouped break. P3 may start as soon as D1 is decided and P1.1–P1.3 have results.
+
+### Phase 0 — Guardrails (nobody, ~3 h)
+
+**P0.1 Push the pending commit and point the old plans here**
+- Now: `4f7ee90` local. Needs: nobody.
+- How: (pointer lines added to `docs/CONTINUITY-PLAN.md` and `docs/ECOSYSTEM-PLAN.md` with this plan:
+  "Next actions live in docs/MASTER-PLAN.md".) Run `kit/localci.sh`, scan the diff, push.
+- Test: localci exits 0; scan finds no personal data.
+
+**P0.2 Phone release signing key (D8)**
+- Now: `android/build.sh` signs with `~/.android/debug.keystore`.
+- How: `keytool -genkeypair` a project key (RSA 4096, 30 years) outside the repo; `build.sh` uses it when an env var names
+  it, else the debug key (CI keeps working). Back it up offline. Migration: a debug-signed install cannot update to a
+  release-signed APK; the Mac's updater must say "reinstall once" (check `Updater.java` and the Mac's APK sender).
+- Test: release APK installs fresh on an emulator; debug→release update is refused and the Mac shows the reinstall text.
+- If it fails: keep the debug key until the first public release, but never publish two keys.
+
+**P0.3 Precise battery reading**
+- Now: battery is reported in whole percent; the 1 h idle test (C2.13) read 96 → 95 % and proved nothing.
+- How: phone reports `BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER` (µAh) and `CURRENT_NOW` with the battery line it
+  already sends; `kit/batthour.sh` reads µAh at start and end. Public API, no permission.
+- Test: two readings 10 min apart on the realme give a plausible drain (tens of mAh per hour); on a phone that returns
+  `Integer.MIN_VALUE`, fall back to percent and say so in the result.
+
+**P0.4 Self-returning test scripts for every off-Wi-Fi test**
+- Now: `kit/privhold.sh`, `kit/hotspotrun.sh`, `kit/step4.sh` exist (private kit).
+- How: every script prints "back home by HH:MM" first, has a watchdog (abort, then Wi-Fi power-cycle), and redacts Wi-Fi
+  and hotspot names in its output.
+- Test: `bash -n`; one dry run.
+
+### Phase 1 — Prove the basics (mostly tests; ~2 days wall time)
+
+Grouping for the owner (one break per group, exact steps and minutes told in advance):
+- **Nobody:** P1.4, P1.5, P1.6 (Mac-side), P1.13.
+- **Owner break A (~20 min, daytime):** P1.7, P1.8 (owner types the PIN themself), P1.12 (calls/texts between the owner's two phones).
+- **Night:** P1.1, P1.2, P1.3 (and P1.10 emulators if the Mac may be loaded).
+- **Second phone block (~45 min):** P1.9, P1.11.
+- **Cable day (2026-12-13):** P1.14.
+
+**P1.1 Overnight, phone asleep and unplugged (3.25, step 1 bar)**
+- Now: built (Doze-safe alarm retries, held logs, "back after N min" line), never seen; 0/5 nights.
+- Needs: night; owner unplugs the phone (or turns off "stay awake while charging"); the Mac awake (`caffeinate -i -t 36000`).
+- How: every 30 min a probe: Mac→phone copy via `kit/hook.sh`, read the phone's receipt; log link state. Morning: count.
+- Test: link back ≤ 60 s after each Mac wake and every probe delivered (or delivered within 60 s of the phone's next
+  wake); 5 of 5 nights. Record the phone's "network lost/back" lines.
+- If it fails: if the phone logs its network cut at night, the phone maker's night standby is the cause: add the
+  universal hint to setup (3.25 c). If the network stayed up but no reconnect happened, read the alarm lines.
+
+**P1.2 Cold Bluetooth copies (screen off, phone idle)**
+- Now: all earlier runs were held with the screen on.
+- Needs: night or the phone face down, unplugged, 30 min idle.
+- How: 10 Mac→phone copies 3 min apart with the Wi-Fi door closed (`door:<s>`), phone receipts counted.
+- Test: 10/10 delivered, ≤ 3 s each (bar from step 2).
+- If it fails: log whether Android's Bluetooth stack or Ferry's GATT reconnect is the delay (BleChannel lines).
+
+**P1.3 Idle battery with the link held**
+- Needs: P0.3, night or 1 h untouched.
+- How: `kit/batthour.sh` with µAh; one hour Wi-Fi link held, one hour Bluetooth only.
+- Test: ≤ 1 %/h of the phone's capacity in each mode; report mAh/h.
+
+**P1.4 Hotspot tile: the unexplained 10 s (R23)**
+- Now: tap 11:49:45Z → first phone answer 11:49:55Z.
+- Needs: nobody (reads logs), then one owner-approved hotspot run (self-returning).
+- How: timestamp each hop in `LinkController.joinHotspot` / `joinHotspotWith` (Location check, `hotspot_prompt` send) and
+  on the phone in `HotspotHelper.java` (receive, Settings opened, state read, creds sent). Suspected first: the main-thread
+  hop through `HotspotJoin.saved()` (keychain read) or the phone opening Settings before answering. Also remove the
+  double association (11:50:00Z and 11:50:04Z: saved pair and phone pair both start a join): start the saved-pair join only
+  if the phone has not answered within 2 s.
+- Test: tap → phone answer ≤ 2 s; one association per round; 3 rounds on the realme.
+
+**P1.5 The phone's private network sometimes invisible for a few seconds (item 11)**
+- Now: one join took 21.3 s because the first live scan missed it (R22).
+- How: phone logs the configuration it was given (`LocalOnlyHotspotReservation.getSoftApConfiguration()`: band,
+  channel, security) and the moment Android reports it up (`PrivNet.java`). The live-frequency callback
+  (`WifiManager.registerSoftApCallback`) is a system API, not available to Ferry; the Mac's scan result already logs the
+  channel it was seen on. The Mac schedules its one live scan per 10 s (airportd rule) to start ≥ 3 s after the phone's
+  "up" message instead of immediately (`HotspotJoin.swift` join loop).
+- Test: 6 rounds with the phone's Wi-Fi off and 6 with it on but not joined to home; median join ≤ 8 s, worst ≤ 15 s.
+- If it fails: record which case misses and leave the scan timing as it is.
+
+**P1.6 Battery mode flipped to "optimised" after updates (item 10)**
+- Now: seen on the realme after an update and once after an idle hour (suspected realme).
+- How: the phone checks `PowerManager.isIgnoringBatteryOptimizations` at every service start and after every update
+  (`Updater.java` path); if it changed from allowed to optimised, the Mac shows one "Needs you" line with a "Show on phone"
+  button that opens `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (already declared); never repeated within 24 h.
+- Test: flip the setting on an emulator → one Mac line within 10 s; flip back → the line goes.
+
+**P1.7 Phone Screen on a locked phone, PIN typed on the Mac (1.3)**
+- Needs: owner break A; the owner types their own PIN on the Mac.
+- Test: unlock works, the phone's screen stays dark, relocks when the window closes.
+
+**P1.8 Notification-access box on the real phone (step 5)**
+- Needs: owner turns Ferry's **notification access** off (Settings → Notification access → Ferry off; not "Allow notifications").
+- Test: Ferry's step shows Android's box; one Allow turns access on.
+
+**P1.9 Fresh install from scratch (never run)**
+- Needs: second phone (D6) so the owner's phone is not unpaired.
+- How: install from the GitHub APK like a stranger; pair; follow only what the screens say. Count taps, prompts, minutes,
+  dead ends. Screens recorded by `ferry-shots` on the Mac only.
+- Test: every feature works in ≤ 5 min, 0 dead ends, every prompt explained before it appears.
+
+**P1.10 Emulators: Android 13 and 14 (step 5 timer, step 3 keyring join and removal)**
+- Needs: Mac load allowed; AVDs booted with `-wipe-data`; afterwards `unpair:` and `keyring:remove:` for the emulator ids.
+- Test: box shows (13/16); keyring join one tap, removal refused ≤ 1 min (14).
+
+**P1.11 Second maker and Android version: every feature once**
+- Needs: second phone. Run the FEATURES-ON-SCREEN list both ways, Wi-Fi and Bluetooth, the private network (note: before
+  Android 16 the system picks a 2.4 GHz band), the one switch with the restricted-settings detour.
+- Test: each row pass/fail with the device named; any maker-specific fix goes behind an AOSP-first path.
+
+**P1.12 Calls and texts, both ways, between the owner's two phones**
+- Needs: owner names both numbers; the owner places and answers on the second phone.
+- Test: incoming call shows on the Mac; answer and decline from the Mac; dial from the Mac (Contacts tile); text in and
+  reply from the Mac; text sent from the Messages window. Voice stays on the phone (1.13 wall).
+
+**P1.13 Backlog left from the tally (ECOSYSTEM R3)**
+- (a) turning the phone's Wi-Fi off ended the cable session for 2 s (suspected): reproduce once with the cable in.
+- (b) Ferry regains its own "Allow notifications" when it was revoked, respecting a repeated off (once, then never).
+- (c) open the exact Notification access page (`ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS` with Ferry's component;
+  fall back to the list page).
+- Test: each on the realme and one emulator.
+
+**P1.14 Cable day (USB-C to USB-C cable, 2026-12-13)**
+- 3.6: 10 min idle, 10 mode changes, Wired Internet for an hour — no data drop.
+- 3.4: cable overnight. 3.13: 8 cable mid-read cuts, relink ≤ 2 s. 3.26: File transfer picked during the cable link →
+  Phone Files falls back to the link. Fast lane: 1 GB to the phone, hash identical. 3.9: cut loop for an hour, no decrypt error.
+- If drops continue on the new cable, it is no longer "the cable": open a Ferry bug with the port logs.
+
+### Phase 2 — Fix and harden from Phase 1 (nobody, then re-test)
+- **P2.1** Every Phase 1 failure gets a fix with a host test where possible (`ferry-harness` for Mac state machines,
+  `android/test/*Test.java` for phone rules), then the same Phase 1 test again on the same device.
+- **P2.2** One phone update for all phone fixes (rule 0.2.3), cable tests first.
+- **P2.3** Tally update in ECOSYSTEM-PLAN with R-rows; push after localci.
+- Exit: every Phase 1 bar met on the realme, the second phone and the emulators, or a named wall.
+
+### Phase 3 — Relay: no shared Wi-Fi without leaving it, and far apart (needs D1; ~40 h)
+
+**P3.1 Spike: can the phone receive FCM without Gradle?** (nobody, 4 h)
+- Now: the phone app builds with bare SDK tools; the Firebase SDK is a set of AAR libraries with dependencies.
+  Whether FCM works without them is unknown (the old raw registration intents are not documented any more).
+- How: in a lab branch, unpack `firebase-messaging` and its required AARs into `android/libs`, extend `build.sh` (aapt2
+  for their resources, javac/d8 for their classes); measure APK size and cold-start; register a token on the realme.
+- Test: a token is issued; APK growth recorded. Pass: ≤ 1 MB added (phone budget 7–8 MB).
+- If it fails or is too big: UnifiedPush only, plus "far apart works while Ferry's notification is showing" (P3.6).
+
+**P3.2 Relay Worker (Cloudflare, free plan)** (account per D1; 12 h)
+- How: new folder `relay/` in the repo (TypeScript Worker + one Durable Object per paired pair, keyed by a hash of the
+  pair's id, never a name). WebSocket with hibernation; holds sealed frames up to 60 s for a peer that is waking.
+  The Mac keeps one outbound WebSocket only while it has no local link to the phone; the phone connects only when woken
+  or when its local links are all gone. Message format: the link's existing frames, sealed with the existing session keys.
+- Security: the Worker authenticates each side with a token derived from the pairing secret (HKDF label "ferry-relay"),
+  stores nothing after delivery, logs no payload.
+- Test: Mac and phone exchange a clipboard frame through the Worker with local links forced closed (`door:`), ≤ 1 s
+  round trip from home Wi-Fi; Worker logs show only sizes.
+
+**P3.3 Push wake (FCM via the Worker)** (after P3.1, P3.2; 6 h)
+- How: the Mac asks the Worker "wake my phone" (authenticated as in P3.2); the Worker holds the FCM service-account key
+  as a secret and sends a high-priority message with only an opaque token. The phone starts its foreground service,
+  connects to the relay, and shows a short notice ("Connected to your Mac") so FCM keeps treating its wakes as
+  high priority (silent wakes are demoted after 7 days, research report).
+- Test: phone in deep Doze (screen off 30+ min, unplugged), on mobile data: wake → relay link ≤ 10 s, 10/10.
+
+**P3.4 Ladder integration** (8 h)
+- How: `LinkController` gains a relay session kind beside usb/wifi; it is used only when no local link exists; a local
+  link replaces it at once (the way Wi-Fi replaces a stale cable session today). Phone Screen and files > 20 MB stay on
+  local links; when only the relay exists, the Mac offers the private network for them as today.
+- Test (at home, no travel needed): phone on mobile data with its Wi-Fi off, Mac on home Wi-Fi: copy both ways ≤ 3 s,
+  notification ≤ 3 s, a text reply ≤ 5 s, a 10 MB file; then turn the phone's Wi-Fi back on: link moves to LAN ≤ 5 s.
+
+**P3.5 Direct path before relay** (optional, 8 h)
+- How: both sides send their IPv6 addresses through the relay; try a direct QUIC/TCP connection for 2 s; fall back.
+- Test: record how often direct works on the owner's carrier and home router (unknown today); keep only if it works
+  in ≥ 1 of 3 tries and never slows the fallback.
+
+**P3.6 Phones without Play services** (4 h)
+- How: UnifiedPush receiver (distributor app chosen by the user) as an alternative wake; if none, far apart is shown
+  as unavailable instead of holding a battery-costly socket.
+- Test: an emulator image without Play services + ntfy app: wake ≤ 15 s.
+
+**P3.7 Free-tier watch** (2 h)
+- How: the Worker counts requests per day; at 70 % of the free cap it rejects new non-essential frames (clipboard
+  images) first; a public status line in the README says what happens at the cap.
+- Test: a load script shows the shedding order.
+
+### Phase 4 — Features past parity (after Phase 2; each its own item and test)
+| ID | Feature | How | Test (device named) |
+|---|---|---|---|
+| P4.1 | Universal Control polish (3.17) | scroll on the phone (drag-scroll fallback exists), smoother crossing, works over Wi-Fi as well as the cable HID | owner by hand + logged scroll events, 10/10 |
+| P4.2 | Handoff Mac→phone | "Open on phone" for the Mac's frontmost Safari/Chrome page via the menu and share; phone opens `ACTION_VIEW` through a notification tap (Android blocks background activity starts) | 10/10 pages open |
+| P4.3 | Phone→Mac copy with fewer taps | keep tile and share; add a notification action "Send copy to Mac" that appears for 30 s after a copy is detected while Ferry is in front | 10/10 |
+| P4.4 | Files: resumable across link changes and relay | extend the `.ferry-part-` scheme to resume from the last confirmed offset | cut at 50 % → resume, hash identical |
+| P4.5 | Messages window quality (owner complaint) | owner names what is poor first (owner opens it; agents never read messages) | owner sign-off |
+| P4.6 | Lock when the phone leaves | re-run 1.20 with the rotating Bluetooth token | walk-away 5/5 locks, no false lock in 1 h at the desk |
+| P4.7 | Quick Share both ways | finish the 🟡 path (1.6) | 10/10 from another Android |
+| P4.8 | Wi-Fi password sharing Mac→phone (1.21) | live test with the owner's OK | network saved on the phone |
+| P4.9 | Phone as extra Mac screen ❓D7 | `CGVirtualDisplay` (private) → ScreenCaptureKit → phone decoder; behind a switch, off by default | 30 fps, ≤ 80 ms, survives sleep |
+| P4.10 | Phone mic on the Mac ❓D4 | audio server plug-in + phone mic stream (1.11) | Zoom picks "Ferry Phone Mic" |
+
+### Phase 5 — UX: the easiest pair on any Mac and any Android
+Bars are counted on the fresh-install test (P1.9) by a first-time user, and on `ferry-shots` renders.
+- **P5.1 Setup in one checklist:** the phone and the Mac each show one list of what is left, in order, each with why, a
+  "Show me" button that opens the exact screen, and a tick when done (exists in parts: "Needs you" boxes). Bar: ≤ 5 min,
+  0 dead ends, no prompt appears without the line above it explaining it.
+- **P5.2 Every feature one click away** on both main screens (FEATURES-ON-SCREEN is the checklist). Bar: each row
+  reachable in ≤ 1 click; nothing only in a menu except "Share this Mac's Wi-Fi" (owner's trust rule).
+- **P5.3 Plain status:** the Mac status line always names the link ("cable", "Wi-Fi", "Bluetooth", "phone's network",
+  "relay") and what is limited on it ("Phone Screen needs Wi-Fi or the cable"). Bar: no state without text.
+- **P5.4 Errors that say what to do:** every failure message names the action ("Plug the cable back in", "Turn on
+  Bluetooth on the phone"). Bar: grep of user-visible strings has no bare "failed"/"error".
+- **P5.5 Instant feel:** notch island hover ≤ 100 ms, menus open ≤ 100 ms, Phone Screen first frame ≤ 1 s (start note
+  shows before that).
+- **P5.6 Accessibility and screens:** VoiceOver labels on every Mac control; TalkBack labels on the phone; dark mode;
+  13-inch and small phone screens render without clipping (`ferry-shots`, owner review).
+- **P5.7 Owner walkthrough:** the owner judges every screen once; findings go back into P5.1–P5.6.
+
+### Phase 6 — Release and keep it healthy
+- **P6.1** Security review: threat model for pairing, keyring, BLE adverts (rotating token), relay tokens, update channel
+  (APK carried by the Mac, signature checked). Fix findings before the release.
+- **P6.2** Privacy statement in the README: what never leaves the devices; what the relay and push service can see
+  (timing and size, not content).
+- **P6.3** Distribution per D2: GitHub release with both apps; Mac first-run "Open Anyway" steps with screenshots.
+- **P6.4** Notarization per D3.
+- **P6.5** CI on GitHub (`.github/workflows/ci.yml` runs on pushes to main and on pull requests only) gains the
+  feature branch and every step of the local CI (phone host tests, harness, size gate).
+- **P6.6** Support matrix in the README: Android 13+ (D5), macOS versions tested, makers tested (from P1.11), known walls (1.4).
+- **P6.7** Crash and log export the user starts themself (no telemetry): one button on each side bundles the last
+  logs with personal fields removed.
+- **P6.8** Release checklist: version bump both sides, localci, fresh-install test, upgrade-from-previous test, tag.
+- **P6.9** Watch list, checked at every macOS/Android release: Mac Wi-Fi Aware availability; Android's local-network
+  permission when Ferry targets SDK 37 (must the private network and USB link ask?); the private CoreWLAN no-remember
+  join still present; Quick Share–AirDrop interop reaching more phones.
+
+---
+
+## 6. Timeline (owner time in bold)
+
+| When | Agent alone | Owner |
+|---|---|---|
+| 12-11 night | P0.1–P0.4; P1.4 code; P1.6 code | **unplug the phone at bedtime (P1.1–P1.3)** |
+| 12-12 Sat | read the night; P1.5; P2 fixes; P3.1 spike if D1 known | **break A ~20 min (P1.7, P1.8, P1.12); decide D1, D6, D8** |
+| 12-13 Sun | — | **plug the C-to-C cable; second-phone block ~45 min (P1.9, P1.11)** |
+| 12-13 night | P1.14 cable rows; P1.1 night 2 | unplug at bedtime |
+| 12-14 → 12-16 | P2 one phone update; P3.2–P3.4 | nights 3–5 |
+| 12-17 → | P3.5–P3.7, Phase 4 by priority, Phase 5 | **owner walkthrough (P5.7)** |
+| release | Phase 6 | **D2, D3** |
+
+---
+
+## 7. Measurement methods (so every agent measures the same way)
+- **Copy latency:** Mac copy time (Mac log "out clip") → phone receipt ("clip_ok"); phone→Mac: phone log → Mac paste-ready line.
+- **Join time:** `privnet` round log "joined … in N s" (from the join start, not from the request).
+- **Home again:** "back on the Mac's own network N s after the job ended".
+- **Click timing:** phone-side `touch_done` (held / lift / downdone / upsent) via `mirrorlat:x,y`.
+- **Phone Screen:** Mac log "mirror: N fps … frame age … median / p95".
+- **Battery:** µAh charge counter at start and end (P0.3), per hour, phone unplugged, screen off; state the link mode.
+- **Night:** `pmset -g log` for the Mac's sleep/wake before blaming the phone; phone "back after N min, slept M min" lines.
+- **Every result:** device, build, link, count (k of n), time in UTC as the logs show it.
+
+## 8. Device matrix
+| Device | Use | Limits |
+|---|---|---|
+| realme RMX3853, Android 16 | primary phone | the owner's personal phone: privacy rules apply |
+| second phone (D6) | fresh install, other maker/version, calls and texts partner | to be recorded |
+| Android 13/14/16 emulators | permission flows, keyring | no real radio timing; wipe data for permission tests |
+| MacBook Air, macOS 27.2.1, Apple silicon | the only Mac | no Intel Mac, no second Mac |

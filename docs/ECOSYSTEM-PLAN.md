@@ -1,5 +1,7 @@
 # Ferry Fabric: making a Mac and any Android know each other (plan, 2026-12-10)
 
+> Next actions live in [docs/MASTER-PLAN.md](MASTER-PLAN.md); this file keeps the evidence.
+
 Goal (owner): the two devices know each other with no help, like Apple's devices do, on any Mac and any Android.
 Every step changes the current apps; nothing is rebuilt. Each step has a test that decides whether it stays.
 

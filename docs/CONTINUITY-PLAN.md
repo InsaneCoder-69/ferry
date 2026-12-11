@@ -1,5 +1,7 @@
 # Ferry ↔ Continuity: the full plan
 
+> Next actions live in [docs/MASTER-PLAN.md](MASTER-PLAN.md); this file keeps the evidence.
+
 Goal: an Android phone and a Mac behave together the way an iPhone and a Mac do. Pair once, then never
 touch the phone to make the Mac use it. Applies to every user, phone brand and Android 10–16.
 
