@@ -69,4 +69,15 @@ final class PrivNetRules {
         if ("open".equals(sec)) return true;
         return pass != null && !pass.isEmpty() && !sec.startsWith("owe");
     }
+
+    /** P1.13 (b), kept here with Ferry's other pure rules so the host test covers it. Ferry's own notifications are
+     *  off: "ask" once; after it got them back once and they went off again, or after a refusal, leave it to the person.
+     *  Without the control service nobody presses Allow, so Ferry waits for its own screen to be opened. */
+    static String notifRegain(boolean askedBefore, boolean gotBack, boolean refused, boolean helperOn) {
+        if (refused) return "refused before: left to the person";
+        if (askedBefore && gotBack) return "turned off again after Ferry got it back: left to the person";
+        if (askedBefore) return "asked once already: left to the person";
+        if (!helperOn) return "control service off: asked when Ferry's screen opens";
+        return "ask";
+    }
 }

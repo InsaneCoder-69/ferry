@@ -37,6 +37,11 @@ public final class PrivNetRulesTest {
         check(!PrivNetRules.joinable(null, "pw", "wpa2"), "no name");
         check(!PrivNetRules.joinable("A", null, "owe"), "OWE: nothing a Mac can be told");
 
+        check("ask".equals(PrivNetRules.notifRegain(false, false, false, true)), "notifications off the first time: ask once");
+        check(!"ask".equals(PrivNetRules.notifRegain(true, true, false, true)), "off again after Ferry got it back: never again");
+        check(!"ask".equals(PrivNetRules.notifRegain(true, false, false, true)), "asked once, still off: never again");
+        check(!"ask".equals(PrivNetRules.notifRegain(false, false, true, true)), "refused: never again");
+        check(!"ask".equals(PrivNetRules.notifRegain(false, false, false, false)), "no helper to press Allow: wait for Ferry's screen");
         if (failed > 0) { System.out.println("PrivNetRulesTest: " + failed + " failed"); System.exit(1); }
         System.out.println("PrivNetRulesTest: ok");
     }

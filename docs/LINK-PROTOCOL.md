@@ -50,7 +50,10 @@ The plaintext's first byte is its type:
 |---|---|---|
 | `welcome` | Mac→phone | `paired` (bool) |
 | `info` | phone→Mac | `model`, `android` |
-| `battery` | phone→Mac | `level` (0–100), `charging` |
+| `battery` | phone→Mac | `level` (0–100), `charging`; optional `uah` (charge counter, µAh) and `ua` (current, µA; sign is the maker's) when the phone reports them |
+| `battery_mode` | phone→Mac | `allowed` (Android lets Ferry run in the background), `flipped` (it was allowed once and is optimised now); sent with every session start, on unlock and when Ferry's screen opens |
+| `battery_setup` | Mac→phone | none: the phone opens Android's battery pop-up (and posts a tap-to-open notice when Android blocks the start) |
+| `battery_req` | Mac→phone | none: the phone answers with one `battery` message now (battery hour, test hook `battread`) |
 | `clip` | both | `text` |
 | `notif` | phone→Mac | `key`, `app`, `appName`, `title`, `text`, `reply` (bool) |
 | `notif_rm` | phone→Mac | `key` |

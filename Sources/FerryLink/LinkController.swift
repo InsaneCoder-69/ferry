@@ -374,12 +374,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if gateNoted { a.append(("The cable's data connection dropped. Unplug the cable from the Mac and plug it back in; Wi-Fi carries on meanwhile.", nil, nil)) }
         // Owner's decision: phone control is the one switch Ferry asks for, so it is shown until on. Other extras
         // (all-files access) are asked only when used.
+        if session != nil && phoneBatteryFlipped {
+            a.append(("Android switched Ferry on the phone back to “optimised” battery use (some phones do this after updates), so the Mac can lose the phone while it sleeps. Allow it again.", "Show on Phone", #selector(askPhoneBattery)))
+        }
         if session != nil && !phoneInput {
             a.append(("On the phone, turn on “Ferry: use from Mac” (the one switch). The Mac then uses the phone with no prompts: screen, mouse and keyboard, hotspot.", "Show on Phone", #selector(askPhoneInput)))
         }
         return a
     }
     @objc func askPhoneInput() { session?.send(["t": "input_setup"]) }
+    @objc func askPhoneBattery() { session?.send(["t": "battery_setup"]) }
+    /// P1.6: the phone was allowed to run in the background once and is "optimised" now.
+    var phoneBatteryFlipped = false { didSet { if oldValue != phoneBatteryFlipped { rebuildMenu() } } }
     @objc func askPhoneFiles() { askFilesPermission() }
 
     /// The cable session ended without opening (phone app not answering): back off a little each time.
@@ -785,10 +791,23 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         case "echo_reply":
             if let ts = m["ts"] as? Int { linkLog(String(format: "link round trip: %.1f ms", (Date().timeIntervalSince1970 * 1_000_000 - Double(ts)) / 1000)) }
+        case "battery_mode":
+            let flipped = m["flipped"] as? Bool ?? false
+            if flipped != phoneBatteryFlipped {
+                linkLog("battery: phone's background run " + (flipped ? "is optimised again (was allowed): shown under Needs you" : (m["allowed"] as? Bool ?? false) ? "allowed" : "optimised (never allowed)"))
+                if flipped { hub.note("The phone needs you: battery use") }
+            }
+            phoneBatteryFlipped = flipped
         case "battery":
             let lvl = m["level"] as? Int ?? 0
             battery = "\(lvl)%" + ((m["charging"] as? Bool ?? false) ? " charging" : "")
-            linkLog("battery: \(battery)")
+            // Precise reading for the battery hour (P0.3): charge counter in µAh and current in µA, when the phone has them.
+            if let uah = m["uah"] as? Int {
+                let ua = (m["ua"] as? Int).map { String(format: ", current %.0f mA", Double($0) / 1000) } ?? ""
+                linkLog(String(format: "battery: \(battery), charge %.1f mAh\(ua)", Double(uah) / 1000))
+            } else {
+                linkLog("battery: \(battery) (whole percent only)")
+            }
             rebuildMenu()
         case "clip":
             guard let text = m["text"] as? String else { return }
@@ -907,7 +926,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "privnet_state", "privnet_ready", "privnet_fail", "privnet_stopped": privnet.handle(m)     // step 4
         case "hotspot_state":
             let on = m["on"] as? Bool ?? false
-            linkLog("hotspot: phone reports it is \(on ? "on" : "off")")
+            linkLog("hotspot: phone reports it is \(on ? "on" : "off") \(hotspotSinceTap)")
             if !on, hotspotJoin == nil { post(id: "hotspot", title: "Phone hotspot is off", body: "This Mac stays on its usual Wi-Fi.") }
         case "call": callState(m)
         case "wifi_add_result":
@@ -1522,9 +1541,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let ask = NSEvent.modifierFlags.contains(.option)
         // macOS may ask for the Mac's password before Ferry can read the saved hotspot password: read it off the
         // main thread so Ferry never freezes behind that prompt.
+        hotspotTapAt = Date()
         DispatchQueue.global(qos: .userInitiated).async {
+            let t0 = Date()
             let saved = HotspotJoin.saved()
-            DispatchQueue.main.async { self.joinHotspotWith(saved: saved, ask: ask) }
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            DispatchQueue.main.async {
+                linkLog("hotspot: tap; saved pair \(saved == nil ? "none" : "found") (keychain read \(ms) ms)")
+                self.joinHotspotWith(saved: saved, ask: ask)
+            }
         }
     }
     func joinHotspotWith(saved: (ssid: String, password: String)?, ask: Bool) {
@@ -1546,9 +1571,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // Like Instant Hotspot: the phone turns its hotspot on and reads its name and password off its own Settings
         // page, then sends them over the encrypted link. Nothing to type. A saved pair is used meanwhile.
         session?.send(["t": "hotspot_prompt"])
+        linkLog("hotspot: asked the phone \(hotspotSinceTap)")
         post(id: "hotspot", title: "Turning on your phone's hotspot", body: "This Mac joins it by itself in a few seconds.")
         hotspotWaitingCreds = true
-        if let (ssid, pw) = saved { startHotspotJoin(ssid: ssid, password: pw, prompted: true) }
+        // P1.4: the phone's own name and password usually arrive first; joining the saved pair at once as well made two
+        // associations per tap. The saved pair is the fallback after 2 s without the phone's answer.
+        if let (ssid, pw) = saved {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.hotspotWaitingCreds, self.hotspotJoin == nil else { return }
+                linkLog("hotspot: no answer from the phone in 2 s; joining the saved pair \(self.hotspotSinceTap)")
+                self.startHotspotJoin(ssid: ssid, password: pw, prompted: true)
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
             guard let self, self.hotspotWaitingCreds else { return }
             self.hotspotWaitingCreds = false
@@ -1556,11 +1590,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
     }
     var hotspotWaitingCreds = false
+    /// P1.4 timing: every hotspot hop is logged with the time since the tap.
+    var hotspotTapAt: Date?
+    var hotspotSinceTap: String { hotspotTapAt.map { String(format: "(%.1f s after the tap)", Date().timeIntervalSince($0)) } ?? "" }
     let hotspotLocation = CLLocationManager()
     /// The phone read its hotspot's name and password (never logged).
     func phoneHotspotCreds(ssid: String, password: String) {
         let wasWaiting = hotspotWaitingCreds; hotspotWaitingCreds = false
-        linkLog("hotspot: the phone sent its hotspot name and password")
+        linkLog("hotspot: the phone sent its hotspot name and password \(hotspotSinceTap)")
         DispatchQueue.global(qos: .utility).async {
             let old = HotspotJoin.saved()
             if old?.ssid != ssid || old?.password != password { HotspotJoin.save(ssid: ssid, password: password) }
@@ -1982,6 +2019,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "blescan" { session?.send(["t": "blescan"]) }      // step 0: phone scans for this Mac's beacon, logs its address
             else if c == "beacon:off" { beaconHeldOff = true; macBeacon.stop(); linkLog("mac beacon: held off (test)") }
             else if c == "beacon:on" { beaconHeldOff = false; refreshMacBeacon(allowPrompt: false); linkLog("mac beacon: released (test)") }
+            else if c == "battread" { session?.send(["t": "battery_req"]) }     // one precise battery reading (P0.3)
             else if c == "smscheck" { smsCheck = true; session?.send(["t": "sms_threads", "n": 40]) }
             else if c == "usbgate" {
                 let others = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }

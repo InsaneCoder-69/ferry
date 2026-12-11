@@ -649,6 +649,7 @@ public class LinkService extends Service implements Link.Listener {
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
                 .put2("input", FerryInput.on()).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
                 .put2("companion", Companion.state(this)));
+        sendBatteryMode();
         Companion.ensureObserving(this);
         // The person's File transfer pick: the link it was first sent on often dies in the same instant (that pick is
         // what ends the cable link), so every new session hears it again while the phone is still in file mode.
@@ -938,11 +939,19 @@ public class LinkService extends Service implements Link.Listener {
                 break;
             }
             case "echo": send(json("echo_reply").put2("ts", m.optLong("ts"))); break;
+            case "battery_req": {      // the Mac's battery hour asks for one precise reading now
+                Intent bi = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (bi != null) sendBatteryNow(Math.round(100f * bi.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) / Math.max(1, bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100))),
+                        bi.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
+                break;
+            }
             case "tether": { boolean on = m.optBoolean("on", true); main.post(() -> FerryInput.usbTether(this, on)); break; }
             case "input_setup": main.post(this::openInputSetup); break;
+            case "battery_setup": main.post(this::openBatterySetup); break;
             case "mirror_stop": macWantsMirror = false; main.post(() -> { MirrorService.pause("closed on the Mac"); relockIfMacUnlocked("Mac closed the phone screen"); }); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
             case "hotspot_prompt": main.post(() -> {
+                FerryInput.log("hotspot: asked by the Mac (hotspot " + (HotspotHelper.isHotspotOn(this) ? "already on" : "off") + ", control service " + (FerryInput.on() ? "on" : "off") + ")");
                 if (HotspotHelper.isHotspotOn(this)) {
                     send(json("hotspot_state").put2("on", true));
                     if (!FerryInput.on()) return;                // else: visit the page anyway to read its name and password
@@ -1234,6 +1243,7 @@ public class LinkService extends Service implements Link.Listener {
             boolean unlocked = Intent.ACTION_USER_PRESENT.equals(i.getAction()) || (Intent.ACTION_SCREEN_ON.equals(i.getAction())
                     && !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked());
             if (Intent.ACTION_SCREEN_ON.equals(i.getAction()) || unlocked) reconnectNow("screen on", true);
+            if (unlocked) { sendBatteryMode(); main.postDelayed(LinkService.this::regainNotifications, 1500); }   // P1.6, P1.13 (b)
             if (unlocked) {
                 MirrorService ms = MirrorService.instance;
                 if (ms != null) ms.requestKeyframe();
@@ -1284,6 +1294,65 @@ public class LinkService extends Service implements Link.Listener {
         openFromBackground(go, INPUT_ASK);
     }
     static final int INPUT_ASK = 106;
+
+    // ---------------------------------------------------------------- battery mode flips (MASTER-PLAN P1.6)
+    // Some phones (seen on realme after an update and after an idle hour) quietly put Ferry back to "optimised", which
+    // lets Android stop the link while the phone sleeps. The phone remembers that it was once allowed and tells the Mac
+    // when that changes; the Mac shows one "Needs you" line with a button. Nothing is shown to someone who never allowed it.
+    private Boolean lastBatteryAllowed;
+    void sendBatteryMode() {
+        boolean allowed;
+        try { allowed = getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()); }
+        catch (Exception e) { return; }
+        SharedPreferences p = prefs(this);
+        boolean seen = p.getBoolean("batteryAllowedSeen", false);
+        if (allowed && !seen) p.edit().putBoolean("batteryAllowedSeen", true).apply();
+        boolean flipped = batteryFlipped(seen, allowed);
+        if (lastBatteryAllowed != null && lastBatteryAllowed != allowed)
+            FerryInput.log("battery: background run " + (allowed ? "allowed again" : "changed from allowed to optimised (not by Ferry)"), true);
+        lastBatteryAllowed = allowed;
+        send(json("battery_mode").put2("allowed", allowed).put2("flipped", flipped));
+    }
+    /** Pure rule, host-tested: a flip is "was allowed at some point, optimised now". */
+    static boolean batteryFlipped(boolean seenAllowed, boolean allowedNow) { return seenAllowed && !allowedNow; }
+    private void openBatterySetup() {
+        Intent go = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + getPackageName()))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        FerryInput.expectBatteryUntil = SystemClock.uptimeMillis() + 15_000;     // Ferry's helper answers Android's own pop-up
+        getSystemService(NotificationManager.class).notify(BATTERY_ASK, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_low_battery)
+                .setContentTitle("Let Ferry stay connected in the background")
+                .setStyle(new Notification.BigTextStyle().bigText("Android switched Ferry's battery use back to \"optimised\", so the Mac can lose the phone while it sleeps. Tap, then Allow."))
+                .setContentText("Android switched it back; tap, then Allow")
+                .setAutoCancel(true).setTimeoutAfter(120_000)
+                .setContentIntent(PendingIntent.getActivity(this, 11, go, PendingIntent.FLAG_IMMUTABLE)).build());
+        openFromBackground(go, BATTERY_ASK);
+    }
+    static final int BATTERY_ASK = 112;
+
+    // ---------------------------------------------------------------- Ferry's own notifications (MASTER-PLAN P1.13 b)
+    /** Ferry's "Allow notifications" is off: ask again once, right after an unlock (the person is looking; Ferry's
+     *  helper answers Allow). Respect a repeated off: after Ferry got it back once and it went off again, or after a
+     *  refusal, Ferry never asks by itself again (the app's own screen still offers it). */
+    private void regainNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == 0) {
+            if (prefs(this).getBoolean("notifRegainAsked", false) && !prefs(this).getBoolean("notifRegainGot", false))
+                prefs(this).edit().putBoolean("notifRegainGot", true).apply();
+            return;
+        }
+        SharedPreferences p = prefs(this);
+        String rule = PrivNetRules.notifRegain(p.getBoolean("notifRegainAsked", false), p.getBoolean("notifRegainGot", false),
+                p.getBoolean("notifRegainStop", false), FerryInput.on());
+        if (!"ask".equals(rule)) {
+            if (!rule.equals(p.getString("notifRegainLogged", ""))) { p.edit().putString("notifRegainLogged", rule).apply();
+                FerryInput.log("notifications: Ferry's own \"Allow notifications\" is off; " + rule, true); }
+            return;
+        }
+        p.edit().putBoolean("notifRegainAsked", true).putBoolean("notifRegainGot", false).apply();
+        FerryInput.log("notifications: Ferry's own \"Allow notifications\" is off; asking once", true);
+        try { startActivity(new Intent(this, NotifAskActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (Exception e) { FerryInput.log("notifications: couldn't ask (" + e + ")", true); }
+    }
 
     /**
      * Android 13+ greys out Accessibility, notification access and SMS for an app installed from a file (not a store)
@@ -1585,7 +1654,22 @@ public class LinkService extends Service implements Link.Listener {
         boolean charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
         if (level == lastLevel && charging == lastCharging && link != null) return;
         lastLevel = level; lastCharging = charging;
-        send(json("battery").put2("level", level).put2("charging", charging));
+        sendBatteryNow(level, charging);
+    }
+
+    /** One battery line with the precise charge (µAh) and current (µA) when the phone reports them (public API, no
+     *  permission). Phones that don't fill them return Integer.MIN_VALUE or 0: the fields are left out and the Mac says
+     *  "whole percent only". Used for the idle battery hour (MASTER-PLAN P0.3). */
+    private void sendBatteryNow(int level, boolean charging) {
+        JSONX m = json("battery").put2("level", level).put2("charging", charging);
+        try {
+            BatteryManager bm = getSystemService(BatteryManager.class);
+            int uah = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+            int ua = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+            if (uah > 0 && uah != Integer.MIN_VALUE) m.put2("uah", uah);
+            if (ua != 0 && ua != Integer.MIN_VALUE) m.put2("ua", ua);
+        } catch (Exception ignored) { }
+        send(m);
     }
 
     // ---------------------------------------------------------------- helpers

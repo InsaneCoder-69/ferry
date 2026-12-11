@@ -145,10 +145,11 @@ final class HotspotJoin {
     /// Runs on a background queue. \`log\` is called on that queue; \`completion\` on the main queue.
     /// `remember` false (the phone's one-time private network, step 4): join without adding it to the Mac's Known
     /// Networks or its password to the System keychain, where it would pile up (a new random name every round).
-    func join(ssid: String, password: String, timeout: TimeInterval, remember: Bool = true,
+    func join(ssid: String, password: String, timeout: TimeInterval, remember: Bool = true, firstLookAfter: TimeInterval = 0,
               log: @escaping (String) -> Void,
               completion: @escaping (Bool, String) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
+            if firstLookAfter > 0 { Thread.sleep(forTimeInterval: firstLookAfter) }
             func finish(_ ok: Bool, _ message: String) {
                 DispatchQueue.main.async { completion(ok, message) }
             }
