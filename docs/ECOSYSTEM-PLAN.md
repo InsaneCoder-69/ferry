@@ -54,9 +54,23 @@ Seen during the test, not caused by it as far as the log shows: the cable data l
 | 2 Bluetooth side channel | **passes on the real phone** (clipboard Mac → phone, link door closed so only Bluetooth is left) | warm 10/10, 0.33–0.67 s; cold (after the 60 s idle disconnect) 10/10 delivered, median 2.57 s, 8/10 ≤ 3 s, worst 4.13 s (first send after an update, which refreshes Android's copy of the Mac's services). Measured from the Mac copy to the Mac's "out clip"; the phone answers clip_ok in the same second. Phone → Mac and ring over Bluetooth not run (ring would sound at night) |
 | 3 device keyring | works with one Mac: a phone removed is refused within 1 s, stops retrying, joins back without a code with one Add; the realme migrated to the keyring by itself on update | Android 14 emulator; Mac and realme lists match (version 6, digest 0bcc77df…). Not run: a second Mac (none here), two phones served at once (one at a time by design for now, see below) |
 | 4 private network | **passes on the real phone** (12-11 07:32 IST, owner allowed Nearby devices on first use) | 100 MB Mac → phone over the phone's network in 19.1 s (5.5 MB/s), SHA-256 identical on the phone; the Mac back on its own Wi-Fi 5.7 s and 5.1 s after the job ended. Joining the phone's network took 21.1 s the first time, 8.7 s the second. Not run: Android 13–15 (no band choice), away from home Wi-Fi for real |
-| 5, 6 | owner decisions (watch wording; relay hosting) | not started |
+| 5, 6 | owner decisions (watch wording; relay hosting) | not started (step 5 evidence: day run below) |
 
 Fixes the live runs forced (all on the real phone unless said): Bluetooth channel never listened after a restart (Android sends no presence event while the Mac stays near); its own disconnect read as "Mac out of range"; a start with the screen off held the connection forever; Android's stale copy of the Mac's 15-minute services ("no Ferry channel", refreshed once per connection now); a failed connection retried every 6 s (now 30 s); two phones on one Mac swapped the link every second (now the first keeps it, the other waits with "busy" and retries once a minute, the cable still wins); a removed phone retried forever.
+
+## Day run results (2026-12-11 08:00–10:00 IST; realme RMX3853 Android 16, Mac d4fa72a → c15c3ca; Android 13/14/16 emulators for step 5)
+
+| Item | State | Evidence |
+|---|---|---|
+| 4: Known Networks bug | **fixed, passes on the real phone** (d4fa72a) | The Mac joins the phone's one-time network with CoreWLAN's private no-remember call (`associateToNetwork:…remember:NO`), and removes it with `networksetup -removepreferredwirelessnetwork` if it was added anyway (not needed in any round). 3 rounds: every round logged "not in Known Networks"; afterwards 0 `AndroidShare_` in Known Networks and no new System keychain item (only the two from this morning's old build remain; deleting them needs the owner's admin password). No password prompt. Not run live: the fallback removal and the crash-recovery path (`quit()` after a crash) |
+| 4: 100 MB | passes | 104.9 MB Mac → phone in 9.43 s (11.1 MB/s; was 19.1 s this morning), SHA-256 783359ac… identical on the phone (fsget), file deleted after |
+| 4: join time | 7.3 s, 10.3 s, 7.4 s (this morning: 21.1 s, 8.7 s) | New timing log per scan. Rounds: AP seen on the first 3.5 s scan (2 rounds); once missed by the first scan and seen 2 s later in a cached (0.0 s) scan. **Suspected, not proven:** the phone's network becomes visible a few seconds after the phone reports it up; this morning's 21 s first round (the first-ever use, with the Nearby devices prompt) missed 6 scans before seeing it. Measure more rounds before changing the scan |
+| 4: home again | 5.4–5.9 s after the job | 3 rounds; pass bar 10 s |
+| two phones at once | passes again | Android 16 emulator + realme on d4fa72a: the realme never lost its session in 2.5 min; the emulator got "waits its turn; the Mac is serving realme RMX3853" and retried once a minute exactly (02:33:17, 02:34:17); emulator unpaired after |
+| 2: phone → Mac copy over Bluetooth | **bug found by reading the code, fixed (0.4.130), live test needs the owner** | The copy watcher kept the old "link up only" gate, so a copy on the phone with the door closed never reached the Bluetooth channel (notifications had no such gate). A copy made far from the Mac is dropped after the 8 s search, never delivered later |
+| 2: Mac code size | +72.3 KB (budget 60 KB) | release builds, stripped: 2,120,048 bytes before step 2 (acfd696) → 2,192,384 after (a0b2db5): wire format and keys +38.2 KB, Mac GATT service +34.2 KB. See "Sizes" for the rest |
+| 5: evidence | gathered on Android 13, 14, 16 emulators | kit/step5/FINDINGS.md and screenshots; recommendation in the step 5 write-up; owner decides |
+| cable | lost its data line at 03:01 during the step 4 tests | While the cable link was switched off for the tests (`usbLink=NO`), the phone's cable handshake failed (EIO) at 03:01:13 and the phone went straight to file mode, which the phone logs as "File transfer picked" (suspected: its own fallback, no person's tap). The Mac's port then lost data (issue 3.6); needs one re-plug |
 
 ## The steps
 
@@ -89,6 +103,22 @@ Total: about 67 hours for 0–5, about 87 with the relay.
 |---|---|---|---|
 | Mac app | 2.5 MB (2.07 MB code, 0.28 MB icon, 0.13 MB the phone app it carries for updates) | about 2.7 MB | about 2.75 MB |
 | Phone app | 128 KB | about 165 KB | about 175 KB |
+
+Measured 2026-12-11 (release build, stripped `Ferry` binary; file sizes move in 16 KB pages, so small steps look lumpy):
+
+| Mac binary at | Bytes | Change | Plan budget |
+|---|---|---|---|
+| before steps 2–4 (acfd696) | 2,120,048 | | |
+| step 2 (a0b2db5) | 2,192,384 | +72.3 KB (wire format and keys +38.2, Mac GATT service +34.2) | +60 KB |
+| step 4 alone, on acfd696 (dafe8b5) | 2,237,952 | +117.9 KB | +40 KB |
+| steps 2 + 4 merged (83a375a) | 2,293,760 | +173.7 KB | |
+| step 3 merged (9209225) | 2,535,440 | +241.7 KB | +45 KB |
+| today (c15c3ca) | 2,554,432 | +434.4 KB since acfd696 (+20 %) | +145 KB for 2–4 |
+| today built with `-Osize` | 2,260,248 | −294.2 KB (−11.5 %; code section −16.6 %) | |
+
+The whole app is 3.0 MB on disk today (binary, 0.28 MB icon, 0.16 MB phone app, network helper), past the 2.7 MB planned
+for after step 5. Step 3's keyring is about 115 KB of compiled code spread over dozens of functions (largest 5 KB): no single
+cut. Swift came out at roughly 150–200 bytes per line of source, 3–5 times what the step budgets assumed.
 
 ## The "swap the weight" idea (owner, 12-10)
 

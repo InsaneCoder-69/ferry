@@ -485,6 +485,15 @@ Also verified: Phone Files without all-files access (the phone opens the page it
 - Cable: a single "phone auth failed" on the cable at 22:35 while the Mac was locked, healed in 20 s (the known stale-bytes case).
 - Cleanup: emulators unpaired and removed from the keyring, emulators and adb stopped, Mac clipboard restored after each Bluetooth test, `solo` and `door` off.
 
+## 2r. Day run (2026-12-11 08:00–10:00 IST, Mac d4fa72a → c15c3ca, phone 0.4.129 → 0.4.130)
+
+- Step 4 no longer leaves the phone's one-time network in the Mac's Known Networks or System keychain (3 live rounds, 100 MB in 9.4 s, hash identical). Details in ECOSYSTEM-PLAN.md "Day run results".
+- Phone 0.4.130: a copy on the phone now reaches the Mac over Bluetooth when there is no cable or Wi-Fi link (the copy watcher had kept the old gate). Updated itself over Wi-Fi in 3 s. Live test waits for the owner's copy.
+- Two phones at once re-checked on the new build: passes.
+- Step 5 lab on Android 13 (new today), 14 and 16 emulators: findings in ~/Ferry-backups/kit/step5/FINDINGS.md, decision with the owner.
+- Cable data line lost at 03:01 during the step 4 tests (3.6 again, see the day-run table); needs one re-plug.
+- Two old System keychain items (`AndroidShare_9062`, `AndroidShare_9439`, made by this morning's build) need the owner's admin password to delete.
+
 ## 3. Known issues to fix
 - 3.26 🟡 (12-10 15:57) File transfer picked on the phone while the cable link ran, Developer options off: the phone's MTP
   service never answered (not even USB status requests; Device Reset refused) and the Mac's Phone Files retried USB every
