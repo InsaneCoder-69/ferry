@@ -1029,7 +1029,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard !automationMode, let window else { NSLog("%@ %@", title, "\(error)"); return }
         let a = NSAlert()
         a.messageText = title
-        a.informativeText = "\(error)"
+        a.informativeText = "\(error)\n\nCheck that the phone is unlocked and still connected, then try again."
         if window.attachedSheet == nil { a.beginSheetModal(for: window) } else { a.runModal() }
     }
 
@@ -1113,8 +1113,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             bar.icon.contentTintColor = .systemOrange
             var msg = ""
             if case .failed(let m) = f.status { msg = m }
-            bar.line1.stringValue = "\(s.failed.count) failed: \(msg)"
-            bar.line2.stringValue = "Copied \(files) (\(bytes(s.bytesDone)))"
+            bar.line1.stringValue = "\(s.failed.count) didn't copy: \(msg)"
+            bar.line2.stringValue = "Copied \(files) (\(bytes(s.bytesDone))). Copy the rest again."
         } else if s.cancelled > 0 {
             bar.icon.image = symbol("stop.circle", size: 22)
             bar.icon.contentTintColor = .secondaryLabelColor

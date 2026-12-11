@@ -977,7 +977,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let ok = m["ok"] as? Bool ?? false
             linkLog("sms result: \(ok) \(m["error"] ?? "")")
             if let w = messages { w.sent(id: (m["id"] as? NSNumber)?.intValue, ok: ok, error: m["error"] as? String) }
-            else { post(id: "sms", title: ok ? "Text message sent" : "Text message not sent", body: ok ? "" : (m["error"] as? String ?? "")) }
+            else { post(id: "sms", title: ok ? "Text message sent" : "Text message not sent", body: ok ? "" : (m["error"] as? String ?? "Send it again from the phone's Messages app.")) }
         case "sms_threads":
             if smsCheck {      // test hook: counts only, never names or text
                 let items = m["items"] as? [[String: Any]] ?? []
@@ -1724,7 +1724,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         center.removeDeliveredNotifications(withIdentifiers: ["qs:" + id])
         if let error, files.isEmpty, text == nil {
             linkLog("quick share: failed (\(error))")
-            if error != "cancelled by the sender" { post(id: "qsdone", title: "Quick Share didn't finish", body: error) }
+            if error != "cancelled by the sender" { post(id: "qsdone", title: "Quick Share didn't finish", body: "Send it again from the other device, with this Mac awake and nearby (\(error)).") }
             return
         }
         if let text {

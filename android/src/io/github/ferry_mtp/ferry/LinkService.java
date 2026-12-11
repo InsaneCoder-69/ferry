@@ -464,7 +464,7 @@ public class LinkService extends Service implements Link.Listener {
             session(l);
         } catch (Exception e) {
             Log.w(TAG, "pairing failed", e);
-            setStatus("Pairing failed: " + e.getMessage());
+            setStatus("Pairing didn't finish (" + e.getMessage() + "). Check the code shown on the Mac, then try again.");
             l.close();
         }
         worker.post(this::connectLoop);
@@ -1491,7 +1491,7 @@ public class LinkService extends Service implements Link.Listener {
                 if (--left[0] > 0) return;
                 unregisterReceiver(this);
                 FerryInput.log("sms: " + (failed[0] ? "the carrier did not accept it" : "sent"));
-                send(json("sms_result").put2("id", id).put2("ok", !failed[0]).put2("error", failed[0] ? "The carrier did not accept it" : ""));
+                send(json("sms_result").put2("id", id).put2("ok", !failed[0]).put2("error", failed[0] ? "The carrier did not accept it: check the phone's signal and balance, then send again" : ""));
             }
         };
         registerReceiver(r, new IntentFilter(action), RECEIVER_NOT_EXPORTED);
@@ -1501,7 +1501,7 @@ public class LinkService extends Service implements Link.Listener {
         try { sm.sendMultipartTextMessage(to.trim(), null, parts, sent, null); Log.i(TAG, "sms: sending " + parts.size() + " part(s)"); }
         catch (Exception e) {
             unregisterReceiver(r);
-            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", String.valueOf(e.getMessage())));
+            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "The phone couldn't send it (" + e.getMessage() + "): send it again from the phone's Messages app"));
         }
     }
 
