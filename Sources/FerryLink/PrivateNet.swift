@@ -78,6 +78,15 @@ final class PrivateNet: NSObject {
     }
 
     /// privnet_* messages from the phone, over the link or the side channel.
+    /// When the phone said its network is up (P1.5: the Mac's first live scan waits until the network beacons).
+    private var readyAt: Date?
+    /// macOS gives an app one live scan per 10 s; spent the instant the phone says "up", it often misses a network
+    /// that starts beaconing a moment later, and the next look is 10 s away (R22: 21.3 s join). Start the first look
+    /// this long after "up" (defaults key privnetFirstLook, seconds, for A/B rounds).
+    static var firstLookAfterUp: TimeInterval {
+        let v = UserDefaults.standard.object(forKey: "privnetFirstLook") as? Double
+        return v ?? 3
+    }
     func handle(_ msg: [String: Any]) {
         switch msg["t"] as? String {
         case "privnet_state":
@@ -87,7 +96,8 @@ final class PrivateNet: NSObject {
             }
         case "privnet_ready":
             guard let ssid = msg["ssid"] as? String, let pass = msg["pass"] as? String, !ssid.isEmpty else { return }
-            log("the phone's network is up (\(msg["sec"] as? String ?? "?"), band \(msg["band"] as? String ?? "?") GHz)")   // the password is never logged
+            log("the phone's network is up (\(msg["sec"] as? String ?? "?"), band \(msg["band"] as? String ?? "?") GHz, channel \(msg["ch"] as? String ?? "?"))")   // the password is never logged
+            readyAt = Date()
             apply(m.on(.ready(ssid: ssid, pass: pass), now: Date()))
         case "privnet_fail":
             let why = msg["why"] as? String ?? "generic"
@@ -290,7 +300,9 @@ final class PrivateNet: NSObject {
                 guard let self, self.m.state == .joining else { return }
                 let j = HotspotJoin(); self.joiner = j
                 let t0 = Date()
-                j.join(ssid: ssid, password: pass, timeout: PrivNetRules.joinTimeout, remember: false, log: { linkLog("privnet: " + $0) }) { [weak self] ok, msg in
+                let wait = max(0, Self.firstLookAfterUp - Date().timeIntervalSince(self.readyAt ?? .distantPast))
+                if wait > 0 { linkLog(String(format: "privnet: first look in %.1f s (%.0f s after the phone's \"up\")", wait, Self.firstLookAfterUp)) }
+                j.join(ssid: ssid, password: pass, timeout: PrivNetRules.joinTimeout, remember: false, firstLookAfter: wait, log: { linkLog("privnet: " + $0) }) { [weak self] ok, msg in
                     guard let self, self.joiner === j else { return }
                     self.joiner = nil
                     guard ok else { return self.apply(self.m.on(.joined(ok: false, why: msg == HotspotJoin.notFound ? "not found" : msg), now: Date())) }

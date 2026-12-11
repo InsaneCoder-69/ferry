@@ -34,7 +34,7 @@ final class PrivNet {
     private static WifiManager.LocalOnlyHotspotReservation res;      // main thread only, like everything below
     private static boolean starting, asking;
     private static Reply reply;
-    private static String ssid, pass, sec, band;
+    private static String ssid, pass, sec, band, chans = "auto";
     private static long lastWord, sessionEndedAt;
     private static boolean hadSession, sessionUp;
     /** The Mac's address on the hotspot (the source of its privnet wake). */
@@ -91,7 +91,8 @@ final class PrivNet {
                         fail("unsupported"); stop("its network can't be joined from a Mac (" + sec + ")"); return;
                     }
                     hadSession = false; sessionUp = false; sessionEndedAt = 0; lastWord = SystemClock.elapsedRealtime();
-                    log("private network up (" + sec + ", " + band + " GHz)");
+                    chans = channelsOf(conf);
+                    log("private network up (" + sec + ", " + band + " GHz, channel " + chans + ")");
                     sendReady();
                     main.postDelayed(PrivNet::watch, 5000);
                 }
@@ -144,6 +145,16 @@ final class PrivNet {
     }
 
     /** The bands the hotspot may use (for the Mac's log: 2.4 GHz is slower). getChannels is public only on newer Android. */
+    /** The channels Android was asked for, per band ("0" = Android picks): logged and sent so a missed scan can be
+     *  matched to the channel the Mac looked on (P1.5). The live channel is a system-only callback. */
+    private static String channelsOf(SoftApConfiguration conf) {
+        try {
+            android.util.SparseIntArray ch = conf.getChannels();
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < ch.size(); i++) { if (b.length() > 0) b.append(','); b.append(ch.valueAt(i)); }
+            return b.length() == 0 ? "auto" : b.toString();
+        } catch (Throwable t) { return "auto"; }
+    }
     private static String bandOf(SoftApConfiguration conf) {
         try {
             android.util.SparseIntArray ch = conf.getChannels();
@@ -154,7 +165,7 @@ final class PrivNet {
     }
 
     private static void sendReady() {
-        answer(msg("privnet_ready").put2("ssid", ssid).put2("pass", pass == null ? "" : pass).put2("sec", sec).put2("band", band));
+        answer(msg("privnet_ready").put2("ssid", ssid).put2("pass", pass == null ? "" : pass).put2("sec", sec).put2("band", band).put2("ch", chans));
     }
 
     private static void fail(String why) { answer(msg("privnet_fail").put2("why", why)); }

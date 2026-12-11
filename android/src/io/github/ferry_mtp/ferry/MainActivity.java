@@ -157,7 +157,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() { super.onResume(); visible = this; notifBoxBack(); refresh(); discover(); }
+    @Override protected void onResume() {
+        super.onResume(); visible = this; notifBoxBack(); refresh(); discover();
+        LinkService s = LinkService.instance; if (s != null) s.sendBatteryMode();   // back from the battery pop-up: the Mac's line goes
+    }
 
     // Ecosystem step 5 (owner's choice: no watch profile). With the step 1 association Android offers its own one-tap
     // box, "Allow notification access for Ferry?", instead of the Settings page. Nothing new is asked for. Android
@@ -258,8 +261,12 @@ public class MainActivity extends Activity {
         // state, so Ferry guesses from how it was installed; stage 2 keeps the way back to App info in its text.
         boolean restricted = LinkService.restrictedSettings(this);
         String r = restricted ? "\n" + LinkService.restrictedText(this) : "";
-        Runnable openListener = () -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
-                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString()));
+        // P1.13 (c): Ferry's own page in Notification access; phones without that page get the list.
+        Runnable openListener = () -> {
+            try { startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, new ComponentName(this, NotifListener.class).flattenToString())); }
+            catch (android.content.ActivityNotFoundException e) { startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); }
+        };
         // Owner's decision: one switch. "Ferry: use from Mac" (Accessibility) is the one thing Ferry asks for; with it
         // Ferry answers its own prompts (screen share, permissions) by itself. Notification access is Android's own
         // separate switch, so it stays a step until Ferry can flip it itself.
