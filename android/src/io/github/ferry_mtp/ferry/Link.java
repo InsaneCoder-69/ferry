@@ -143,7 +143,9 @@ final class Link {
         if (code != null) newSecret = LinkCrypto.hkdf(ikm, "lt");
         macId = r.getString("id");
         macName = r.optString("name", "Mac");
-        if (sock != null) sock.setSoTimeout(30_000);   // the Mac pings every 10 s; a dead Mac is noticed within 30 s
+        // The Mac pings every 10 s nearby (a dead Mac is noticed within 30 s); through the relay every 5 min, and the
+        // relay's own pings (every 25 s) keep that socket reading.
+        if (sock != null) sock.setSoTimeout(viaRelay ? 90_000 : 30_000);
     }
 
     /**

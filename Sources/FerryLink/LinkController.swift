@@ -631,6 +631,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             return
         }
         if let w = relayWait, !w.isDead { return }
+        // A room that died with no phone (relay down, network gone): wait longer each time, 20 s up to 10 min (review #6).
+        if relayWait != nil { relayWait = nil; relayOpenGap = min(relayOpenGap * 2, 600); relayNextOpen = Date().addingTimeInterval(relayOpenGap) }
+        if Date() < relayNextOpen { return }
         // P3.3: also ask the relay to wake the phone (a push), at most every 10 min while the phone stays away.
         if Date().timeIntervalSince(relayWokeAt) > 600 { relayWokeAt = Date(); relayWake(lt) }
         let t = RelayTransport(base: base, secret: lt)
@@ -639,10 +642,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         t.open(onFirstData: { [weak self] in
             guard let self else { return }
             self.server.accept(t)
-            DispatchQueue.main.async { if self.relayWait === t { self.relayWait = nil } }
+            DispatchQueue.main.async { if self.relayWait === t { self.relayWait = nil; self.relayOpenGap = 20 } }
         })
     }
     private var relayWokeAt = Date.distantPast
+    private var relayOpenGap: TimeInterval = 20
+    private var relayNextOpen = Date.distantPast
     /// The relay's HTTP address for a path (wss → https, ws → http for tests).
     private func relayHTTP(_ path: String) -> URL? {
         guard let b = relayBase, var c = URLComponents(url: b, resolvingAgainstBaseURL: false) else { return nil }

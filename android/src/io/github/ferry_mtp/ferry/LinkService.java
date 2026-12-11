@@ -174,8 +174,8 @@ public class LinkService extends Service implements Link.Listener {
             } catch (Exception e) { FerryInput.log("usb: handshake failed: " + e); l.close(); usbLink = null; main.postDelayed(this::retryUsb, 2000); return; }
             FerryInput.log("usb: link up");
             usbRetries = 0;
-            Link old = link;
-            link = l;                                  // before closing Wi-Fi, so its ending is seen as a hand-over
+            Link old;
+            synchronized (linkLock) { old = link; link = l; }   // before closing Wi-Fi, so its ending is seen as a hand-over
             if (old != null && old != l) old.close();
             session(l);
             usbLink = null;
@@ -579,8 +579,12 @@ public class LinkService extends Service implements Link.Listener {
 
     /** Brings the link back whenever Android revives Ferry's process (after a force-stop, a crash or memory pressure). */
     // ---------------------------------------------------------------- P3.4: far apart through the relay
-    private long relayTriedAt;
+    /** Next relay try (elapsedRealtime) and the wait after it: 30 s doubling to 30 min while the Mac stays away (it
+     *  may just be asleep: every try costs a TLS connection and relay quota, review 12-11 #2); a push wake resets it. */
+    private long relayNextTry, relayWait = 30_000;
     private volatile boolean probing;
+    /** Every hand-over between links (cable, Wi-Fi, relay, nearby probe) goes through this lock (review 12-11 #3). */
+    final Object linkLock = new Object();
     /** wss:// anywhere; ws:// only to a private IPv4 network (tests), as on the Mac. */
     static boolean relayAllowed(String u) {
         if (u == null || u.isEmpty()) return false;
@@ -601,8 +605,10 @@ public class LinkService extends Service implements Link.Listener {
     private boolean tryRelay() {
         SharedPreferences p = prefs(this);
         String u = p.getString("relayURL", "");
-        if (!relayAllowed(u) || SystemClock.elapsedRealtime() - relayTriedAt < 30_000) return false;
-        relayTriedAt = SystemClock.elapsedRealtime();
+        long now = SystemClock.elapsedRealtime();
+        if (!relayAllowed(u) || now < relayNextTry) return false;
+        relayNextTry = now + relayWait;
+        relayWait = Math.min(relayWait * 2, 30 * 60_000);
         byte[] lt = Base64.decode(p.getString("lt", ""), Base64.DEFAULT);
         Link l = new Link();
         try {
@@ -614,9 +620,17 @@ public class LinkService extends Service implements Link.Listener {
             l.close();
             return false;
         }
+        synchronized (linkLock) {
+            Link cur = link;
+            if (cur != null && !cur.closed) { l.close(); return true; }     // a nearby link came meanwhile: keep it
+            link = l;
+        }
         FerryInput.log("relay: link up (far apart)");
-        backoff = 1000; macQuit = false;
-        session(l);
+        backoff = 1000; macQuit = false; relayWait = 30_000;
+        new Thread(() -> {
+            session(l);
+            if (link == null) { backoff = 1000; worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop); }
+        }, "ferry-relay").start();
         return true;
     }
 
@@ -635,10 +649,15 @@ public class LinkService extends Service implements Link.Listener {
                 l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(p.getString("lt", ""), Base64.DEFAULT));
             } catch (Exception e) { l.close(); probing = false; return; }
             probing = false;
+            Link old;
+            synchronized (linkLock) {
+                old = link;
+                // Only replace the relay link: if the cable (or anything else) took over meanwhile, it wins.
+                if (old == null || old.closed || !old.viaRelay) { l.close(); return; }
+                link = l;
+            }
             FerryInput.log("relay: nearby link back (" + why + "); leaving the relay");
-            Link old = link;
-            link = l;
-            if (old != null && old != l) old.close();
+            old.close();
             session(l);
             if (link == null) { backoff = 1000; worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop); }
         }, "ferry-nearby").start();
@@ -647,6 +666,8 @@ public class LinkService extends Service implements Link.Listener {
     /** P3.3: a push (FCM or UnifiedPush) says the Mac wants the phone: start Ferry and connect now. */
     static void wakeFromPush(Context c, String via) {
         FerryInput.log("push: wake (" + via + ")");
+        LinkService s0 = instance;
+        if (s0 != null) { s0.relayNextTry = 0; s0.relayWait = 30_000; }      // the Mac asked: the relay is worth a try now
         reconnect(c, "push " + via);
     }
 
@@ -721,7 +742,7 @@ public class LinkService extends Service implements Link.Listener {
             }
             if (failingSince == 0) failingSince = SystemClock.elapsedRealtime();
             // P3.4: nearby failed twice and the Mac gave a relay: go far apart (a nearby link replaces it later).
-            if (failedTries >= 2 && tryRelay()) { backoff = 1000; worker.postDelayed(this::connectLoop, backoff); return; }
+            if (failedTries >= 2 && tryRelay()) return;      // the relay session runs on its own thread
             setStatus(String.valueOf(e.getMessage()).contains("removed from your Ferry devices")
                     ? "This phone was removed from your Ferry devices. Pair or join again to use it."
                     : "Not connected to " + p.getString("macName", "your Mac") + ". It connects when they're on the same Wi-Fi or plugged in.");

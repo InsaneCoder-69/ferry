@@ -394,11 +394,14 @@ public final class Session {
         // (this is what "Lock Mac When Phone Leaves" waits on). On the cable every second: a phone that has seen these
         // ends a cable session that goes quiet for 3 s (the Mac's port dropped its data with the cable still in) and
         // moves to Wi-Fi, instead of waiting for a Wi-Fi wake that power save can lose.
-        let every: Double = conn.kind == "usb" ? 1 : 10
+        // Through the relay every ping and its answer are billed frames (2,000 a room a day, review 12-11 #1): one every
+        // 5 min. The relay socket keeps itself alive with its own text pings, which the relay answers for free.
+        let every: Double = conn.kind == "usb" ? 1 : conn.kind == "relay" ? 300 : 10
+        let deadAfter: Double = conn.kind == "relay" ? 3 * every : 30
         t.schedule(deadline: .now() + every, repeating: every)
         t.setEventHandler { [weak self] in
             guard let self else { return }
-            if Date().timeIntervalSince(self.lastRx) > 30 { return self.close("timeout") }
+            if Date().timeIntervalSince(self.lastRx) > deadAfter { return self.close("timeout") }
             self.ping()
         }
         t.resume(); timer = t

@@ -827,15 +827,23 @@ public class FerryInput extends AccessibilityService {
                 if (l != null) for (AccessibilityNodeInfo n : l) if (n.isEnabled() && n.isVisibleToUser()) { b = n; break; }
                 if (b != null) break;
             }
-            if (b == null) b = byText(root, perm ? new String[]{"While using the app", "Allow"} : new String[]{"Allow", "OK"});
+            // Battery: only the positive button of Android's own dialog (button1). A text match could press "OK" on
+            // Force stop or Clear storage in a Settings window that names Ferry (review 12-11).
+            if (b == null && perm) b = byText(root, new String[]{"While using the app", "Allow"});
             if (b == null && battery) {
                 List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId("android:id/button1");
-                if (l != null && !l.isEmpty()) b = l.get(0);
+                if (l != null) for (AccessibilityNodeInfo n : l) if (n.isEnabled() && n.isVisibleToUser()) { b = n; break; }
             }
             if (b != null) {
                 boolean ok = selfClick(b);
                 log("allow: answered Ferry's own " + (perm ? "permission" : "battery") + " prompt with \"" + b.getText() + "\": " + ok);
-                if (battery && ok) expectBatteryUntil = 0;
+                if (battery && ok) {
+                    expectBatteryUntil = 0;
+                    // P1.6 finding 12-11: on the realme "Allow" was pressed yet the exemption stayed off; say which.
+                    final android.content.Context app = getApplicationContext();
+                    h.postDelayed(() -> log("allow: battery exemption after the press: " + (app.getSystemService(android.os.PowerManager.class)
+                            .isIgnoringBatteryOptimizations(app.getPackageName()) ? "on" : "STILL OFF (" + pkg + ")")), 3000);
+                }
                 if (perm && ok) expectPermUntil = SystemClock.uptimeMillis() + 3_000;   // a request can hold a second box (e.g. SMS, then calls)
                 permTries = 0;
                 return;
