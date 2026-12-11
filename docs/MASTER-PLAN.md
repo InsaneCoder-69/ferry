@@ -606,9 +606,12 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
   Mac hub; findings go back into P5.1–P5.6.
 
 ### Phase 6 — Release and keep it healthy
-- **P6.1** Security review: threat model for pairing, keyring, BLE adverts (rotating token), relay tokens, update channel
+- **P6.1** 🟡 12-11 night: docs/SECURITY.md threat model (assets, 6 attackers, update chain), read from code, not
+  tested on devices; 8 fixes before release (1 high: the Accessibility auto-Allow matched any app whose name contains
+  "Ferry"; 5 med; 2 low). Security review: threat model for pairing, keyring, BLE adverts (rotating token), relay tokens, update channel
   (APK carried by the Mac, signature checked). Fix findings before the release.
-- **P6.2** Privacy statement in the README: what never leaves the devices; what the relay and push service can see
+- **P6.2** ✅ 12-11 night (README "Privacy"; relay/Firebase part marked "coming"; device-name caveat until fix 4).
+  Privacy statement in the README: what never leaves the devices; what the relay and push service can see
   (timing and size, not content).
 - **P6.3** Distribution per D2: GitHub release with both apps. Mac: the website's first instruction is the one-line
   `install.sh` (no quarantine mark, so no "Open Anyway": documented by Apple DTS; checked on the test Mac 12-11,
@@ -654,7 +657,8 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 - **P6.5** ✅ 12-11 night: feature branch pushes + a phone job (SDK 36 via sdkmanager, `android/build.sh` with host
   tests, APK artifact); first GitHub run green (Mac 2 m 19 s, phone 23 s); actions moved to v5 (Node 20 notices). Was: CI on GitHub (`.github/workflows/ci.yml` runs on pushes to main and on pull requests only) gains the
   feature branch and every step of the local CI (phone host tests, harness, size gate).
-- **P6.6** Support matrix in the README: Android 13+ (D5), macOS versions tested, makers tested (from P1.11), known walls (1.4).
+- **P6.6** 🟡 12-11 night (README "Supported devices"; second maker waits for P1.11 on the CMF Phone 1).
+  Support matrix in the README: Android 13+ (D5), macOS versions tested, makers tested (from P1.11), known walls (1.4).
 - **P6.7** 🟡 built 12-11 night (phone part rides in 0.4.138). Crash and log export the user starts themself (no telemetry): one button on each side bundles the last
   logs with personal fields removed. Mac: menu "Save Log for a Bug Report…" (last 6,000 lines, which include the
   phone's forwarded lines; hook `logsave` writes the same text to `$TMPDIR/ferry-log-test.txt`). Phone: "Share a log

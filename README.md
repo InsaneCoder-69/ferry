@@ -57,6 +57,33 @@ Ferry never pretends to be an iPhone and uses no Apple account: each feature goe
 
 **What it can't do (platform limits):** call audio stays on the phone (macOS gives call audio only to iPhones); Quick Share to a phone needs that phone's Quick Share screen open; Android's own pointer needs the cable (over Wi-Fi Ferry draws one).
 
+### Privacy
+
+- **What never leaves your two devices.** Notifications, messages, contacts, calls, clipboard, files, photos and the phone's screen travel only between your phone and your Mac. They go over the cable, your Wi-Fi, Bluetooth or the phone's own private network. Everything is encrypted end to end with keys made when you pair (see [docs/LINK-PROTOCOL.md](docs/LINK-PROTOCOL.md)). Today the two device names are still visible on your Wi-Fi while the devices connect; that fix is listed in [docs/SECURITY.md](docs/SECURITY.md).
+- **No telemetry, no account, no servers.** Ferry sends nothing to us or anyone else: no analytics, no crash reports and no ads.
+- **Bug reports are yours to send.** "Save Log for a Bug Report…" (Mac) and "Share a log for a bug report" (phone) only run when you start them. The log they produce has names, addresses, phone numbers, Wi-Fi names and app names removed. You choose where it goes.
+- **Far apart (coming, not in this build).** When your phone and Mac aren't near each other, they will be able to reach each other through a small relay, and the Mac will be able to wake a sleeping phone through Firebase Cloud Messaging. Neither can read what you send.
+  - **The relay sees:** a random room id, message sizes, timing and both IP addresses. It holds a message for at most 60 seconds. The code is in [relay/](relay/), so you can run your own.
+  - **Firebase sees:** the phone's push token and a wake with no content.
+- **Who can get in.** The security review and its open findings are in [docs/SECURITY.md](docs/SECURITY.md).
+
+### Supported devices
+
+| | Supported | Tested on |
+|---|---|---|
+| Phone | Android 13 or newer (any maker) | the test phone (realme, Android 16); Android 13, 14 and 16 emulators |
+| Mac | macOS 13 Ventura or newer, Apple silicon | a MacBook Air with Apple silicon, macOS 27.2.1 |
+
+Other makers and real Android 13–15 phones aren't tested yet; [compatibility reports](https://github.com/InsaneCoder-69/ferry/issues) are welcome.
+
+Known walls (Android or macOS doesn't allow it, so Ferry does something else):
+- Call audio stays on the phone.
+- A locked phone's screen can't be mirrored. You type its PIN on the Mac instead.
+- The phone's clipboard reaches the Mac only when you send it: by the tile, the share sheet or the notification action.
+- Ferry can't unlock the Mac. It locks it when the phone leaves.
+- On Android 15+, one-time codes in other apps' notifications are hidden. They still show for SMS once you allow Messages.
+- On Android 13+, the control switch needs "Allow restricted settings" in App info first, because Ferry is installed from a file.
+
 ## Install
 
 **Easiest: one line in Terminal** (downloads the latest release, puts it in Applications and opens it):
