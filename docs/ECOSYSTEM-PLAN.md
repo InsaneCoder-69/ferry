@@ -134,7 +134,7 @@ moved to tonight or later; fixes start now, so those rows will run on the next b
 |---|---|---|---|
 | 1 | link back ≤ 60 s after the Mac wakes; 5/5 nights | lid closed 17 min: back 2 s into a dark wake, live at full wake (R9) | **met** (lid); nights **not run** (0/5, tonight) |
 | 2 | Mac copy pasteable ≤ 3 s, 20/20 | 20/20 in 0.30–0.92 s (C1.1) + 3/3 (R2) + 10/10 (R4), all with the phone's screen on ("held") | **met** held; screen-off **not run** (needs the phone off the charger: tonight) |
-| 2 | phone → Mac copy | 2/3, the 3rd lost in the same second as a ring; no receipt (C2.6) | **behind** |
+| 2 | phone → Mac copy | 2/3 with no receipt (C2.6); on 0.4.135 3/3 with receipts over Bluetooth only (R14) | **met** |
 | 2 | ring; notification | ring 2/2, stops from Mac and phone (C2.5); notifications arrive (C2.7) | **met** |
 | 2 | 1 h idle < 1 % | 96 → 95 % (C2.13), whole-percent reading | **not proven** either way |
 | 3 | second device joins with one tap; removal ≤ 1 min | not re-run on the frozen build; earlier Android 14 emulator: one Add, refused within 1 s | **not run** (moved); a second Mac does not exist here |
