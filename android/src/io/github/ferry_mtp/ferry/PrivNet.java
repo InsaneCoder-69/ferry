@@ -184,6 +184,8 @@ final class PrivNet {
 
     /** The Mac's privnet wake came from this address on the hotspot. */
     static void wokeBy(String addr) { peer = addr; }
+    /** The address the Mac's privnet wake last came from (its address on the hotspot), or null. */
+    static String wakePeer() { return peer; }
 
     static void linkStarted(java.net.InetAddress a) {
         if (on && a != null && peer != null && !a.getHostAddress().equals(peer))
