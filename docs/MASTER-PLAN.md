@@ -152,10 +152,12 @@ Ferry's own measurements (research report, "best link for each situation").
 |---|---|---|---|---|
 | none | everything nearby | today | $0 | — |
 | GitHub | code, releases, CI | today | $0 | owner |
-| Cloudflare Workers + Durable Objects (free plan) | relay rendezvous, sealed-message mailbox, push sender holding the FCM key | P3.2 | $0 up to 100,000 requests/day per account (fails, does not bill, above it); paid plan from $5/month | ❓ D1 |
+| Cloudflare Workers + Durable Objects (free plan) | wake sender holding the FCM key, rendezvous (address exchange), small sealed mailbox as the last fallback | P3.2 | $0 up to 100,000 requests/day per account (fails, does not bill, above it); never upgraded (4.2) | ❓ D1 |
 | Firebase Cloud Messaging | wake a sleeping phone far away | P3.3 | $0 | ❓ D1 |
-| UnifiedPush (ntfy or other distributor) | wake on phones without Play services | P3.6 | $0 self-hosted | user's own choice |
-| Apple Developer Program | notarization (no "Open Anyway") | only if D3 = yes | $99/year | ❓ D3 |
+| STUN (`stun.cloudflare.com`, free and unlimited per Cloudflare's docs) | lets the two devices find a direct path far apart | P3.5 | $0 | nobody (public) |
+| UnifiedPush (ntfy or other distributor) | wake on phones without Play services | P3.6 | $0 | user's own choice |
+| Apple Developer Program | notarization | never at ₹0 (4.2: not needed) | $99/year | — |
+| Cloudflare TURN | relayed media | not used: 1,000 GB/month free, then $0.05/GB, and no proof it stops instead of billing | — | — |
 
 Rules for every service: the service never sees plaintext (sealed with the pairing keys already used on the link,
 `LinkCrypto.java` / `Sources/LinkCore/Crypto.swift`); a wake push carries only an opaque token; the relay URL is a
@@ -167,9 +169,9 @@ setting so anyone can run their own Worker from the repo; Ferry works fully near
 
 | ID | Question | Recommendation | Blocks |
 |---|---|---|---|
-| D1 | Who owns the relay and push accounts (Cloudflare, Firebase) for a public open-source app? | A project-owned free Cloudflare account and Firebase project; Worker code in the repo so anyone can self-host and point Ferry at it | P3.2–P3.7 |
+| D1 | Who owns the relay and push accounts (Cloudflare, Firebase) for a public open-source app? | A project-owned free Cloudflare account and Firebase project (neither asks for a card on the free plan: suspected, check at sign-up); Worker code in the repo so anyone can self-host and point Ferry at it | P3.2–P3.7 |
 | D2 | Distribution: GitHub-only sideload, or also Google Play / F-Droid? | GitHub (the Mac carries and updates the phone app) now; Play later needs the Accessibility declaration video and SMS policy review; F-Droid forbids the FCM library | P6.3, P3.3 design |
-| D3 | Notarize the Mac app ($99/year) or keep "Open Anyway"? | Keep free now (decision 12-06); revisit when a first public release is cut | P6.4 |
+| D3 | Notarize the Mac app ($99/year)? | Decided 12-11: no. The one-line installer avoids "Open Anyway" at ₹0 (4.2 rule 4) | — |
 | D4 | Phone mic as a Mac microphone (audio plug-in, 1.11)? | Later; large, needs the Mac password once | P4.10 |
 | D5 | Android floor: stay at Android 13 (minSdk 33) or reach 10–12? | Stay at 13: notification-access box, Bluetooth and hotspot rules assume 13+; CONTINUITY-PLAN's "10–16" wording is outdated | P6.6 |
 | D6 | Second phone: make, model, Android version, SIM? | Record it; it unlocks P1.9–P1.12 | P1.9–P1.12 |
@@ -178,18 +180,44 @@ setting so anyone can run their own Worker from the repo; Ferry works fully near
 
 ---
 
-### 4.1 Zero budget (owner, 2026-12-11: no money at all; "choose whatever path")
+### 4.2 ₹0 forever (owner, 2026-12-11, late: "turn the cost down to zero legally… without degrading the quality")
+This replaces every "paid upgrade" in 4.1. Nothing in this plan depends on money, sponsors or ads. The rules:
+
+1. **No item may need money.** A paid service is never upgraded; when a free limit is reached, Ferry sheds the
+   least important far-apart traffic (P3.7) and points to "run your own relay" (P3.8). Nearby features have no limit.
+2. **The hosted part stays tiny.** The project's Worker only sends wakes and exchanges addresses; data goes directly
+   between the devices (P3.5 is now required, not optional). The sealed mailbox carries only small items and only
+   when no direct path exists.
+3. **No per-user state on any server.** No accounts, no stored history: a new phone or Mac pairs again and costs
+   nothing on any server. GitHub Releases host both apps.
+4. **Mac install: one Terminal line, no Apple fee, no "Open Anyway".** `install.sh` downloads with curl, which does not
+   set the quarantine mark (Apple DTS on the developer forums), so Gatekeeper never asks (suspected until P6.8 tests
+   it on a fresh Mac). It already exists in the repo. Cost to quality: a pasted Terminal line instead of a double-click.
+   The browser download stays as the second way, with the "Open Anyway" guide. Homebrew's main cask repo is closed to
+   apps that fail Gatekeeper (disabled from 2026-09-01, Homebrew 5.0 notes and discussion #7050); a project tap with
+   a source-built formula is possible later.
+5. **Android install: no fee; one-time setup only where Google enforces verification** (P6.3a). Google's verified
+   account is the only thing money would buy, and there is no waiver for open source, non-profits or India (official
+   FAQ, 2026-12-11). At ₹0 the phone app stays unregistered: in countries where verification is enforced (Brazil,
+   Indonesia, Singapore, Thailand since 2026-09-30; worldwide in 2027; India not named), each new phone does Google's
+   "advanced flow" once. Elsewhere, install is as today. **This is the one place ₹0 costs quality**, and it conflicts
+   with the rule "users never open Developer options": the owner chose ₹0 (12-11 late), so the rule becomes
+   "only once per phone, only where Google requires it, guided step by step by the Mac, and switched off again after".
+6. **Nobody's time is bought either.** Volunteers, emulators and free device labs test; the owner never needs to pay
+   for a device or a service.
+
+### 4.1 Zero budget (owner, 2026-12-11: no money at all; "choose whatever path"; superseded by 4.2 where they differ)
 Every choice below costs ₹0. Money enters only if sponsors give it, and then only for the two optional fees.
 
 | Gate | Chosen path at ₹0 | Paid upgrade, only when sponsored |
 |---|---|---|
 | D1 relay and push | Free Cloudflare account (Workers + Durable Objects free plan) and free Firebase project, created by the owner. The relay code lives in the repo with a one-click "deploy your own" so anyone can run their own copy on their own free account; the project's shared relay only sends wake pushes and carries small items. Apply to Cloudflare's open-source credits (Project Alexandria) once Ferry has users | none needed |
-| D2 distribution | GitHub Releases for both apps (the Mac carries the phone app); Google's developer verification needs a free limited account for beta (50 devices) and a one-time $25 verified account before a public release (P6.3a). F-Droid (free, builds from source; no Google libraries, so its build wakes through UnifiedPush only) and IzzyOnDroid; Obtainium works with GitHub Releases | Google Play, one-time $25 |
-| D3 Mac signing | Ad-hoc signed, "Open Anyway" once, with a screenshot guide; `install.sh` from source as the alternative. Homebrew's main cask repo required Gatekeeper-passing apps from September 2026 (suspected: final status unconfirmed), so no official cask; a project tap is possible | Apple Developer Program $99/year (notarization, Homebrew cask) |
+| D2 distribution | GitHub Releases for both apps (the Mac carries the phone app); unregistered with Google, so a one-time "advanced flow" per phone only where verification is enforced (4.2 rule 5, P6.3a). F-Droid (free, builds from source; no Google libraries, so its build wakes through UnifiedPush only) and IzzyOnDroid; Obtainium works with GitHub Releases | none (4.2) |
+| D3 Mac signing | Ad-hoc signed; installed with the one-line `install.sh` (curl, no quarantine mark, no "Open Anyway"); browser download with the "Open Anyway" guide as the second way. Homebrew's main cask repo disabled Gatekeeper-failing casks on 2026-09-01, so no official cask; a project tap is possible | none (4.2) |
 | D8 signing key | A free self-made release key (`keytool`) | none |
 | CI, website, issues | GitHub Actions (standard macOS runners free and unlimited for public repos), GitHub Pages, GitHub Issues | none |
 | Test devices | the owner's phones, emulators, Samsung Remote Test Lab (free, real Samsung phones in a browser, suspected still available) for setup screens, volunteer testers from GitHub | none |
-| Income | GitHub Sponsors (available in India with an Indian bank account) and a UPI link in the README | — |
+| Income | none needed (4.2); no ads ever | — |
 
 ## 5. The phases
 
@@ -388,10 +416,17 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test (at home, no travel needed): phone on mobile data with its Wi-Fi off, Mac on home Wi-Fi: copy both ways ≤ 3 s,
   notification ≤ 3 s, a text reply ≤ 5 s, a 10 MB file; then turn the phone's Wi-Fi back on: link moves to LAN ≤ 5 s.
 
-**P3.5 Direct path before relay** (optional, 8 h)
-- How: both sides send their IPv6 addresses through the relay; try a direct QUIC/TCP connection for 2 s; fall back.
-- Test: record how often direct works on the owner's carrier and home router (unknown today); keep only if it works
-  in ≥ 1 of 3 tries and never slows the fallback.
+**P3.5 Direct path before relay** (required since 4.2; 12 h)
+- Why: at ₹0 the project's relay can carry wakes and address exchange for everyone, but not everyone's data. Data
+  must go straight between the devices whenever the networks allow it.
+- How: after the wake, both sides send their addresses through the Worker: IPv6 addresses, plus the public IPv4
+  address and port learned from free STUN (`stun.cloudflare.com`). Both then send UDP to each other at the same time
+  (hole punching) and run the link's existing sealed frames over it (QUIC or the link's own framing over UDP); try
+  for 2 s, then fall back to the sealed mailbox for small items only. Phone Screen and big files far apart go only
+  over a direct path; without one, the Mac says so instead of relaying them.
+- Test: record how often a direct path forms on the owner's carrier and home router, and on a second carrier
+  (P1.12's phone, if the owner chooses); success rate and setup time are logged per network, never names.
+- Pass: direct path ≤ 3 s when it forms; fallback never slower than without P3.5.
 
 **P3.6 Phones without Play services** (4 h)
 - How: UnifiedPush receiver (distributor app chosen by the user) as an alternative wake; if none, far apart is shown
@@ -403,10 +438,15 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   images) first; a public status line in the README says what happens at the cap.
 - Test: a load script shows the shedding order.
 - Budget (research report, Cloudflare pricing page 2026-11): 100,000 requests/day per account; incoming WebSocket
-  messages count 20 to 1, outgoing are free. At 10,000 users that is ~10 requests or ~200 incoming messages per user
-  per day: enough for wakes and the occasional far-apart copy, not for mirroring clipboards all day. So: relay only
-  when no local link exists (already the rule), a per-pair daily quota in the Durable Object, and the
-  "deploy your own" path below.
+  messages count 20 to 1, outgoing are free. A far-apart session that goes direct (P3.5) costs about 5–10 requests
+  (wake, address exchange, close), so one free account carries roughly 10,000–20,000 far-apart sessions a day
+  (estimate, to be measured in P3.4). Nearby use costs no requests at all. Rules: relay only when no local link
+  exists (already the rule), a per-pair daily quota in the Durable Object, never a paid plan (4.2 rule 1), and the
+  "deploy your own" path below. Cloudflare's open-source credits (Project Alexandria) are applied for when Ferry
+  has users; they are free, not money.
+- At the cap, in order: refuse mailbox items for the rest of the day (the Mac shows "far apart is busy today; nearby
+  works; run your own relay in 5 minutes"), then refuse new address exchanges; wakes stay last. One account per
+  project: never split traffic across extra accounts to get around a limit (against the provider's terms).
 
 **P3.8 Deploy-your-own relay** (4 h; zero budget, MASTER-PLAN 4.1)
 - How: `relay/README.md` with a "Deploy to Cloudflare" button and a 5-step guide; the Mac app's settings take a relay
@@ -520,27 +560,45 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
   (APK carried by the Mac, signature checked). Fix findings before the release.
 - **P6.2** Privacy statement in the README: what never leaves the devices; what the relay and push service can see
   (timing and size, not content).
-- **P6.3** Distribution per D2: GitHub release with both apps; Mac first-run "Open Anyway" steps with screenshots
-  (System Settings → Privacy & Security → Open Anyway on recent macOS); F-Droid and IzzyOnDroid listings; Obtainium
-  instructions; a project Homebrew tap.
-- **P6.3a Android developer verification (Google).** Since August 2026 Google requires apps installed outside Play on
-  certified Android phones to come from a verified developer: enforced in Brazil, Indonesia, Singapore and Thailand from
-  2026-09-30, worldwide in 2027 (Android Developers blog; India's date not confirmed). Without it, users must enable
-  developer mode, restart and wait one day (the "advanced flow"), which breaks the owner's rule that users never touch
-  Developer options. Paths: (a) free **limited distribution** account (no ID, Google account with 2-Step Verification
-  and a payments profile): up to 50 authorized devices, right for beta testers now; (b) **full account, one-time $25
-  and identity verification**: needed before a public release reaches countries where it is enforced. Needs: owner
-  (accounts and identity are the owner's). Test: a fresh certified phone installs the GitHub APK with no advanced flow.
+- **P6.3** Distribution per D2: GitHub release with both apps. Mac: the website's first instruction is the one-line
+  `install.sh` (no quarantine mark, so no "Open Anyway": documented by Apple DTS, not yet tested here; suspected
+  until P6.8's fresh-install test on a Mac that never ran Ferry); the browser download is the second way, with "Open Anyway" steps and
+  screenshots (System Settings → Privacy & Security → Open Anyway). F-Droid and IzzyOnDroid listings; Obtainium
+  instructions; later, a project Homebrew tap with a source-built formula.
+- **P6.3a Android developer verification (Google), at ₹0.** Since August 2026 Google requires apps installed outside
+  Play on certified Android phones to come from a verified developer: enforced in Brazil, Indonesia, Singapore and
+  Thailand from 2026-09-30, worldwide in 2027 (Android Developers guides; India not named). The verified account costs
+  $25 with no waiver for open source or India (official FAQ, read 2026-12-11), so at ₹0 Ferry stays unregistered
+  (4.2 rule 5). Google's FAQ, quoted facts:
+  - Unregistered apps install and update only with the "advanced flow" on, or through ADB.
+  - Advanced flow: turn on developer mode, a check that nobody is coaching you, restart, wait one day, confirm with
+    the PIN or fingerprint, then allow unverified apps for 7 days or **indefinitely**. One-time per phone; developer
+    options need not stay on.
+  - ADB installs and updates are exempt and skip the wait.
+  How:
+  1. The Mac detects a blocked install (the phone app's install or update fails with a verification status, or the
+     user says the phone refused it) and opens a step-by-step screen for the advanced flow with screenshots per maker,
+     ending with "choose Indefinitely, then turn Developer options off again".
+  2. The day-one gap: the phone app cannot be installed until the wait ends. Optional, only if testers ask: the Mac
+     installs it the same day over the cable with ADB (needs USB debugging on until the wait ends; one source warns
+     Google may restrict ADB if it is abused: suspected).
+  3. The Mac's silent updater (`Updater.java`, PackageInstaller with no user action): whether it keeps working with
+     the advanced flow on "indefinitely" is **not stated** by Google. If it fails, the Mac says "allow unverified
+     apps again" instead of failing quietly.
+  4. Beta testers can also use the free limited account (50 devices, no ID; it needs a Google payments profile:
+     whether that needs a card is unconfirmed).
+  Exit, only if money ever appears from anywhere: the $25 verified account removes steps 1–3 for everyone with no
+  code change. Test: a volunteer's certified phone in an enforced country, or the realme once India is enforced:
+  fresh install, advanced flow, then three Mac-sent updates; log each result.
 - **P6.3b Updates when installed from F-Droid.** F-Droid signs apps it builds with its own key unless the build is
   reproducible; the Mac's silent updater (APK signed with Ferry's key) would then fail with a signature mismatch.
   How: the phone reports its signing certificate; the Mac updates only phones signed with Ferry's key and otherwise
   says "Update Ferry from F-Droid". Better: make the build reproducible so F-Droid ships Ferry's own signature.
   Test: an F-Droid-signed install gets the message, never a failed install.
-- **P6.4** Notarization per D3.
-- **P6.4a Owner-only accounts, in order of need:** Android Developer Console limited account (beta, free) → Cloudflare
-  and Firebase (Phase 3, free) → GitHub Sponsors with bank and tax details (any time, free) → full Android account ($25,
-  before public release) → Apple Developer Program ($99/year, optional). Each account ties the owner's legal name to
-  the project; the owner decides when.
+- **P6.4** No notarization (D3 decided 12-11): the one-line installer is the Mac path.
+- **P6.4a Owner-only accounts, all free, in order of need:** Cloudflare and Firebase (Phase 3) → Android Developer
+  Console limited account (only if beta testers in enforced countries need it). No paid account is planned (4.2).
+  Each account ties the owner's identity to the project; the owner decides when.
 - **P6.5** CI on GitHub (`.github/workflows/ci.yml` runs on pushes to main and on pull requests only) gains the
   feature branch and every step of the local CI (phone host tests, harness, size gate).
 - **P6.6** Support matrix in the README: Android 13+ (D5), macOS versions tested, makers tested (from P1.11), known walls (1.4).
