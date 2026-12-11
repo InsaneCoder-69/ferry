@@ -1293,7 +1293,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.show()
         // Step 4: no shared Wi-Fi: the window waits while the Mac reaches the phone over its private network; the
         // session that comes up there gets mirror_start like any reconnect, and closing the window ends the round.
-        if privnet.take(.screen, run: {}) { return linkLog("mirror: waiting for the phone's private network") }
+        if privnet.take(.screen, run: {}) {
+            m.startNote("Reaching your phone directly…", detail: "There is no Wi-Fi you both share, so your Mac joins the phone's own network for Phone Screen. Its usual Wi-Fi comes back when you close this.")
+            return linkLog("mirror: waiting for the phone's private network")
+        }
         linkLog("mirror: over \(overUsb ? "the cable" : "Wi-Fi") (phone control \(phoneInput ? "on" : "off"))")
         session?.send(["t": "mirror_start"])
         session?.matchClocks()
