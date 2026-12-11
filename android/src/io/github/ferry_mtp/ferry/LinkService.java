@@ -216,6 +216,7 @@ public class LinkService extends Service implements Link.Listener {
         instance = this;
         BleChannel.init(this);
         Crashes.start(this);
+        try { Push.start(getApplicationContext()); } catch (Throwable t) { FerryInput.log("push: not started (" + t + ")"); }   // P3.3/P3.6
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CH_LINK, "Connection to your Mac", NotificationManager.IMPORTANCE_MIN));
         nm.createNotificationChannel(new NotificationChannel(CH_EVENTS, "Ring and files", NotificationManager.IMPORTANCE_HIGH));
@@ -750,6 +751,7 @@ public class LinkService extends Service implements Link.Listener {
                 .put2("input", FerryInput.on()).put2("inputPaused", FerryInput.pausedForPayment(this)).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
                 .put2("companion", Companion.state(this)));
         sendBatteryMode();
+        pushTokenChanged(this);                 // P3.3: every session, so a token that came while no Mac was linked isn't lost
         Companion.ensureObserving(this);
         // The person's File transfer pick: the link it was first sent on often dies in the same instant (that pick is
         // what ends the cable link), so every new session hears it again while the phone is still in file mode.

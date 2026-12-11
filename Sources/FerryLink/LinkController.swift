@@ -631,6 +631,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             return
         }
         if let w = relayWait, !w.isDead { return }
+        // P3.3: also ask the relay to wake the phone (a push), at most every 10 min while the phone stays away.
+        if Date().timeIntervalSince(relayWokeAt) > 600 { relayWokeAt = Date(); relayWake(lt) }
         let t = RelayTransport(base: base, secret: lt)
         relayWait = t
         linkLog("relay: room open, waiting for the phone")
@@ -639,6 +641,43 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self.server.accept(t)
             DispatchQueue.main.async { if self.relayWait === t { self.relayWait = nil } }
         })
+    }
+    private var relayWokeAt = Date.distantPast
+    /// The relay's HTTP address for a path (wss → https, ws → http for tests).
+    private func relayHTTP(_ path: String) -> URL? {
+        guard let b = relayBase, var c = URLComponents(url: b, resolvingAgainstBaseURL: false) else { return nil }
+        c.scheme = c.scheme == "wss" ? "https" : "http"
+        return c.url?.appendingPathComponent(path)
+    }
+    private func relayPost(_ path: String, lt: Data, body: [String: Any]?, done: @escaping (Int) -> Void) {
+        guard let u = relayHTTP(path) else { return }
+        var r = URLRequest(url: u); r.httpMethod = "POST"; r.timeoutInterval = 15
+        r.setValue("Bearer " + RelayToken.authHeader(secret: lt), forHTTPHeaderField: "Authorization")
+        r.setValue("mac", forHTTPHeaderField: "Ferry-Side")
+        if let body { r.setValue("application/json", forHTTPHeaderField: "Content-Type"); r.httpBody = try? JSONSerialization.data(withJSONObject: body) }
+        URLSession.shared.dataTask(with: r) { _, resp, err in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? (err == nil ? -1 : 0)
+            DispatchQueue.main.async { done(code) }
+        }.resume()
+    }
+    /// P3.3: the phone's push target (FCM token or UnifiedPush endpoint) goes to the relay, which keeps it for wakes.
+    private func relayRegisterPush(_ m: [String: Any], phoneId: String) {
+        guard relayBase != nil, let lt = store.secret(for: phoneId) else { return }
+        let fcm = m["fcm"] as? String ?? "", up = m["up"] as? String ?? ""
+        let key = fcm.isEmpty ? up : fcm
+        if key.isEmpty && UserDefaults.standard.string(forKey: "relayPushSent") == nil { return }
+        if UserDefaults.standard.string(forKey: "relayPushSent") == key.sha256Hex { return }      // unchanged
+        relayPost("v1/push/\(RelayToken.roomId(secret: lt))", lt: lt, body: ["fcm": fcm, "up": up]) { code in
+            linkLog("relay: phone's push target \(key.isEmpty ? "cleared" : fcm.isEmpty ? "(UnifiedPush) registered" : "(FCM) registered"): \(code)")
+            if code == 204 { UserDefaults.standard.set(key.sha256Hex, forKey: "relayPushSent") }
+        }
+    }
+    private func relayWake(_ lt: Data) {
+        relayPost("v1/wake/\(RelayToken.roomId(secret: lt))", lt: lt, body: nil) { code in
+            let why = [202: "sent", 404: "no push target yet", 429: "far apart is busy today", 425: "too soon", 501: "push not set up on the relay",
+                       502: "the push service refused"][code] ?? "answer \(code)"
+            linkLog("relay: wake the phone: \(why)")
+        }
     }
     func setRelay(_ v: String?) {
         let d = UserDefaults.standard
@@ -885,6 +924,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             } else {
                 linkLog("phone app: update failed on the phone (status \(m["status"] as? Int ?? -1))")
             }
+        case "push_token": relayRegisterPush(m, phoneId: session?.peerId ?? "")
         case "battery_mode":
             let flipped = m["flipped"] as? Bool ?? false
             if flipped != phoneBatteryFlipped {
@@ -2640,3 +2680,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 }
 
+
+private extension String {
+    /// Remembers which push target was sent without keeping the token itself in the Mac's settings.
+    var sha256Hex: String { SHA256.hash(data: Data(utf8)).map { String(format: "%02x", $0) }.joined() }
+}
