@@ -161,11 +161,15 @@ public class MainActivity extends Activity {
 
     // Ecosystem step 5 (owner's choice: no watch profile). With the step 1 association Android offers its own one-tap
     // box, "Allow notification access for Ferry?", instead of the Settings page. Nothing new is asked for. Android
-    // gives no answer, so Ferry tries it once: no box within 1 s (Android 14 QPR3+ refuses an app installed from a
-    // file that way until restricted settings are allowed), an error, or access still off when the person is back
-    // ("Don't allow", or Android's "denied" box on 15+) all mean: from then on the Settings page, as before.
+    // gives no answer, so Ferry tries it: an error, or access still off when the person is back ("Don't allow", or
+    // Android's "denied" box on 15+) mean: from then on the Settings page, as before. No box within 2.5 s (Android 14
+    // QPR3+ refuses an app installed from a file that way until restricted settings are allowed; or a slow phone)
+    // opens the Settings page this time; only a second miss in a row gives the box up, so one slow showing doesn't
+    // lose the one-tap way for good, and a phone that never shows it doesn't make every tap wait 2.5 s.
     private int pauses;
     private long notifAskAt;
+    /** How long Android's box may take to cover Ferry, and how many misses in a row give it up for good. */
+    static final int NOTIF_BOX_WAIT_MS = 2500, NOTIF_BOX_MISSES = 2;
 
     /** True when the box will be tried on the next tap of the notification step. */
     private boolean notifBoxReady() {
@@ -192,16 +196,20 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().postDelayed(() -> {
             if (pauses != before || visible != this) return;
             notifAskAt = 0; FerryInput.personAnswersUntil = 0;
-            FerryInput.log("setup: Android showed no notification box; Settings page instead");
-            LinkService.prefs(this).edit().putBoolean("notifBoxSpent", true).apply();
+            int misses = LinkService.prefs(this).getInt("notifBoxMisses", 0) + 1;
+            boolean spent = misses >= NOTIF_BOX_MISSES;
+            FerryInput.log("setup: Android showed no notification box within " + NOTIF_BOX_WAIT_MS + " ms (miss " + misses
+                    + " of " + NOTIF_BOX_MISSES + "); Settings page " + (spent ? "from now on" : "this time"));
+            LinkService.prefs(this).edit().putInt("notifBoxMisses", misses).putBoolean("notifBoxSpent", spent).apply();
             otherwise.onClick(null);
-        }, 1000);
+        }, NOTIF_BOX_WAIT_MS);
     }
 
     /** Back from Android's box: still off means it was declined or refused, so later taps use the Settings page. */
     private void notifBoxBack() {
         if (notifAskAt == 0) return;
         notifAskAt = 0; FerryInput.personAnswersUntil = 0;
+        LinkService.prefs(this).edit().remove("notifBoxMisses").apply(); // a box showed: slow showings start over
         boolean on = getSystemService(android.app.NotificationManager.class)
                 .isNotificationListenerAccessGranted(new ComponentName(this, NotifListener.class));
         FerryInput.log("setup: back from Android's notification box, access " + (on ? "on" : "still off; next tap opens the Settings page"));

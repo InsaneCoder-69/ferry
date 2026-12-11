@@ -499,7 +499,9 @@ Also verified: Phone Files without all-files access (the phone opens the page it
   service never answered (not even USB status requests; Device Reset refused) and the Mac's Phone Files retried USB every
   10 s forever. Root cause on the phone unknown (it reported `mtp` without `unlocked`). Mac fix built (67318a5): a USB
   phone that doesn't answer is set aside and Phone Files uses the Ferry link until a re-plug or 5 min. Not yet seen live
-  (the cable needs a re-plug). Open: the "data lost with cable in" check missed a port with USB2 active but no device.
+  (the cable needs a re-plug). ~~Open: the "data lost with cable in" check missed a port with USB2 active but no device.~~
+  Fixed 3969d7b (12-10): a second sign (the phone says over Wi-Fi it is on a USB host, the Mac sees no USB device but
+  its own) catches that port; checked in code 12-11 (`checkAccessoryGate`). The MTP stall itself waits for the Sunday cable.
 
 - 3.12 ✅ (12:44) Right-edge handoff (pointer to phone) fired by accident and made the trackpad feel laggy (12-09 11:51). Fixed on
   the Mac: deliberate push only (0.3 s, 160 pt), not during a call, pointer taken only after the phone answers. Built and
@@ -594,8 +596,9 @@ Also verified: Phone Files without all-files access (the phone opens the page it
   "don't leave a partial file"). Fix: the phone's file server writes a new file under a hidden temporary name and renames it
   when the Mac's upload ends, and removes stale temporaries on start. Needs a phone update: not installed overnight because a
   phone app restart drops the screen hold the owner asked for.
-- A phone→Mac send started while no link is up waits 2 minutes and then ends without a log line (only re-sends log "gave up").
-  Small; batch with 3.24.
+- ~~A phone→Mac send started while no link is up waits 2 minutes and then ends without a log line (only re-sends log "gave up").~~
+  Fixed in 67318a5 (0.4.108), checked in code 12-11: `LinkService.sendFileTries` logs "file to Mac: gave up on <name>, the
+  Mac was not connected within 2 minutes" and posts a "Not sent: <name>" notice on the phone.
 - 3.23 ✅ fixed 22:40 (Mac): a file from the phone was written straight into Downloads under its real name, so quitting or
   crashing Ferry mid-way left a half file that looked complete (the re-send then landed as "name 2.bin"). Now it arrives as a
   hidden ".ferry-<id>-<name>.part" in Downloads and takes its real name only when complete; a quit removes parts in progress,
