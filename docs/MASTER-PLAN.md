@@ -177,6 +177,7 @@ setting so anyone can run their own Worker from the repo; Ferry works fully near
 | D6 | Second phone: make, model, Android version, SIM? | Record it; it unlocks P1.9–P1.12 | P1.9–P1.12 |
 | D7 | Phone as an extra Mac screen (private `CGVirtualDisplay`, may break on macOS updates)? | Experiment only after Phases 1–3 | P4.9 |
 | D8 | Release signing key for the phone app (today: debug key) | Make one project release key now, kept offline with a backup; every future APK signed with it (a key change forces users to reinstall) | P0.2 |
+| D9 | Open Ferry at login on the Mac? Today it is not a login item: after the Mac restarted (2026-12-11 17:43 IST) the link stayed down ~4.5 h until Ferry was opened by hand | Yes, on by default with a switch in the menu (`SMAppService.mainApp`, no window at login, decision 12-08 kept); macOS shows its own "login item added" notice once | P1.17 |
 
 ---
 
@@ -227,14 +228,17 @@ grouped break. P3 may start as soon as D1 is decided and P1.1–P1.3 have result
 
 ### Phase 0 — Guardrails (~3 h; nobody except P0.2)
 
-**P0.1 Push the pending commit and point the old plans here**
+**P0.1 Push the pending commit and point the old plans here** — ✅ done (`8e4852f` pushed, pointers in both old plans).
 - Now: `4f7ee90` local. Needs: nobody.
 - How: (pointer lines added to `docs/CONTINUITY-PLAN.md` and `docs/ECOSYSTEM-PLAN.md` with this plan:
   "Next actions live in docs/MASTER-PLAN.md".) Run `kit/localci.sh`, scan the diff, push.
 - Test: localci exits 0; scan finds no personal data.
 
 **P0.2 Phone release signing key (D8)**
-- Now: `android/build.sh` signs with `~/.android/debug.keystore`.
+- Now (12-11 night): 🟡 code ready, key not made. `build.sh` signs with `$FERRY_RELEASE_KS` (password in `$FERRY_RELEASE_KS_PASS`,
+  alias `$FERRY_RELEASE_ALIAS`, default `ferry`) when set, else the debug key. The phone reports an update refused for a
+  different key (`update_result` with `key`), and the Mac asks for one reinstall (notice + Needs you) and stops resending.
+- Before: `android/build.sh` signed with `~/.android/debug.keystore`.
 - Needs: owner (D8). Changing the key forces a reinstall on every installed phone, which costs the pairing and the
   control switch: never on the owner's phone while P1.1 nights are being counted; do it once, before the first public release.
 - How: `keytool -genkeypair` a project key (RSA 4096, 30 years) outside the repo; `build.sh` uses it when an env var names
@@ -243,15 +247,18 @@ grouped break. P3 may start as soon as D1 is decided and P1.1–P1.3 have result
 - Test: release APK installs fresh on an emulator; debug→release update is refused and the Mac shows the reinstall text.
 - If it fails: keep the debug key until the first public release, but never publish two keys.
 
-**P0.3 Precise battery reading**
-- Now: battery is reported in whole percent; the 1 h idle test (C2.13) read 96 → 95 % and proved nothing.
+**P0.3 Precise battery reading** — 🟡 built in phone 0.4.138 (`uah`/`ua` in `battery`, hook `battread`, `kit/batthour.sh`
+  prints mAh/h); not deployed: night 1 runs on 0.4.137.
+- Before: battery was reported in whole percent; the 1 h idle test (C2.13) read 96 → 95 % and proved nothing.
 - How: phone reports `BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER` (µAh) and `CURRENT_NOW` with the battery line it
   already sends; `kit/batthour.sh` reads µAh at start and end. Public API, no permission.
 - Test: two readings 10 min apart on the realme give a plausible drain (tens of mAh per hour); on a phone that returns
   `Integer.MIN_VALUE`, fall back to percent and say so in the result.
 
-**P0.4 Self-returning test scripts for every off-Wi-Fi test**
-- Now: `kit/privhold.sh`, `kit/hotspotrun.sh`, `kit/step4.sh` exist (private kit).
+**P0.4 Self-returning test scripts for every off-Wi-Fi test** — ✅ `bash -n` passes for every kit script; all three print
+  "back home by", have the Wi-Fi watchdog, and pipe their output through `kit/redact.sed` (checked on a real log). Dry run
+  waits for an agreed break.
+- Before: `kit/privhold.sh`, `kit/hotspotrun.sh`, `kit/step4.sh` existed (private kit).
 - How: every script prints "back home by HH:MM" first, has a watchdog (abort, then Wi-Fi power-cycle), and redacts Wi-Fi
   and hotspot names in its output.
 - Test: `bash -n`; one dry run.
@@ -292,7 +299,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: ≤ 1 %/h of the phone's capacity in each mode; report mAh/h.
 
 **P1.4 Hotspot tile: the unexplained 10 s (R23)**
-- Now: tap 11:49:45Z → first phone answer 11:49:55Z.
+- 12-11 night: 🟡 built (Mac logs keychain read ms and each hop "N s after the tap"; phone logs the ask; the saved pair
+  joins only after 2 s without the phone's answer). Needs the 3 rounds.
+- Before: tap 11:49:45Z → first phone answer 11:49:55Z.
 - Needs: nobody (reads logs), then one owner-approved hotspot run (self-returning).
 - How: timestamp each hop in `LinkController.joinHotspot` / `joinHotspotWith` (Location check, `hotspot_prompt` send) and
   on the phone in `HotspotHelper.java` (receive, Settings opened, state read, creds sent). Suspected first: the main-thread
@@ -302,7 +311,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: tap → phone answer ≤ 2 s; one association per round; 3 rounds on the realme.
 
 **P1.5 The phone's private network sometimes invisible for a few seconds (item 11)**
-- Now: one join took 21.3 s because the first live scan missed it (R22).
+- 12-11 night: 🟡 built (phone sends the requested channels with `privnet_ready`; the Mac's first look waits until 3 s after
+  "up"; defaults key `privnetFirstLook` sets it for A/B rounds, 0 = old behaviour). Needs the 12 rounds.
+- Before: one join took 21.3 s because the first live scan missed it (R22).
 - How: phone logs the configuration it was given (`LocalOnlyHotspotReservation.getSoftApConfiguration()`: band,
   channel, security) and the moment Android reports it up (`PrivNet.java`). The live-frequency callback
   (`WifiManager.registerSoftApCallback`) is a system API, not available to Ferry; the Mac's scan result already logs the
@@ -312,7 +323,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - If it fails: record which case misses and leave the scan timing as it is.
 
 **P1.6 Battery mode flipped to "optimised" after updates (item 10)**
-- Now: seen on the realme after an update and once after an idle hour (suspected realme).
+- 12-11 night: 🟡 built (`battery_mode` at session start, unlock and Ferry's screen; Mac Needs-you line with Show on Phone →
+  `battery_setup`). Shown only when it was allowed once; no repeat logic needed: it is a status line, not a notification.
+- Before: seen on the realme after an update and once after an idle hour (suspected realme).
 - How: the phone checks `PowerManager.isIgnoringBatteryOptimizations` at every service start and after every update
   (`Updater.java` path); if it changed from allowed to optimised, the Mac shows one "Needs you" line with a "Show on phone"
   button that opens `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (already declared); never repeated within 24 h.
@@ -345,7 +358,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: incoming call shows on the Mac; answer and decline from the Mac; dial from the Mac (Contacts tile); text in and
   reply from the Mac; text sent from the Messages window. Voice stays on the phone (1.13 wall).
 
-**P1.13 Backlog left from the tally (ECOSYSTEM R3)**
+**P1.13 Backlog left from the tally (ECOSYSTEM R3)** — (b) and (c) 🟡 built in 0.4.138 ((b): after an unlock, an invisible
+  activity asks once, the helper presses Allow; never again after a refusal or a second off; rule host-tested in
+  `PrivNetRulesTest`. (c): Ferry's own page with a fallback to the list). (a) needs the cable.
 - (a) turning the phone's Wi-Fi off ended the cable session for 2 s (suspected): reproduce once with the cable in.
 - (b) Ferry regains its own "Allow notifications" when it was revoked, respecting a repeated off (once, then never).
 - (c) open the exact Notification access page (`ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS` with Ferry's component;
@@ -372,6 +387,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Needs: owner's hand on the phone (≈ 2 min), with a test picture and test file the agent created (no personal content).
 - Test: picture pastes intact in the phone's notes app; a file copied in the phone's Files app arrives on the Mac via
   the tile, hash identical. Delete both test files by exact name after.
+
+**P1.17 Ferry running after a Mac restart (D9)**
+- Now: 🔴 found 12-11 night: Ferry is not a login item, so a restart leaves the phone unreachable until it is opened.
+- Needs: D9. How: `SMAppService.mainApp.register()` behind a menu switch, on by default; at login FERRY_QUIET behaviour
+  (no window). Test: restart the Mac; `session open` within 60 s of the desktop appearing, no window.
 
 ### Phase 2 — Fix and harden from Phase 1 (nobody, then re-test)
 - **P2.1** Every Phase 1 failure gets a fix with a host test where possible (`ferry-harness` for Mac state machines,
@@ -610,7 +630,8 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 - **P6.4a Owner-only accounts, all free, in order of need:** Cloudflare and Firebase (Phase 3) → Android Developer
   Console limited account (only if beta testers in enforced countries need it). No paid account is planned (4.2).
   Each account ties the owner's identity to the project; the owner decides when.
-- **P6.5** CI on GitHub (`.github/workflows/ci.yml` runs on pushes to main and on pull requests only) gains the
+- **P6.5** 🟡 workflow changed 12-11 night (feature branch pushes + a phone job: SDK 36 via sdkmanager, `android/build.sh`
+  with host tests, APK artifact); first GitHub run pending. Was: CI on GitHub (`.github/workflows/ci.yml` runs on pushes to main and on pull requests only) gains the
   feature branch and every step of the local CI (phone host tests, harness, size gate).
 - **P6.6** Support matrix in the README: Android 13+ (D5), macOS versions tested, makers tested (from P1.11), known walls (1.4).
 - **P6.7** Crash and log export the user starts themself (no telemetry): one button on each side bundles the last
@@ -626,7 +647,7 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 
 | When | Agent alone | Owner |
 |---|---|---|
-| 12-11 night | P0.1, P0.3, P0.4; P1.4 code; P1.6 code | **unplug the phone at bedtime (P1.1 night 1; P1.3 one hour)** |
+| 12-11 night | P0.1 ✅, P0.3, P0.4 ✅; P1.4, P1.5, P1.6, P1.13 b/c, P0.2 code, P6.5 (all 🟡 built, phone 0.4.138 not deployed) | **unplug the phone at bedtime (P1.1 night 1; P1.3 one hour)** |
 | 12-12 Sat | read the night; P1.5; P1.2 (face down 30 min); P2 fixes; P3.1 spike if D1 known | **break A ~15 min (P1.7, P1.15, P1.16); decide D1, D6, D8** |
 | 12-13 Sun | P1.14 cable rows | **plug the C-to-C cable** |
 | 12-13 night | P1.1 night 2 | unplug at bedtime |
