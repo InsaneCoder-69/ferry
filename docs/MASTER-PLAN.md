@@ -562,7 +562,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 **P4.4 Resumable files across link changes and the relay**
 - 12-12 night: 🟡 built both ways (0.4.146): every send has a resume id (`rid`); a cut-off half file is kept
   15 min (Mac: hidden `.part`; phone: pending download); a re-send asks `file_q`, gets `file_have`, continues with
-  `from`. Old peers don't answer in 5 s → from 0 as before. Device test below still to run.
+  `from`. Old peers don't answer in 10 s → from 0 as before.
+- 12-12 04:16 realme 0.4.148 (`kit/resumetest.sh`, 200 MB Mac→phone, cut at 2–3 s ≈ 15–25 %): **5/5 resumed, hash
+  identical**, 0 decrypt lines (3 same-link cuts, 2 cable→Wi-Fi; handovers resume twice). Fixed on the way: the
+  phone's orphan sweep ran on every cable retry and deleted halves and Wi-Fi downloads in progress; handover left the
+  old stream open; `file_bad` replaces silent loss. Left: Wi-Fi→relay pair and phone→Mac direction on a device.
 - Needs: P3.4. How: extend the `.ferry-part-` scheme (3.24) to resume from the last confirmed offset instead of
   re-sending. Test: cut at 50 % on each link pair (cable→Wi-Fi, Wi-Fi→relay), resume, hash identical, 5/5.
 
