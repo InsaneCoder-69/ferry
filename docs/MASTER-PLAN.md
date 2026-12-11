@@ -291,6 +291,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   universal hint to setup (3.25 c). If the network stayed up but no reconnect happened, read the alarm lines.
 
 **P1.2 Cold Bluetooth copies (screen off, phone idle)**
+- 12-12 04:34–05:08 realme 0.4.149, screen off, idle (but on the cable, charging), door closed: **FAIL 3/10 ≤ 3 s**
+  (5.45, 2.59, 2.61, 47.8 s, then 5 × no delivery in 60 s, one 0.61 s on a held channel). Phone lines: the want scan
+  matched (sometimes ~2 min after the Mac began asking), then the connect scan failed to register (code 2, exactly 2 s
+  later) every 5 s. Fix 0.4.150: on that failure connect to the device the ask came from; otherwise retry 30 s apart.
+  Likely also part of it: the realme still has Ferry battery-optimised (P1.6). Rerun below.
 - Now: all earlier runs were held with the screen on.
 - Needs: night or the phone face down, unplugged, 30 min idle.
 - How: 10 Mac→phone copies 3 min apart with the Wi-Fi door closed (`door:<s>`), phone receipts counted.

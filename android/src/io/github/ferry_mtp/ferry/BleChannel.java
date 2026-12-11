@@ -138,6 +138,7 @@ final class BleChannel {
             // A connection that just failed is not retried at every ask (the Mac keeps asking for 2 min): 30 s apart.
             if (failedAt != 0 && now - failedAt < 30_000) return;
             lastWantAt = now;
+            if (d != null) wantDevice = d;
             FerryInput.log("ble: the Mac asked (want scan matched)");
             // Not straight to d: on the realme that device had "no Ferry channel" every time (the address the match
             // carries is not one Android can open the Mac's services on); the 8 s token scan finds the right one in ~1 s.
@@ -215,7 +216,7 @@ final class BleChannel {
         f.addAll(filters(true));                          // the Mac advertises "want" instead of its token while it waits
         scanCb = new ScanCallback() {
             @Override public void onScanResult(int type, ScanResult r) { post(() -> found(r.getDevice())); }
-            @Override public void onScanFailed(int code) { post(() -> { FerryInput.log("ble: scan failed " + code); stopScan(false); }); }
+            @Override public void onScanFailed(int code) { post(() -> scanFailed(this, code)); }
         };
         try { sc.startScan(f, new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanCb); }
         catch (Throwable e) { FerryInput.log("ble: can't scan: " + e); scanCb = null; return false; }
@@ -251,6 +252,22 @@ final class BleChannel {
             FerryInput.log("ble: Mac not found in " + SCAN_MS / 1000 + " s (" + why + ")" + (pending.isEmpty() ? "" : "; " + pending.size() + " message(s) dropped"));
             pending.clear();
         }
+    }
+
+    /** The device the want scan saw (P1.2 night run: the phone's own scan then failed to register, code 2, while the
+     *  phone slept, every 5 s for minutes). */
+    private static BluetoothDevice wantDevice;
+    private static void scanFailed(ScanCallback which, int code) {
+        if (which != scanCb) return;
+        BluetoothDevice d = wantDevice;
+        if (d != null && gatt == null) {
+            FerryInput.log("ble: scan failed " + code + "; connecting to the device the Mac's ask came from");
+            found(d);
+            return;
+        }
+        FerryInput.log("ble: scan failed " + code + "; next try in 30 s");
+        failedAt = SystemClock.elapsedRealtime();      // not every 5 s: each failed registration makes the next likelier
+        stopScan(false);
     }
 
     private static void found(BluetoothDevice d) {
