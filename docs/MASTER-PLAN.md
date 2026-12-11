@@ -115,12 +115,12 @@ owner says otherwise.
 | Quality | Bar Ferry must meet | Apple today (for comparison) | Status |
 |---|---|---|---|
 | Copy Mac→phone | warm ≤ 1 s, cold (screen off, idle) ≤ 3 s, 20/20 | Universal Clipboard: "briefly", no published number | warm ✅; cold 🟡 |
-| Copy phone→Mac | ≤ 1 tap, ≤ 2 s, 20/20 | automatic | ✅ (one tap is the Android wall) |
+| Copy phone→Mac | ≤ 1 tap, ≤ 2 s, 20/20 | automatic | 🟡 3/3 so far (R14); one tap is the Android wall |
 | Click on the phone from the Mac | within one frame (≤ 16 ms after the up) | no published number | ✅ |
-| Phone Screen | ≥ 55 fps, frame age ≤ 50 ms median on cable/LAN | iPhone Mirroring: no published number | ✅ |
-| Reconnect after the Mac wakes | ≤ 5 s, 5/5 nights | instant | lid ✅, nights 🟡 |
+| Phone Screen | ≥ 55 fps, frame age ≤ 50 ms median on cable, LAN and the private network | iPhone Mirroring: no published number | 🟡 53–61 fps, 36–38 ms on the private network (R8); cable and LAN not re-measured on 0.4.13x; owner reports it feels laggier than before (P4.11) |
+| Reconnect after the Mac wakes | pass: ≤ 60 s, 5/5 nights (step 1 bar); target ≤ 5 s | instant | lid ✅ (2 s, R9); nights 🟡 0/5 |
 | No shared Wi-Fi, small items | ≤ 3 s, Mac never leaves its Wi-Fi | AWDL: Mac stays on Wi-Fi | BLE ✅; relay 🔴 |
-| No shared Wi-Fi, 100 MB | ≤ 30 s including join and return | AirDrop ~10 s (suspected) | ✅ 9–19 s + join |
+| No shared Wi-Fi, 100 MB | ≤ 30 s including join and return | AirDrop ~10 s (suspected) | 🟡 transfer 9.4–19.1 s, joins 7–21 s; one end-to-end run 32 s (tally) |
 | Far apart (phone on mobile data) | link ≤ 5 s, copy ≤ 3 s, wake from Doze ≤ 10 s | Apple's proximity features stop when apart | 🔴 Phase 3 |
 | Battery, phone idle with link held | ≤ 1 % per hour, measured in mAh (P0.3) | no published number | 🟡 |
 | Setup | fresh install → every feature working in ≤ 5 min, every manual step shown with a "Show me" button, 0 dead ends, done by a first-time user without help | sign in once | 🔴 never run (P1.9) |
@@ -183,7 +183,7 @@ setting so anyone can run their own Worker from the repo; Ferry works fully near
 Order: **P0 → P1 → P2 → P3 → P4 → P5 → P6.** P1 items that need nobody run while owner-needed items wait for one
 grouped break. P3 may start as soon as D1 is decided and P1.1–P1.3 have results.
 
-### Phase 0 — Guardrails (nobody, ~3 h)
+### Phase 0 — Guardrails (~3 h; nobody except P0.2)
 
 **P0.1 Push the pending commit and point the old plans here**
 - Now: `4f7ee90` local. Needs: nobody.
@@ -193,6 +193,8 @@ grouped break. P3 may start as soon as D1 is decided and P1.1–P1.3 have result
 
 **P0.2 Phone release signing key (D8)**
 - Now: `android/build.sh` signs with `~/.android/debug.keystore`.
+- Needs: owner (D8). Changing the key forces a reinstall on every installed phone, which costs the pairing and the
+  control switch: never on the owner's phone while P1.1 nights are being counted; do it once, before the first public release.
 - How: `keytool -genkeypair` a project key (RSA 4096, 30 years) outside the repo; `build.sh` uses it when an env var names
   it, else the debug key (CI keeps working). Back it up offline. Migration: a debug-signed install cannot update to a
   release-signed APK; the Mac's updater must say "reinstall once" (check `Updater.java` and the Mac's APK sender).
@@ -216,17 +218,22 @@ grouped break. P3 may start as soon as D1 is decided and P1.1–P1.3 have result
 
 Grouping for the owner (one break per group, exact steps and minutes told in advance):
 - **Nobody:** P1.4, P1.5, P1.6 (Mac-side), P1.13.
-- **Owner break A (~20 min, daytime):** P1.7, P1.8 (owner types the PIN themself), P1.12 (calls/texts between the owner's two phones).
+- **Owner break A (~15 min, daytime):** P1.7 (owner types the PIN themself), P1.15, P1.16.
+- **Second phone, when the owner chooses (the owner said "later"):** P1.9, P1.11, P1.12 (calls and texts between the owner's two phones).
 - **Night:** P1.1, P1.2, P1.3 (and P1.10 emulators if the Mac may be loaded).
-- **Second phone block (~45 min):** P1.9, P1.11.
 - **Cable day (2026-12-13):** P1.14.
 
 **P1.1 Overnight, phone asleep and unplugged (3.25, step 1 bar)**
 - Now: built (Doze-safe alarm retries, held logs, "back after N min" line), never seen; 0/5 nights.
 - Needs: night; owner unplugs the phone (or turns off "stay awake while charging"); the Mac awake (`caffeinate -i -t 36000`).
-- How: every 30 min a probe: Mac→phone copy via `kit/hook.sh`, read the phone's receipt; log link state. Morning: count.
-- Test: link back ≤ 60 s after each Mac wake and every probe delivered (or delivered within 60 s of the phone's next
-  wake); 5 of 5 nights. Record the phone's "network lost/back" lines.
+- How: no probes during the night (a probe would wake the phone and spoil both this test and P1.3; a copy would also
+  overwrite both clipboards). The Mac stays awake and logs passively: link up/down, wake packets sent, the phone's held
+  lines arrive when it reconnects. In the morning, before the phone is touched: one test clip via the hook (then restore
+  the Mac clipboard), timed to the phone's receipt; then one Mac sleep/wake cycle, timed to link up.
+- Which build counts: nights 1–2 run on the installed build to find problems; the 5-night count starts on the P2.2
+  build and no phone update ships until it ends (an update restarts the count).
+- Test: no link gap longer than the phone's own deep sleep explains (from its "slept M min" lines); morning clip
+  delivered ≤ 60 s; link back ≤ 60 s after the Mac wake; 5 of 5 nights. Record the phone's "network lost/back" lines.
 - If it fails: if the phone logs its network cut at night, the phone maker's night standby is the cause: add the
   universal hint to setup (3.25 c). If the network stayed up but no reconnect happened, read the alarm lines.
 
@@ -238,8 +245,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - If it fails: log whether Android's Bluetooth stack or Ferry's GATT reconnect is the delay (BleChannel lines).
 
 **P1.3 Idle battery with the link held**
-- Needs: P0.3, night or 1 h untouched.
-- How: `kit/batthour.sh` with µAh; one hour Wi-Fi link held, one hour Bluetooth only.
+- Needs: P0.3, the phone unplugged and untouched; not on the same hour as P1.2 (copies wake the phone).
+- How: `kit/batthour.sh` with µAh, no probes inside the hour; one hour Wi-Fi link held, one hour Bluetooth only.
 - Test: ≤ 1 %/h of the phone's capacity in each mode; report mAh/h.
 
 **P1.4 Hotspot tile: the unexplained 10 s (R23)**
@@ -273,9 +280,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Needs: owner break A; the owner types their own PIN on the Mac.
 - Test: unlock works, the phone's screen stays dark, relocks when the window closes.
 
-**P1.8 Notification-access box on the real phone (step 5)**
-- Needs: owner turns Ferry's **notification access** off (Settings → Notification access → Ferry off; not "Allow notifications").
-- Test: Ferry's step shows Android's box; one Allow turns access on.
+**P1.8 Notification-access box on the real phone (step 5)** — ✅ done (R5: Android's box + one Allow on the realme).
+- Re-run only if the step changes, or on the second phone inside P1.9.
 
 **P1.9 Fresh install from scratch (never run)**
 - Needs: second phone (D6) so the owner's phone is not unpaired.
@@ -310,6 +316,21 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   Phone Files falls back to the link. Fast lane: 1 GB to the phone, hash identical. 3.9: cut loop for an hour, no decrypt error.
 - If drops continue on the new cable, it is no longer "the cable": open a Ferry bug with the port logs.
 
+**P1.15 Control switch heals itself (CONTINUITY 0.9)**
+- Now: 🟡 the phone reports its switch state and why the app last ended; the Mac reinstalls the same phone app once
+  when the switch is on but the service is not running. Never seen healing on its own.
+- Needs: owner OK (the test turns the control service off on the realme); daytime, phone idle.
+- How: stop the service the way Android does (force-stop from Settings, done by the owner); watch the Mac log for the
+  20 s second look and the reinstall; the phone's service must come back without a tap.
+- Test: service running again ≤ 60 s, 3/3; if the restricted-settings screen appears, record it (sideload only).
+- If it fails: the Mac's "Needs you" line must say exactly what to tap (P5.4), never fail silently.
+
+**P1.16 Clipboard leftovers (CONTINUITY 1.5)**
+- Now: 🟡 a Mac picture pasted inside a phone app, and a file copied on the phone reaching the Mac, never seen.
+- Needs: owner's hand on the phone (≈ 2 min), with a test picture and test file the agent created (no personal content).
+- Test: picture pastes intact in the phone's notes app; a file copied in the phone's Files app arrives on the Mac via
+  the tile, hash identical. Delete both test files by exact name after.
+
 ### Phase 2 — Fix and harden from Phase 1 (nobody, then re-test)
 - **P2.1** Every Phase 1 failure gets a fix with a host test where possible (`ferry-harness` for Mac state machines,
   `android/test/*Test.java` for phone rules), then the same Phase 1 test again on the same device.
@@ -340,8 +361,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 **P3.3 Push wake (FCM via the Worker)** (after P3.1, P3.2; 6 h)
 - How: the Mac asks the Worker "wake my phone" (authenticated as in P3.2); the Worker holds the FCM service-account key
   as a secret and sends a high-priority message with only an opaque token. The phone starts its foreground service,
-  connects to the relay, and shows a short notice ("Connected to your Mac") so FCM keeps treating its wakes as
-  high priority (silent wakes are demoted after 7 days, research report).
+  connects to the relay. Open question for P3.1: FCM demotes high-priority messages that lead to no visible
+  notification (judged over 7 days, research report), but decision 12-06 forbids repeated notifications. First try:
+  the wake updates Ferry's existing ongoing service notification ("Connected to your Mac") instead of posting a new one;
+  measure over 7 days whether wakes stay high priority. If they are demoted, the owner decides between a short visible
+  notice and slower wakes.
 - Test: phone in deep Doze (screen off 30+ min, unplugged), on mobile data: wake → relay link ≤ 10 s, 10/10.
 
 **P3.4 Ladder integration** (8 h)
@@ -366,36 +390,101 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   images) first; a public status line in the README says what happens at the cap.
 - Test: a load script shows the shedding order.
 
-### Phase 4 — Features past parity (after Phase 2; each its own item and test)
-| ID | Feature | How | Test (device named) |
-|---|---|---|---|
-| P4.1 | Universal Control polish (3.17) | scroll on the phone (drag-scroll fallback exists), smoother crossing, works over Wi-Fi as well as the cable HID | owner by hand + logged scroll events, 10/10 |
-| P4.2 | Handoff Mac→phone | "Open on phone" for the Mac's frontmost Safari/Chrome page via the menu and share; phone opens `ACTION_VIEW` through a notification tap (Android blocks background activity starts) | 10/10 pages open |
-| P4.3 | Phone→Mac copy with fewer taps | keep tile and share; add a notification action "Send copy to Mac" that appears for 30 s after a copy is detected while Ferry is in front | 10/10 |
-| P4.4 | Files: resumable across link changes and relay | extend the `.ferry-part-` scheme to resume from the last confirmed offset | cut at 50 % → resume, hash identical |
-| P4.5 | Messages window quality (owner complaint) | owner names what is poor first (owner opens it; agents never read messages) | owner sign-off |
-| P4.6 | Lock when the phone leaves | re-run 1.20 with the rotating Bluetooth token | walk-away 5/5 locks, no false lock in 1 h at the desk |
-| P4.7 | Quick Share both ways | finish the 🟡 path (1.6) | 10/10 from another Android |
-| P4.8 | Wi-Fi password sharing Mac→phone (1.21) | live test with the owner's OK | network saved on the phone |
-| P4.9 | Phone as extra Mac screen ❓D7 | `CGVirtualDisplay` (private) → ScreenCaptureKit → phone decoder; behind a switch, off by default | 30 fps, ≤ 80 ms, survives sleep |
-| P4.10 | Phone mic on the Mac ❓D4 | audio server plug-in + phone mic stream (1.11) | Zoom picks "Ferry Phone Mic" |
+### Phase 4 — Features past parity (after Phase 2)
+
+**P4.1 Universal Control polish (3.17)** — the pointer crossing already exists (1.17, `UniversalControl.swift`).
+- Needs: P2; owner's hands for the feel check.
+- How: (a) scroll: the phone reports whether a scroll moved anything; the drag-scroll fallback (0.4.96) becomes the
+  default where wheel notches move nothing; (b) crossing: no visible jump, pointer appears at the same height within one
+  frame; (c) over Wi-Fi, not only the cable's USB mouse (AOA HID): the accessibility pointer path; (d) a real keyboard
+  typed by hand (never tried).
+- Test: 10/10 crossings both ways, 10/10 scrolls move the page, typing 50 characters without loss, on the cable and Wi-Fi.
+- If it fails: log the event path (`UsbHid.swift` vs gesture path) before changing timing.
+
+**P4.2 Handoff Mac→phone**
+- Needs: P2. How: a menu and share item "Open on phone" for the frontmost browser page on the Mac
+  (`NSWorkspace`/browser scripting, read only the URL); the phone posts a tap-to-open notification (Android blocks
+  background activity starts) that opens `ACTION_VIEW`.
+- Test: 10/10 pages open on the realme and the second phone. If it fails: fall back to sending the link as a clip.
+
+**P4.3 Phone→Mac copy with fewer taps**
+- Needs: P2. How: keep the tile and share; add an action "Send copy to Mac" on Ferry's ongoing notification while
+  Ferry is in front and a copy is detected (Android allows the read only then).
+- Test: 10/10 copies arrive ≤ 2 s. If it fails: the tile stays the path; document it.
+
+**P4.4 Resumable files across link changes and the relay**
+- Needs: P3.4. How: extend the `.ferry-part-` scheme (3.24) to resume from the last confirmed offset instead of
+  re-sending. Test: cut at 50 % on each link pair (cable→Wi-Fi, Wi-Fi→relay), resume, hash identical, 5/5.
+
+**P4.5 Messages window quality (owner complaint)**
+- Needs: owner names what is poor (agents never open messages). How: changes in `MessagesWindow.swift` only after the
+  owner's list. Test: owner sign-off.
+
+**P4.6 Lock when the phone leaves (1.20)**
+- Needs: owner walking away with the phone. How: re-run the BLE distance lock with the rotating token.
+- Test: 5/5 walk-aways lock ≤ 30 s; 0 false locks in 1 h at the desk. If false locks: raise the threshold, never
+  shorten the delay.
+
+**P4.7 Quick Share both ways (1.6)**
+- Needs: another Android with Quick Share (the second phone). Test: 10/10 each way, files identical.
+
+**P4.8 Wi-Fi password sharing Mac→phone (1.21)**
+- Needs: owner OK (adds a network to the phone). Test: Android's "Save network?" pressed, network saved, Mac told.
+
+**P4.9 Phone as extra Mac screen** ❓D7
+- Needs: D7 = yes; Phases 1–3 done. How: `CGVirtualDisplay` (private, 17 symbols present on macOS 27.2) →
+  ScreenCaptureKit → VideoToolbox encode → phone `MediaCodec` decode; behind a switch, off by default.
+- Test: 30 fps, ≤ 80 ms, survives Mac sleep; falls back cleanly if the private API is missing.
+
+**P4.10 Phone mic on the Mac** ❓D4
+- Needs: D4 = yes. How: audio server plug-in installed once with the Mac password + phone mic stream (1.11).
+- Test: a call app on the Mac picks "Ferry Phone Mic"; 10 min without dropouts.
+
+**P4.11 Phone Screen feel (owner: "laggier than before")**
+- Needs: nobody for measurement; owner for the feel check. How: measure fps and frame age on the cable, LAN and private
+  network on the current build with `mirrorsnap`/Mac log; compare with the 72–90 fps of 12-07 (0b); check the frame-rate
+  rule against the real phone (lessons: an emulator-tuned rule once capped it to 15 fps).
+- Test: bars of section 2 on all three links. If it fails: bisect between builds before changing the encoder
+  (realtime priority and repeat-frame are already set in `MirrorService.java`).
+
+**P4.12 Recent Photos (1.22)**
+- Needs: the owner opens it first (agents never look at photos). Test: owner confirms the 24 newest show and one
+  opens on the Mac.
 
 ### Phase 5 — UX: the easiest pair on any Mac and any Android
-Bars are counted on the fresh-install test (P1.9) by a first-time user, and on `ferry-shots` renders.
-- **P5.1 Setup in one checklist:** the phone and the Mac each show one list of what is left, in order, each with why, a
-  "Show me" button that opens the exact screen, and a tick when done (exists in parts: "Needs you" boxes). Bar: ≤ 5 min,
-  0 dead ends, no prompt appears without the line above it explaining it.
-- **P5.2 Every feature one click away** on both main screens (FEATURES-ON-SCREEN is the checklist). Bar: each row
-  reachable in ≤ 1 click; nothing only in a menu except "Share this Mac's Wi-Fi" (owner's trust rule).
-- **P5.3 Plain status:** the Mac status line always names the link ("cable", "Wi-Fi", "Bluetooth", "phone's network",
-  "relay") and what is limited on it ("Phone Screen needs Wi-Fi or the cable"). Bar: no state without text.
-- **P5.4 Errors that say what to do:** every failure message names the action ("Plug the cable back in", "Turn on
-  Bluetooth on the phone"). Bar: grep of user-visible strings has no bare "failed"/"error".
-- **P5.5 Instant feel:** notch island hover ≤ 100 ms, menus open ≤ 100 ms, Phone Screen first frame ≤ 1 s (start note
-  shows before that).
-- **P5.6 Accessibility and screens:** VoiceOver labels on every Mac control; TalkBack labels on the phone; dark mode;
-  13-inch and small phone screens render without clipping (`ferry-shots`, owner review).
-- **P5.7 Owner walkthrough:** the owner judges every screen once; findings go back into P5.1–P5.6.
+Bars are counted on the fresh-install test (P1.9) by a first-time user and on `ferry-shots` renders. Every P5 item
+needs P2 done; agents render screens with `ferry-shots` (never pop windows on the owner's Mac); the owner judges in P5.7.
+
+**P5.1 Setup in one checklist**
+- How: the phone (`MainActivity.java`) and the Mac (`HubWindow.swift`) each show one ordered list of what is left,
+  each line with why, a "Show me" button that opens the exact screen, and a tick when done (exists in parts as the
+  "Needs you" boxes). Every prompt is preceded by its line (check in code what triggers it).
+- Test: fresh install on the second phone: ≤ 5 min to every feature, 0 dead ends, 0 unexplained prompts.
+- If it fails: the step that confused is rewritten first, then re-run with a new person if possible.
+
+**P5.2 Every feature one click away** (FEATURES-ON-SCREEN is the checklist)
+- How: compare the table with `HubWindow.swift` and the phone's tiles. Test: each row reachable in ≤ 1 click; only
+  "Share this Mac's Wi-Fi" stays menu-only (owner's trust rule).
+
+**P5.3 Plain status**
+- How: the Mac status line names the link (cable, Wi-Fi, Bluetooth, phone's network, relay) and what is limited on it.
+- Test: force each link (`door:`, unplug, `privnet:test`); every state shows text.
+
+**P5.4 Errors that say what to do**
+- How: grep every user-visible string in `Sources/` and `android/res/values` for bare "failed"/"error"; rewrite each
+  as an action. Test: grep returns none; each rewritten message seen once in a forced failure.
+
+**P5.5 Instant feel**
+- Bars: notch island hover ≤ 100 ms, menus ≤ 100 ms, Phone Screen first frame ≤ 1 s (start note before that).
+- How: time with the Mac's own logs and `ferry-uitest` (off-screen). If slow: profile before changing.
+
+**P5.6 Accessibility and screen sizes**
+- How: VoiceOver labels on every Mac control, TalkBack labels on the phone, dark mode, 13-inch Mac and small phone.
+- Test: `ferry-shots` renders all; VoiceOver reads every control.
+
+**P5.7 Owner walkthrough**
+- The owner judges every screen once, including the Wired Internet password text (never seen on screen, 0b) and the
+  Mac hub; findings go back into P5.1–P5.6.
 
 ### Phase 6 — Release and keep it healthy
 - **P6.1** Security review: threat model for pairing, keyring, BLE adverts (rotating token), relay tokens, update channel
@@ -420,11 +509,11 @@ Bars are counted on the fresh-install test (P1.9) by a first-time user, and on `
 
 | When | Agent alone | Owner |
 |---|---|---|
-| 12-11 night | P0.1–P0.4; P1.4 code; P1.6 code | **unplug the phone at bedtime (P1.1–P1.3)** |
-| 12-12 Sat | read the night; P1.5; P2 fixes; P3.1 spike if D1 known | **break A ~20 min (P1.7, P1.8, P1.12); decide D1, D6, D8** |
-| 12-13 Sun | — | **plug the C-to-C cable; second-phone block ~45 min (P1.9, P1.11)** |
-| 12-13 night | P1.14 cable rows; P1.1 night 2 | unplug at bedtime |
-| 12-14 → 12-16 | P2 one phone update; P3.2–P3.4 | nights 3–5 |
+| 12-11 night | P0.1, P0.3, P0.4; P1.4 code; P1.6 code | **unplug the phone at bedtime (P1.1 night 1; P1.3 one hour)** |
+| 12-12 Sat | read the night; P1.5; P1.2 (face down 30 min); P2 fixes; P3.1 spike if D1 known | **break A ~15 min (P1.7, P1.15, P1.16); decide D1, D6, D8** |
+| 12-13 Sun | P1.14 cable rows | **plug the C-to-C cable** |
+| 12-13 night | P1.1 night 2 | unplug at bedtime |
+| 12-14 → 12-18 | P2.2 one phone update, then the 5-night count; P3.2–P3.4 | 5 nights unplugged; **second-phone block ~60 min whenever the owner chooses (P1.9, P1.11, P1.12)** |
 | 12-17 → | P3.5–P3.7, Phase 4 by priority, Phase 5 | **owner walkthrough (P5.7)** |
 | release | Phase 6 | **D2, D3** |
 
@@ -447,3 +536,37 @@ Bars are counted on the fresh-install test (P1.9) by a first-time user, and on `
 | second phone (D6) | fresh install, other maker/version, calls and texts partner | to be recorded |
 | Android 13/14/16 emulators | permission flows, keyring | no real radio timing; wipe data for permission tests |
 | MacBook Air, macOS 27.2.1, Apple silicon | the only Mac | no Intel Mac, no second Mac |
+
+## Appendix A — every open row in the older plans, mapped
+| Old row | Plan item |
+|---|---|
+| CONTINUITY 0.6 Bluetooth presence | done for step 1 (ECOSYSTEM step 0); P1.1, P4.6 |
+| 0.7 other brands | P1.11 |
+| 0.8 maker battery killers | P1.1 (3.25 c hint), P1.6 |
+| 0.9 control switch heal | P1.15 |
+| 1.1 control feel; owner "clicks slow" | click timing ✅ (R18–R19); P4.1, P4.11 |
+| 1.3 locked phone, PIN on the Mac | P1.7 |
+| 1.5 clipboard leftovers | P1.16 |
+| 1.6 Quick Share | P4.7 |
+| 1.11 phone mic | P4.10 (D4) |
+| 1.12 calls, 1.14 texts send and codes | P1.12 |
+| 1.15 hotspot | ✅ R23; P1.4 |
+| 1.17 keyboard by hand, 3.17 scroll | P4.1 |
+| 1.20 lock when away | P4.6 |
+| 1.21 Wi-Fi sharing | P4.8 |
+| 1.22 Recent Photos | P4.12 |
+| 0b Wired Internet password text | P5.7 |
+| 0b fast-lane hint path, other brands | P1.14, P1.11 |
+| 0b half-file sweep after a phone crash | P1.14 (needs a crash test the owner allows) |
+| 0b fresh install | P1.9 |
+| 0b "Phone Screen laggier than before" | P4.11 |
+| 0b Messages UI poor | P4.5 |
+| 0b notch hover instant | P5.5 |
+| 3.4, 3.6, 3.9, 3.11b, 3.13, 3.26 | P1.14 |
+| 3.16 click timing | ✅ R18–R19 |
+| 3.25 overnight | P1.1 |
+| ECOSYSTEM step 3 second Mac | not planned: no second Mac exists here |
+| ECOSYSTEM step 6 relay | Phase 3 (D1) |
+| ECOSYSTEM backlog R3 (a)–(c) | P1.13 |
+| Not possible here | Intel Macs, real Android 13–15 phones beyond the second phone (P1.11 covers one) |
+
