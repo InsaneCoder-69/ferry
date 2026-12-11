@@ -174,6 +174,9 @@ public class MainActivity extends Activity {
 
     private void notifBox(View.OnClickListener otherwise) {
         android.companion.CompanionDeviceManager m = Companion.cdm(this);
+        // Android's box is Settings' own window and names Ferry: end the battery pop-up's auto-answer window so the
+        // one switch never taps Allow here. This answer is the person's.
+        FerryInput.expectBatteryUntil = 0;
         try {
             m.requestNotificationAccess(new ComponentName(this, NotifListener.class));
         } catch (Throwable e) {
