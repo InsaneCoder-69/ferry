@@ -47,6 +47,8 @@
     <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
 
     <queries><package android:name="com.android.settings" /><intent><action android:name="android.settings.WIFI_ADD_NETWORKS" /></intent></queries>
+    <!-- P3.6: find UnifiedPush distributor apps (both builds). -->
+    <queries><intent><action android:name="org.unifiedpush.android.distributor.REGISTER" /></intent></queries>
 
     <application android:label="Ferry" android:icon="@drawable/ic_ferry" android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
@@ -117,6 +119,16 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- P3.6: UnifiedPush (both builds; the github build uses it when FCM can't). Exported because distributor
+             apps deliver to it; every broadcast must carry the random token Ferry registered with, or it is ignored. -->
+        <receiver android:name=".UnifiedPushReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+                <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+                <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+                <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
             </intent-filter>
         </receiver>
     </application>

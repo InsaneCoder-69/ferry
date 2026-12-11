@@ -186,6 +186,38 @@ This section covers how the Mac and the phone authenticate to the relay when the
   - A room over its quota, or a connection at 97 %, is closed with code **4429** and the reason `far apart is busy today; nearby works`. The Mac shows the reason as it is and does not retry before the next UTC day, except for wakes.
 - **Where it's written down.** The thresholds and the Meter batching are in `relay/src/policy.js`, and `node relay/test/load.mjs` prints the shedding order.
 
+### Waking the phone (P3.3, P3.6)
+
+The relay can wake a phone whose Ferry process is asleep or dead. It sends a push that carries only `{"t":"wake"}`. There is no content, no room id and nothing about the pair. Both endpoints use the room's Bearer token and `Ferry-Side` header, as above. The code is in `relay/src/push.js` and is checked by `node relay/test/wake.mjs`.
+
+- **`POST /v1/push/<room id>`** stores the phone's push target. Either side may register it. Today the phone sends its token to the Mac in a `push_token` link message (`{"fcm": "...", "up": "..."}`), and the Mac registers that body as it is.
+  - The body is `{"fcm": "<FCM registration token>"}` or `{"up": "<UnifiedPush endpoint>"}`. If both are set, FCM wins. If neither is set, or both are empty, the target is cleared.
+  - Answers: `204`, or `400` with the reason. `DELETE /v1/push/<room id>` also clears the target (`204`).
+  - A UnifiedPush endpoint must be https on the default port, with no user or password, a host name (not an IP address) and no local name (`localhost`, `.local`, `.internal` and the like). It may be at most 2,048 characters. This stops the relay being used to reach private addresses.
+- **`POST /v1/wake/<room id>`** sends the wake.
+  - With FCM: an HTTP v1 data message at high priority with a 60 s TTL. The Worker signs an RS256 JWT with the service-account key (secret `FCM_SA_JSON`) and keeps the OAuth token about 55 min per isolate.
+  - With UnifiedPush: a `POST` of `{"t":"wake"}` to the endpoint, with headers `TTL: 60` and `Urgency: high`. Redirects are not followed.
+  - Answers:
+    - `202` sent;
+    - `404` no target;
+    - `429` busy (the body is the busy reason);
+    - `425` too soon (one wake per room per 5 s; retry in a few seconds, unlike busy);
+    - `501` FCM is not configured on this relay;
+    - `502` the push service refused. If it said the token or endpoint no longer exists (FCM `UNREGISTERED`, UnifiedPush 404 or 410), the room forgets the target.
+
+  The caller never sees the push service's response body.
+- **Free tier.** A push registration and a wake each count as one request (20 units). They also count toward the room's 2,000 a day, and either can be refused as busy (`429`). A wake is in the `wake` class, so it is refused only past 97 % of the account's day.
+- **Phone side** (`android/src/.../Push.java`):
+  - The github build uses FCM when Google Play services is on the phone and the build has Firebase settings (`android/push.properties`). Otherwise it uses UnifiedPush.
+  - The fdroid build has no Google code and uses UnifiedPush only.
+  - A wake calls `LinkService.ensure` and then `LinkService.wakeFromPush(ctx, "fcm"|"unifiedpush")`. A new token or endpoint is stored in the link prefs as `pushToken` or `pushEndpoint`, and then `LinkService.pushTokenChanged` is called.
+- **UnifiedPush connector**, `UnifiedPushReceiver`, written without the library:
+  - Ferry sends `org.unifiedpush.android.distributor.REGISTER` (extras `token`, `application`, `message`) to the saved distributor if it is still installed, otherwise to the first one installed.
+  - It receives `org.unifiedpush.android.connector.NEW_ENDPOINT`, `MESSAGE` (`bytesMessage`, `id`; acknowledged with `MESSAGE_ACK`), `UNREGISTERED` and `REGISTRATION_FAILED`.
+  - Every broadcast must carry the random token Ferry registered with; anything else is ignored. Endpoints that aren't https are refused on the phone as well.
+  - The extra names were written from the public protocol description without the spec at hand. Check them against a real distributor (P3.6 test).
+- **Plaintext wake.** The UnifiedPush wake is not Web Push encrypted. It needs a distributor whose server takes a raw `POST` body, which ntfy does. That's fine because the body is the constant `{"t":"wake"}`.
+
 ## USB control (not on the link)
 
 Mouse and keyboard control goes over the USB cable, not the network: the Mac registers three HID devices on the phone with Android Open Accessory 2.0 (`ACCESSORY_REGISTER_HID` = 54, `SET_HID_REPORT_DESC` = 56, `SEND_HID_EVENT` = 57, `UNREGISTER_HID` = 55): a one-finger touchscreen (absolute 0–32767, the phone's natural orientation), a boot keyboard, and a consumer-control device (Home 0x223, Back 0x224). No phone app, ADB or permission is involved, and MTP keeps working. Ids are random per run: re-registering an id the phone still held wedged this phone's USB stack in testing.

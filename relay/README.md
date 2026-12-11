@@ -48,6 +48,21 @@ The room id and the token are both derived from the pair's pairing secret, each 
 - Every later connection must present a token with the same hash. The comparison runs in constant time. Anything else gets 401.
 - Both sides of a pair use the same token. `Ferry-Side` is only a routing tag and is not authenticated: either side can derive everything the other side can.
 
+## Waking the phone (P3.3, P3.6)
+
+`POST /v1/push/<room>` stores the phone's FCM token or UnifiedPush endpoint. `POST /v1/wake/<room>` sends the phone a push that says only `{"t":"wake"}`. Both use the room's Bearer token. See docs/LINK-PROTOCOL.md, "Waking the phone".
+
+Secret, set once and never in the repo:
+
+```
+npx wrangler secret put FCM_SA_JSON   # paste the whole service-account key file (JSON) of the Firebase project
+```
+
+- The key needs only the Firebase Cloud Messaging API. Create it in Google Cloud under IAM, Service accounts, with the role "Firebase Cloud Messaging API Admin".
+- Without the secret, FCM wakes answer `501`. UnifiedPush wakes still work, because they need no key.
+- The Worker keeps the Google OAuth token in memory for about 55 minutes, so a wake normally costs one call to Google.
+- A deploy-your-own relay (below) can carry data without this secret. Phones on the github build need the project's FCM key to be woken (MASTER-PLAN P3.8); phones using UnifiedPush can be woken by any relay.
+
 ## What the relay can see
 
 - IP addresses, connection times, frame sizes and timing.
@@ -56,7 +71,7 @@ The room id and the token are both derived from the pair's pairing secret, each 
 
 It can drop, delay or replay frames. It can't read or forge them, because the link's session keys seal them and the relay never has those keys.
 
-What it stores: the token hash for each room, and held frames for at most 60 s. What its code logs: frame sizes and outcomes (delivered, held, expired, dropped) and refused logins. The code never prints payloads, room ids, IP addresses, headers or URLs. `wrangler.toml` leaves Cloudflare's own observability logging off. Even so, whoever owns the Cloudflare account can see request metadata, including the path with the room id, through Cloudflare's tools (`wrangler tail`, Logpush).
+What it stores: the token hash for each room, held frames for at most 60 s, and the phone's push target (an FCM token or a UnifiedPush endpoint URL) with the time of the last wake. The push target lets Google, or the distributor's server, link wakes to one phone. They see when the phone is woken, never what for. What its code logs: frame sizes and outcomes (delivered, held, expired, dropped) and refused logins. The code never prints payloads, room ids, IP addresses, headers or URLs. `wrangler.toml` leaves Cloudflare's own observability logging off. Even so, whoever owns the Cloudflare account can see request metadata, including the path with the room id, through Cloudflare's tools (`wrangler tail`, Logpush).
 
 Known limits:
 

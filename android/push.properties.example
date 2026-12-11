@@ -1,0 +1,12 @@
+# Firebase Cloud Messaging settings for the github build (P3.3). Copy to android/push.properties (gitignored) and fill
+# in from your Firebase project's google-services.json. Without push.properties the github build still builds, with
+# FCM off (UnifiedPush is used if a distributor is installed). These are app identifiers, not the server key; the
+# relay's service-account key is a Worker secret (relay/README.md) and never goes in the app.
+# google-services.json: client[0].client_info.mobilesdk_app_id
+app_id=1:000000000000:android:0000000000000000000000
+# client[0].api_key[0].current_key
+api_key=PLACEHOLDER-NOT-A-REAL-KEY
+# project_info.project_id
+project_id=example-ferry-project
+# project_info.project_number
+sender_id=000000000000

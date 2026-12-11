@@ -1,0 +1,5 @@
+    <!-- github build only (P3.9), merged in by build.sh: Firebase Cloud Messaging, from the Firebase AARs' manifests. -->
+    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
+    <permission android:name="io.github.ferry_mtp.ferry.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
+    <uses-permission android:name="io.github.ferry_mtp.ferry.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <queries><package android:name="com.google.android.gms" /></queries>

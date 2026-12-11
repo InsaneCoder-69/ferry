@@ -16,18 +16,31 @@
 // answer "busy:<class>"; a room past its quota (or the account at its last margin) is closed with code 4429 and the
 // reason "far apart is busy today; nearby works", which the Mac shows as it is.
 //
+// Waking the phone (P3.3, P3.6), same Bearer token and Ferry-Side header as the room:
+//   POST   /v1/push/<room id>  body {"fcm": "<FCM token>"} or {"up": "<https UnifiedPush endpoint>"}: store the phone's
+//                              push target (FCM wins if both; neither clears it). 204, or 400 with the reason.
+//   DELETE /v1/push/<room id>  forget it. 204.
+//   POST   /v1/wake/<room id>  send the phone {t: "wake"} by FCM (HTTP v1, high priority; secret FCM_SA_JSON) or by
+//                              a POST to its UnifiedPush endpoint. 202 sent; 404 no target; 429 busy (body = the busy
+//                              reason); 425 too soon (WAKE_MIN_GAP_MS, retry in seconds); 502 the push service refused (target forgotten if
+//                              it said the token/endpoint is gone); 501 FCM not configured. Counted as a "wake" request.
+//
 // Untested: needs an account (owner decision D1). Written against @cloudflare/workers-types, no runtime dependencies.
 
 import {
-  BUSY_CODE, BUSY_REASON, CLASS_MAILBOX, CLASS_NAMES, CONNECT_UNITS, SAVE_EVERY,
+  BUSY_CODE, BUSY_REASON, CLASS_MAILBOX, CLASS_WAKE, CLASS_NAMES, CONNECT_UNITS, SAVE_EVERY,
   LEVEL_TTL_MS, accountEstimate, decide, freshCounters, meterEstimate, roll, seeLevel, shouldReport, utcDay,
 } from "./policy.js";
 import { holdKey, onConnect } from "./hold.js";
+import { WAKE_MIN_GAP_MS, parsePushTarget, parseServiceAccount, sendWake, tokenCache } from "./push.js";
 
 export interface Env {
   ROOMS: DurableObjectNamespace;
   METER: DurableObjectNamespace;
+  FCM_SA_JSON?: string; // secret: Google service-account key for FCM (relay/README.md); absent = FCM wakes off
 }
+
+type PushTarget = { kind: "fcm"; token: string } | { kind: "up"; url: string };
 
 interface Counters {
   day: number; // UTC day number
@@ -51,16 +64,50 @@ const MAX_HELD_BYTES = 256 * 1024; // per waiting side
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    const m = /^\/v1\/room\/([^/]+)$/.exec(url.pathname);
+    const m = /^\/v1\/(room|push|wake)\/([^/]+)$/.exec(url.pathname);
     if (!m) return new Response("ferry relay\n", { status: url.pathname === "/" ? 200 : 404 });
-    if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("websocket only", { status: 426 });
-    const room = m[1];
+    const [, what, room] = m;
     if (!ROOM_RE.test(room)) return new Response("bad room", { status: 400 });
+    if (what === "room" && req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("websocket only", { status: 426 });
+    if (what === "push" && req.method !== "POST" && req.method !== "DELETE") return new Response("POST or DELETE", { status: 405 });
+    if (what === "wake" && req.method !== "POST") return new Response("POST only", { status: 405 });
     const fwd = new Request(req);
     fwd.headers.set("Ferry-Account", String(await accountLevel(env)));
-    return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(fwd);
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    if (what !== "wake") return stub.fetch(fwd);
+    // The room checks the token and the free tier and hands back the target; the send happens here so the OAuth
+    // token is cached once per isolate, not once per room.
+    const r = await stub.fetch(fwd);
+    if (r.status !== 200) return r;
+    const target = (await r.json()) as PushTarget;
+    let sent: { ok: boolean; status: number; gone: boolean };
+    try {
+      sent = await sendWake(target, { fetch: (u: string, i: RequestInit) => fetch(u, i), cache: fcmToken, sa: serviceAccount(env) });
+    } catch (e) {
+      console.log(`relay: wake failed (${target.kind}): ${(e as Error).message}`);
+      return new Response("push failed", { status: 502 });
+    }
+    console.log(`relay: wake ${target.kind} ${sent.status}`);
+    if (sent.gone) {
+      const del = new Request(`https://relay/v1/push/${room}`, { method: "DELETE", headers: req.headers });
+      await stub.fetch(del);
+    }
+    if (sent.ok) return new Response(null, { status: 202 });
+    return new Response(sent.gone ? "push target gone" : "push failed", { status: sent.status === 501 ? 501 : 502 });
   },
 };
+
+// FCM: the service-account key (parsed once per isolate) and its OAuth token (cached ~55 min, src/push.js).
+const fcmToken = tokenCache({ fetch: (u: string, i: RequestInit) => fetch(u, i), subtle: crypto.subtle, now: () => Date.now() });
+let sa: { raw: string; parsed: ReturnType<typeof parseServiceAccount> | null } = { raw: "", parsed: null };
+function serviceAccount(env: Env): ReturnType<typeof parseServiceAccount> | null {
+  if (!env.FCM_SA_JSON) return null;
+  if (sa.raw !== env.FCM_SA_JSON) {
+    try { sa = { raw: env.FCM_SA_JSON, parsed: parseServiceAccount(env.FCM_SA_JSON) }; }
+    catch (e) { console.log(`relay: ${(e as Error).message}`); sa = { raw: env.FCM_SA_JSON, parsed: null }; }
+  }
+  return sa.parsed;
+}
 
 // The Meter's figure, kept in this isolate's memory for LEVEL_TTL_MS (P3.7: reads stay rare and cheap).
 let level = { day: -1, units: 0, at: 0 };
@@ -131,6 +178,10 @@ export class Room {
       return new Response("unauthorized", { status: 401 });
     }
 
+    const path = new URL(req.url).pathname;
+    if (path.startsWith("/v1/push/")) return this.push(req);
+    if (path.startsWith("/v1/wake/")) return this.wake(req);
+
     // One socket per side: a new connection replaces the old one (the side reconnected).
     for (const old of this.ctx.getWebSockets(side)) {
       try { old.close(1000, "replaced"); } catch { /* already closed */ }
@@ -147,6 +198,39 @@ export class Room {
       await this.flush(side, server);
     }
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Stores, replaces or clears the phone's push target ("push" key). Costs a request like any other. */
+  private async push(req: Request): Promise<Response> {
+    const c = seeLevel(await this.count(CONNECT_UNITS), Number(req.headers.get("Ferry-Account")), Date.now());
+    if (decide(CLASS_WAKE, accountEstimate(c), c.frames).action !== "pass") return new Response(BUSY_REASON, { status: 429 });
+    c.frames += 1;
+    if (req.method === "DELETE") { await this.ctx.storage.delete("push"); return new Response(null, { status: 204 }); }
+    const text = await req.text();
+    if (text.length > 8192) return new Response("body too big", { status: 413 });
+    let body: unknown;
+    try { body = JSON.parse(text); } catch { return new Response("body must be JSON", { status: 400 }); }
+    const p = parsePushTarget(body) as { target?: PushTarget | null; error?: string };
+    if (p.error) return new Response(p.error, { status: 400 });
+    if (p.target) await this.ctx.storage.put("push", p.target);
+    else await this.ctx.storage.delete("push");
+    console.log(`relay: push target ${p.target ? p.target.kind : "cleared"}`);
+    return new Response(null, { status: 204 });
+  }
+
+  /** Checks the free tier (a wake is the "wake" class) and the per-room gap, and returns the target to the Worker. */
+  private async wake(req: Request): Promise<Response> {
+    const c = seeLevel(await this.count(CONNECT_UNITS), Number(req.headers.get("Ferry-Account")), Date.now());
+    const d = decide(CLASS_WAKE, accountEstimate(c), c.frames);
+    if (d.action !== "pass") return new Response(BUSY_REASON, { status: 429 });
+    const target = await this.ctx.storage.get<PushTarget>("push");
+    if (!target) return new Response("no push target", { status: 404 });
+    const now = Date.now();
+    const last = (await this.ctx.storage.get<number>("lastWake")) ?? 0;
+    if (now - last < WAKE_MIN_GAP_MS) return new Response("too soon", { status: 425 }); // not "busy": retry in a few seconds
+    await this.ctx.storage.put("lastWake", now);
+    c.frames += 1;
+    return Response.json(target);
   }
 
   async webSocketMessage(ws: WebSocket, msg: string | ArrayBuffer): Promise<void> {
