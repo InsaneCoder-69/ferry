@@ -374,6 +374,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if gateNoted { a.append(("The cable's data connection dropped. Unplug the cable from the Mac and plug it back in; Wi-Fi carries on meanwhile.", nil, nil)) }
         // Owner's decision: phone control is the one switch Ferry asks for, so it is shown until on. Other extras
         // (all-files access) are asked only when used.
+        if session != nil && phoneNeedsReinstall {
+            a.append(("Ferry on the phone can't be updated in place (it was signed with another key). Uninstall it on the phone, then install it again from this Mac, once.", nil, nil))
+        }
         if session != nil && phoneBatteryFlipped {
             a.append(("Android switched Ferry on the phone back to “optimised” battery use (some phones do this after updates), so the Mac can lose the phone while it sleeps. Allow it again.", "Show on Phone", #selector(askPhoneBattery)))
         }
@@ -383,6 +386,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         return a
     }
     @objc func askPhoneInput() { session?.send(["t": "input_setup"]) }
+    /// P0.2: set when the phone refused an update for a key mismatch; no more update tries until the next launch.
+    var phoneNeedsReinstall = false { didSet { if oldValue != phoneNeedsReinstall { rebuildMenu() } } }
     @objc func askPhoneBattery() { session?.send(["t": "battery_setup"]) }
     /// P1.6: the phone was allowed to run in the background once and is "optimised" now.
     var phoneBatteryFlipped = false { didSet { if oldValue != phoneBatteryFlipped { rebuildMenu() } } }
@@ -791,6 +796,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         case "echo_reply":
             if let ts = m["ts"] as? Int { linkLog(String(format: "link round trip: %.1f ms", (Date().timeIntervalSince1970 * 1_000_000 - Double(ts)) / 1000)) }
+        case "update_result":
+            // P0.2: the phone's copy is signed with a different key than the one this Mac carries: no update can
+            // ever install over it. Say what to do once, and stop sending the same update.
+            if m["key"] as? Bool == true {
+                linkLog("phone app: update refused, signed with a different key; asking for one reinstall")
+                phoneNeedsReinstall = true
+                post(id: "reinstall", title: "Reinstall Ferry on \(phoneName) once",
+                     body: "This Mac carries Ferry signed with the project's release key; the phone's copy has the old one, so Android can't update it. Uninstall Ferry on the phone, then install it again from this Mac. Pair once more after.")
+            } else {
+                linkLog("phone app: update failed on the phone (status \(m["status"] as? Int ?? -1))")
+            }
         case "battery_mode":
             let flipped = m["flipped"] as? Bool ?? false
             if flipped != phoneBatteryFlipped {
@@ -1042,7 +1058,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
               FileManager.default.fileExists(atPath: apk.path) else { return }
         linkLog("phone app: version \(version), this Mac carries \(bundled)")
         phoneVersionNow = version; bundledPhoneVersion = bundled
-        guard version < bundled, updateSentFor != version else { return }
+        guard version < bundled, updateSentFor != version, !phoneNeedsReinstall else { return }
         updateSentFor = version
         sendUpdateWhenSettled(apk, tries: 0)
     }

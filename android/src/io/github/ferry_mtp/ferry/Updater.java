@@ -72,8 +72,16 @@ final class Updater {
                                 if (confirm != null) x.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                                 return;
                             }
-                            FerryInput.log("update: " + (st == PackageInstaller.STATUS_SUCCESS ? "installed"
-                                    : "failed " + st + " " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)));
+                            String why = String.valueOf(i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+                            FerryInput.log("update: " + (st == PackageInstaller.STATUS_SUCCESS ? "installed" : "failed " + st + " " + why));
+                            // P0.2: a copy signed with another key (the old test key vs the project's release key) can
+                            // never update in place; tell the Mac so it says "reinstall once" instead of retrying.
+                            if (st != PackageInstaller.STATUS_SUCCESS) {
+                                LinkService ls = LinkService.instance;
+                                boolean key = st == PackageInstaller.STATUS_FAILURE_CONFLICT
+                                        && (why.contains("UPDATE_INCOMPATIBLE") || why.toLowerCase(java.util.Locale.ROOT).contains("signature"));
+                                if (ls != null) ls.send(LinkService.json("update_result").put2("ok", false).put2("status", st).put2("key", key));
+                            }
                             FerryInput.expectInstallUntil = 0;
                             try { x.unregisterReceiver(this); } catch (Exception ignored) { }
                             tmp.delete();
