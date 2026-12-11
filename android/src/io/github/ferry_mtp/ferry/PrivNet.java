@@ -186,6 +186,8 @@ final class PrivNet {
     static void wokeBy(String addr) { peer = addr; }
 
     static void linkStarted(java.net.InetAddress a) {
+        if (on && a != null && peer != null && !a.getHostAddress().equals(peer))
+            main.post(() -> log("a link came from another address while the network is up (not the Mac's wake address)"));
         if (!on || a == null || !a.getHostAddress().equals(peer)) return;
         main.post(() -> { hadSession = true; sessionUp = true; sessionEndedAt = 0; log("the Mac's link is on the private network"); });
     }

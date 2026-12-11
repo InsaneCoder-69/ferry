@@ -66,6 +66,9 @@ final class BleChannel {
     private static String why = "";
     private static final ArrayDeque<byte[]> outQ = new ArrayDeque<>();
     private static final ArrayList<JSONObject> pending = new ArrayList<>();
+    /** The phone's last copy sent over Bluetooth until the Mac's clip_ok says it arrived; sent once more if not. */
+    private static JSONObject unacked;
+    private static boolean resent;
     private static ScanCallback scanCb;
     private static boolean wantOn;
     private static final Runnable idle = BleChannel::idleCheck, scanTimeout = () -> stopScan(true), refreshWant = BleChannel::refreshWant;
@@ -368,6 +371,7 @@ final class BleChannel {
             switch (t) {
                 case "wake": LinkService.reconnect(app, "the Mac asked over Bluetooth"); break;
                 case "clip": case "ring": case "ring_stop": if (s != null) s.onMessage(m); break;
+                case "clip_ok": unacked = null; break;          // the Mac has the phone's copy
                 case "privnet_start": case "privnet_busy": case "privnet_stop": PrivNet.onMessage(app, m, BleChannel::offer); break;   // step 4 over step 2
                 default: FerryInput.log("ble: ignored " + t);
             }
@@ -384,8 +388,25 @@ final class BleChannel {
             if (sealed == null) { FerryInput.log("ble: refused " + t + " over " + BleWire.MAX_MESSAGE + " bytes (it goes when the link is back)"); return; }
             outQ.addAll(BleWire.packets(sealed, packetSize));
             FerryInput.log("ble: out " + t);
+            if (t.equals("clip")) {
+                if (unacked != m) resent = false;
+                unacked = m;
+                h.postDelayed(() -> checkReceipt(m), 3000);
+            }
             touch(); pump();
         } catch (Exception e) { close("seal failed: " + e); }
+    }
+
+    /** No clip_ok 3 s after a copy went out: send it once more (on this channel, or the next one). Main handler. */
+    private static void checkReceipt(JSONObject m) {
+        if (unacked != m || linkUp) return;
+        if (resent) { unacked = null; FerryInput.log("ble: no receipt for the copy after a second try"); return; }
+        resent = true;
+        FerryInput.log("ble: no receipt for the copy in 3 s; sending it again");
+        if (session != null) { transmit(m); return; }
+        pending.removeIf(p -> p.optString("t").equals("clip"));
+        pending.add(m);
+        connect("phone clip again");
     }
 
     private static void pump() {
