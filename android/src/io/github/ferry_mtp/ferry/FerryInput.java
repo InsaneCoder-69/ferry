@@ -273,7 +273,8 @@ public class FerryInput extends AccessibilityService {
     };
 
     private void pullClipSoon() {
-        if (!LinkService.linked() || SystemClock.uptimeMillis() - lastPull < 800) return;
+        // No cable or Wi-Fi link: Bluetooth may still carry the text (same rule as the pull itself).
+        if ((!LinkService.linked() && !BleChannel.usable()) || SystemClock.uptimeMillis() - lastPull < 800) return;
         // Android's own "Copied" popup after Ferry put the Mac's copy on the clipboard: nothing new to send.
         if (SystemClock.uptimeMillis() - LinkService.macClipAt < 2500) return;
         h.removeCallbacks(pull); h.postDelayed(pull, 350);         // let the app finish writing the clipboard
