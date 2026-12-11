@@ -308,7 +308,9 @@ final class BleChannel {
         @Override public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) {
             post(() -> {
                 if (g != gatt) return;
-                if (status != BluetoothGatt.GATT_SUCCESS) { close("subscribe failed " + status); return; }
+                // A stale copy of the Mac's service list (its app restarted and the handles moved) fails here, often with 1,
+                // invalid handle: refresh it once per connection, as for a missing service.
+                if (status != BluetoothGatt.GATT_SUCCESS) { if (!refreshCopy(g, "subscribe failed " + status)) close("subscribe failed " + status); return; }
                 phoneSalt = new byte[BleWire.SALT]; new java.security.SecureRandom().nextBytes(phoneSalt);
                 rx = new BleWire.Reassembler();
                 outQ.add(BleWire.hello(phoneSalt)); pump();
@@ -337,14 +339,18 @@ final class BleChannel {
         }
         // The Mac changes its service every 15 min; Android can keep an old copy of its service list for that address.
         // Once per connection: drop Android's copy and look again (BluetoothGatt.refresh, not public but on every Android).
-        if (!cacheRefreshed) {
-            cacheRefreshed = true;
-            boolean ok = false;
-            try { ok = (Boolean) BluetoothGatt.class.getMethod("refresh").invoke(g); } catch (Throwable ignored) { }
-            FerryInput.log("ble: no Ferry service among " + g.getServices().size() + " services; " + (ok ? "refreshing Android's copy and looking again" : "Android's copy can't be refreshed"));
-            if (ok) { h.postDelayed(() -> { if (g == gatt) g.discoverServices(); }, 300); return; }
-        }
-        close("no Ferry channel on this Mac");
+        if (!refreshCopy(g, "no Ferry service among " + g.getServices().size() + " services")) close("no Ferry channel on this Mac");
+    }
+
+    /** Once per connection: drops Android's copy of the Mac's services and looks again. False if already done or impossible. */
+    private static boolean refreshCopy(BluetoothGatt g, String why) {
+        if (cacheRefreshed) return false;
+        cacheRefreshed = true;
+        boolean ok = false;
+        try { ok = (Boolean) BluetoothGatt.class.getMethod("refresh").invoke(g); } catch (Throwable ignored) { }
+        FerryInput.log("ble: " + why + "; " + (ok ? "refreshing Android's copy and looking again" : "Android's copy can't be refreshed"));
+        if (ok) h.postDelayed(() -> { if (g == gatt) g.discoverServices(); }, 300);
+        return ok;
     }
 
     private static void received(byte[] v) {
