@@ -191,8 +191,12 @@ public class FerryInput extends AccessibilityService {
         pointer(0, 0, 0);
         android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 14, LinkService.accessibilityPage(this),
                 android.app.PendingIntent.FLAG_IMMUTABLE);
-        getSystemService(android.app.NotificationManager.class).notify(PAY_PAUSED,
-                new android.app.Notification.Builder(this, LinkService.CH_EVENTS)
+        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+        // Its own quiet channel: no sound or buzz each time a bank app opens, but visible in the shade.
+        nm.createNotificationChannel(new android.app.NotificationChannel("pay", "Paused for payments",
+                android.app.NotificationManager.IMPORTANCE_LOW));
+        nm.notify(PAY_PAUSED,
+                new android.app.Notification.Builder(this, "pay")
                         .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                         .setContentTitle("Mac control paused so you can pay")
                         .setContentText("When you're done, tap to turn “Ferry: use from Mac” back on")
@@ -200,7 +204,6 @@ public class FerryInput extends AccessibilityService {
                                 + "can control the screen, so Ferry switched its Mac control off. Clipboard, notifications, "
                                 + "files, texts and calls keep working. When you're done paying, tap here and turn "
                                 + "“Ferry: use from Mac” back on."))
-                        .setSilent(true)         // no sound or buzz each time a bank app opens
                         .setContentIntent(pi).setAutoCancel(true).build());
         disableSelf();      // Android takes it out of the enabled list at once; onUnbind tells the Mac
     }
