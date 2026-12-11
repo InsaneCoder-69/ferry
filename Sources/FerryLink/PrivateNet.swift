@@ -195,7 +195,7 @@ final class PrivateNet: NSObject {
     /// link (12-11: Phone Screen's session timed out after ~2 min with nothing logged) shows whether the Mac's Wi-Fi
     /// moved or faded. Names are not logged: "the phone's" or "another".
     private func radioCheck(_ now: Date) {
-        guard joinedAt != nil, [.linking, .running, .lost].contains(m.state), now >= radioNext,
+        guard joinedAt != nil, marker != nil, [.linking, .running, .lost, .ending].contains(m.state), now >= radioNext,
               let i = HotspotJoin.wifiInterface(), let cw = CWWiFiClient.shared().interface(withName: i) else { return }
         radioNext = now.addingTimeInterval(5)
         let ssid = cw.ssid(), rssi = cw.rssiValue()
@@ -204,6 +204,13 @@ final class PrivateNet: NSObject {
         if net != radioNet || weak != radioWeak {
             log("the Mac's Wi-Fi: \(net)\(ssid == nil ? "" : ", rssi \(rssi), \(Int(cw.transmitRate())) Mbit/s")")
             radioNet = net; radioWeak = weak
+        }
+        // Someone picked another Wi-Fi (12-11: twice, the usual one from the menu bar): keep their choice, stop the phone's
+        // network and end the private session now, so the link comes back over the new network in seconds, not after
+        // the ~20 s it takes the dead session to time out. Wi-Fi off or no network is left to the usual grace.
+        if net == "another network" {
+            log("the Mac was moved to another Wi-Fi; ending the round, the link goes that way")
+            apply(m.on(.wifiMoved, now: now))
         }
     }
     private var radioNext = Date.distantPast, radioNet = "", radioWeak = false
@@ -258,6 +265,7 @@ final class PrivateNet: NSObject {
             }
         }
         if !actions.isEmpty { link?.rebuildMenu() }
+        link?.mirror?.onPhoneNet = m.leftHome && [.linking, .running, .lost, .ending].contains(m.state)
     }
 
     private func leave(ssid: String, pass: String) {
