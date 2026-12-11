@@ -152,6 +152,9 @@ final class BleChannel {
                 out = new JSONObject().put("t", "notif").put("key", m.optString("key")).put("app", m.optString("app"))
                         .put("appName", m.optString("appName")).put("title", title.length() > 200 ? title.substring(0, 200) : title);
             } else if (t.equals("clip") || t.equals("clip_ok") || t.equals("ring_state")) out = m;
+            // Step 4's answers when the Mac asked over Bluetooth (no shared Wi-Fi): without them the phone starts its
+            // private network and the Mac never hears where it is (12-11 frozen run: "round ended: noanswer").
+            else if (t.equals("privnet_state") || t.equals("privnet_ready") || t.equals("privnet_fail") || t.equals("privnet_stopped")) out = m;
             else return;
         } catch (Exception e) { return; }
         int n = out.toString().getBytes(StandardCharsets.UTF_8).length;
