@@ -184,19 +184,20 @@ final class HotspotJoin {
                     // Match as a person would: a screen can hide a trailing space, a curly apostrophe or capitals,
                     // so take the exact name, else the one that differs only in those.
                     let key = { (x: String) in x.lowercased().filter { $0.isLetter || $0.isNumber } }
+                    // macOS gives an app one live scan per 10 s (counted from the end of its last one) and answers the rest
+                    // from its cache; another process gets the same cache (12-11, airportd log). So the live slot goes to a
+                    // scan for this very name (a directed probe), and the wildcard one after it reads the cache, which other
+                    // scans on the Mac may have refreshed meanwhile.
                     let ts = Date()
-                    var all = Array((try? cw.scanForNetworks(withName: nil)) ?? [])
+                    var all = Array((try? cw.scanForNetworks(withName: ssid, includeHidden: true)) ?? [])
                     var took = Date().timeIntervalSince(ts)
-                    var scan = String(format: "scan %.1f s, %d networks", took, all.count)
-                    // macOS answers a scan asked within seconds of the last one from its cache (0.0 s), so most
-                    // "not seen" were no look at all (12-11: 2 real scans in 22 s). Then ask for this name directly:
-                    // a directed probe for the phone's network.
-                    if took < 0.5, !all.contains(where: { $0.ssid == ssid }) {
-                        let td = Date()
-                        let named = Array((try? cw.scanForNetworks(withName: ssid, includeHidden: true)) ?? [])
-                        let tookNamed = Date().timeIntervalSince(td)
-                        all += named; took = max(took, tookNamed)
-                        scan += String(format: "; by name %.1f s, %d found", tookNamed, named.count)
+                    var scan = String(format: "by name %.1f s, %d found", took, all.count)
+                    if !all.contains(where: { $0.ssid == ssid }) {
+                        let tw = Date()
+                        let wide = Array((try? cw.scanForNetworks(withName: nil)) ?? [])
+                        let tookWide = Date().timeIntervalSince(tw)
+                        all += wide; took = max(took, tookWide)
+                        scan += String(format: "; all %.1f s, %d networks", tookWide, wide.count)
                     }
                     if let net = all.first(where: { $0.ssid == ssid }) ?? all.first(where: { $0.ssid.map { key($0) == key(ssid) && !key(ssid).isEmpty } == true }) {
                         let ch = net.wlanChannel
