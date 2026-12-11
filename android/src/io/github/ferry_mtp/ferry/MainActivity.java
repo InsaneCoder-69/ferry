@@ -157,8 +157,53 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onResume() { super.onResume(); visible = this; refresh(); discover(); }
-    @Override protected void onPause() { super.onPause(); visible = null; stopDiscover(); }
+    @Override protected void onResume() { super.onResume(); visible = this; notifBoxBack(); refresh(); discover(); }
+
+    // Ecosystem step 5 (owner's choice: no watch profile). With the step 1 association Android offers its own one-tap
+    // box, "Allow notification access for Ferry?", instead of the Settings page. Nothing new is asked for. Android
+    // gives no answer, so Ferry tries it once: no box within 1 s (Android 14 QPR3+ refuses an app installed from a
+    // file that way until restricted settings are allowed), an error, or access still off when the person is back
+    // ("Don't allow", or Android's "denied" box on 15+) all mean: from then on the Settings page, as before.
+    private int pauses;
+    private long notifAskAt;
+
+    /** True when the box will be tried on the next tap of the notification step. */
+    private boolean notifBoxReady() {
+        return !LinkService.prefs(this).getBoolean("notifBoxSpent", false) && Companion.mine(this) != null;
+    }
+
+    private void notifBox(View.OnClickListener otherwise) {
+        android.companion.CompanionDeviceManager m = Companion.cdm(this);
+        try {
+            m.requestNotificationAccess(new ComponentName(this, NotifListener.class));
+        } catch (Throwable e) {
+            FerryInput.log("setup: Android's notification box refused (" + e.getClass().getSimpleName() + "); Settings page instead");
+            LinkService.prefs(this).edit().putBoolean("notifBoxSpent", true).apply();
+            otherwise.onClick(null);
+            return;
+        }
+        FerryInput.log("setup: asked for notification access with Android's box (step 1 association)");
+        notifAskAt = android.os.SystemClock.uptimeMillis();
+        final int before = pauses;
+        getWindow().getDecorView().postDelayed(() -> {
+            if (pauses != before || visible != this) return;
+            notifAskAt = 0;
+            FerryInput.log("setup: Android showed no notification box; Settings page instead");
+            LinkService.prefs(this).edit().putBoolean("notifBoxSpent", true).apply();
+            otherwise.onClick(null);
+        }, 1000);
+    }
+
+    /** Back from Android's box: still off means it was declined or refused, so later taps use the Settings page. */
+    private void notifBoxBack() {
+        if (notifAskAt == 0) return;
+        notifAskAt = 0;
+        boolean on = getSystemService(android.app.NotificationManager.class)
+                .isNotificationListenerAccessGranted(new ComponentName(this, NotifListener.class));
+        FerryInput.log("setup: back from Android's notification box, access " + (on ? "on" : "still off; next tap opens the Settings page"));
+        if (!on) LinkService.prefs(this).edit().putBoolean("notifBoxSpent", true).apply();
+    }
+    @Override protected void onPause() { super.onPause(); visible = null; stopDiscover(); pauses++; }
 
     /** One tap of a greyed-out setup step: try the switch (Android then shows its block), then App info, then the switch. */
     private View.OnClickListener unblock(Runnable open) {
@@ -208,15 +253,17 @@ public class MainActivity extends Activity {
         // separate switch, so it stays a step until Ferry can flip it itself.
         step(FerryInput.on(), "Turn on Ferry (the one switch): Accessibility → Ferry: use from Mac. It lets the Mac use this phone like an iPhone: screen, mouse, hotspot, no prompts" + (FerryInput.on() ? "" : r),
                 restricted && !FerryInput.on() ? unblock(this::openInputSwitch) : v -> openInputSwitch());
-        step(listener, "Mirror notifications to the Mac" + (listener ? "" : r), restricted && !listener ? unblock(openListener)
-                : v -> openListener.run());
+        View.OnClickListener settingsWay = restricted && !listener ? unblock(openListener) : v -> openListener.run();
+        // Android's own box works even while Android 13 greys the switch, so its step skips the restricted walk text.
+        boolean box = !listener && notifBoxReady();
+        step(listener, "Mirror notifications to the Mac" + (listener || box ? "" : r), box ? v -> notifBox(settingsWay) : settingsWay);
         // Owner's trust rule: no trips into Settings for normal use. Staying alive in the background is Android's own
         // one-tap pop-up, asked once by itself after pairing, not a to-do item.
         // Companion association first (ecosystem step 1): with it Android lets Ferry run in the background by itself,
         // so the battery pop-up below is not needed. Offered once, and only when it can work (Bluetooth on, connected).
-        // Order on screen: pairing first, then the setup steps (the one switch and notifications, which may need the
-        // restricted-settings walk), then this offer: never on top of an open setup step.
-        if (FerryInput.on() && listener && Companion.shouldOffer(this)) offerCompanion();
+        // Order: pairing, then the one switch (which may need the restricted-settings walk), then this offer, then
+        // notifications: with the association they are Android's one-tap box instead of the Settings page (step 5).
+        if (FerryInput.on() && Companion.shouldOffer(this)) offerCompanion();
         boolean battery = pm.isIgnoringBatteryOptimizations(getPackageName());
         if (!battery && !Companion.busy && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
             LinkService.prefs(this).edit().putBoolean("batteryAsked", true).apply();
