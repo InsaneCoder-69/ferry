@@ -24,5 +24,10 @@ cp build/base.apk build/unsigned.apk
 KS="$HOME/.android/debug.keystore"
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
     -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --out build/Ferry.apk build/aligned.apk
+# P0.2: a release key is used only when named (never in the repo); else the debug key, so CI keeps working.
+if [ -n "$FERRY_RELEASE_KS" ]; then
+  "$BT/apksigner" sign --ks "$FERRY_RELEASE_KS" --ks-pass env:FERRY_RELEASE_KS_PASS --ks-key-alias "${FERRY_RELEASE_ALIAS:-ferry}" --out build/Ferry.apk build/aligned.apk
+else
+  "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --out build/Ferry.apk build/aligned.apk
+fi
 ls -l build/Ferry.apk
