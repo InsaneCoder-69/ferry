@@ -403,7 +403,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     func probeDone(_ m: [String: Any]) {
         guard (m["probe"] as? Int) == probeSeq else { return }
         let rt = Int(Date().timeIntervalSince(probeSentAt) * 1000)
-        linkLog("mirror click timing: down and up sent 40 ms apart; the phone held the finger \(m["held"] as? Int ?? -1) ms and lifted it \(m["lift"] as? Int ?? -1) ms after the up arrived; down sent → lift reported back \(rt) ms")
+        linkLog("mirror click timing: down and up sent 40 ms apart; the phone held the finger \(m["held"] as? Int ?? -1) ms and lifted it \(m["lift"] as? Int ?? -1) ms after the up arrived (down played \(m["downdone"] as? Int ?? -1) ms after it arrived; up dispatched \(m["upsent"] as? Int ?? -1) ms after it arrived); down sent → lift reported back \(rt) ms")
     }
 
     /// Smoothness probe: a 0.6 s finger swipe across the picture (x0 → x1 at height y), logging frame pacing.
