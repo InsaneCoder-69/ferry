@@ -93,10 +93,10 @@ KC="$HOME/.ferry-signing/ferry-signing.keychain-db"
 if [ -f "$KC" ]; then
     security unlock-keychain -p "$(cat "$HOME/.ferry-signing/keychain-password")" "$KC"
     codesign --force --sign "Ferry Self-Signed" --keychain "$KC" --options runtime --identifier dev.ferrylink.netd "$APP/Contents/Helpers/ferry-netd"
-    codesign --force --sign "Ferry Self-Signed" --keychain "$KC" --options runtime "$APP"
+    codesign --force --sign "Ferry Self-Signed" --keychain "$KC" --options runtime --entitlements scripts/Ferry.entitlements "$APP"
 else
     codesign --force --sign - --options runtime --identifier dev.ferrylink.netd "$APP/Contents/Helpers/ferry-netd"
-    codesign --force --sign - --options runtime "$APP"
+    codesign --force --sign - --options runtime --entitlements scripts/Ferry.entitlements "$APP"
 fi
 codesign --verify --deep --strict "$APP"
 

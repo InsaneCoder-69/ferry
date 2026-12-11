@@ -103,14 +103,25 @@ public final class RelayTransport: LinkTransport {
             parts.append(Data([Self.classMailbox]) + d[off..<end])
             off = end
         } while off < d.endIndex
-        sendParts(t, parts[...], done)
+        // All parts are queued at once, under one lock, in call order: URLSession sends messages in the order they
+        // were queued, so a second send can't land between the parts of a big one (review 12-11 #4).
+        let left = Counter(parts.count)
+        sendLock.withLock {
+            for p in parts {
+                t.send(.data(p)) { [weak self] e in
+                    if let e { self?.fail("send: \(e.localizedDescription)"); if left.finish(failed: true) { done("\(e)") }; return }
+                    if left.finish(failed: false) { done(nil) }
+                }
+            }
+        }
     }
-
-    private func sendParts(_ t: URLSessionWebSocketTask, _ parts: ArraySlice<Data>, _ done: @escaping (String?) -> Void) {
-        guard let first = parts.first else { return done(nil) }
-        t.send(.data(first)) { [weak self] e in
-            if let e { self?.fail("send: \(e.localizedDescription)"); return done("\(e)") }
-            self?.sendParts(t, parts.dropFirst(), done)
+    private let sendLock = NSLock()
+    /** Calls done once: on the first failure or after the last part. */
+    private final class Counter {
+        private let l = NSLock(); private var n: Int; private var over = false
+        init(_ n: Int) { self.n = n }
+        func finish(failed: Bool) -> Bool {
+            l.withLock { if over { return false }; n -= 1; if failed || n == 0 { over = true; return true }; return false }
         }
     }
 

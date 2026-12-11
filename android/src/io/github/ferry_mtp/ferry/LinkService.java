@@ -487,7 +487,8 @@ public class LinkService extends Service implements Link.Listener {
         synchronized (LinkService.class) { keyringInstance = null; }
         Companion.forget(c);
         LinkService s = instance;
-        if (s != null) { Link cur = s.link; if (cur != null) cur.close(); s.setStatus("Not paired. Pair a Mac to use Ferry."); }
+        // Closing a relay link writes a close frame: never on the UI thread (review 12-11 #9).
+        if (s != null) { Link cur = s.link; if (cur != null) new Thread(cur::close, "ferry-forget").start(); s.setStatus("Not paired. Pair a Mac to use Ferry."); }
         FerryInput.log("forgot every Mac (the person's choice)");
     }
 
@@ -746,7 +747,7 @@ public class LinkService extends Service implements Link.Listener {
         BleChannel.link(true);                  // the link carries everything now: Bluetooth closes
         setStatus("Connected to " + l.macName);
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
-                .put2("input", FerryInput.on()).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
+                .put2("input", FerryInput.on()).put2("inputPaused", FerryInput.pausedForPayment(this)).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
                 .put2("companion", Companion.state(this)));
         sendBatteryMode();
         Companion.ensureObserving(this);

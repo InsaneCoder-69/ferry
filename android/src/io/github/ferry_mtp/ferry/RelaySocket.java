@@ -227,7 +227,8 @@ final class RelaySocket extends Socket {
         private final ByteArrayOutputStream buf = new ByteArrayOutputStream();
         @Override public void write(int b) { synchronized (buf) { buf.write(b); } }
         @Override public void write(byte[] b, int off, int len) { synchronized (buf) { buf.write(b, off, len); } }
-        @Override public void flush() throws IOException {
+        // Whole flush under one lock: two writer threads must not reorder bytes (review 12-11 #5).
+        @Override public synchronized void flush() throws IOException {
             byte[] all;
             synchronized (buf) { all = buf.toByteArray(); buf.reset(); }
             for (int off = 0; off < all.length; ) {

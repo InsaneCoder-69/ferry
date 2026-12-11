@@ -781,6 +781,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "info":
             linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
             phoneInput = m["input"] as? Bool ?? false
+            phonePaused = !phoneInput && m["inputPaused"] as? Bool == true      // a pause survives a reconnect (review #3)
             phoneFiles = m["files"] as? Bool
             onFilesChanged?()
             phoneAppOld = m["input"] == nil
