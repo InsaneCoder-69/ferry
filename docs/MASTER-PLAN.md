@@ -184,7 +184,7 @@ Every choice below costs ₹0. Money enters only if sponsors give it, and then o
 | Gate | Chosen path at ₹0 | Paid upgrade, only when sponsored |
 |---|---|---|
 | D1 relay and push | Free Cloudflare account (Workers + Durable Objects free plan) and free Firebase project, created by the owner. The relay code lives in the repo with a one-click "deploy your own" so anyone can run their own copy on their own free account; the project's shared relay only sends wake pushes and carries small items. Apply to Cloudflare's open-source credits (Project Alexandria) once Ferry has users | none needed |
-| D2 distribution | GitHub Releases for both apps (the Mac carries the phone app). F-Droid (free, builds from source; no Google libraries, so its build wakes through UnifiedPush only) and IzzyOnDroid; Obtainium works with GitHub Releases | Google Play, one-time $25 |
+| D2 distribution | GitHub Releases for both apps (the Mac carries the phone app); Google's developer verification needs a free limited account for beta (50 devices) and a one-time $25 verified account before a public release (P6.3a). F-Droid (free, builds from source; no Google libraries, so its build wakes through UnifiedPush only) and IzzyOnDroid; Obtainium works with GitHub Releases | Google Play, one-time $25 |
 | D3 Mac signing | Ad-hoc signed, "Open Anyway" once, with a screenshot guide; `install.sh` from source as the alternative. Homebrew's main cask repo required Gatekeeper-passing apps from September 2026 (suspected: final status unconfirmed), so no official cask; a project tap is possible | Apple Developer Program $99/year (notarization, Homebrew cask) |
 | D8 signing key | A free self-made release key (`keytool`) | none |
 | CI, website, issues | GitHub Actions (standard macOS runners free and unlimited for public repos), GitHub Pages, GitHub Issues | none |
@@ -402,6 +402,22 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - How: the Worker counts requests per day; at 70 % of the free cap it rejects new non-essential frames (clipboard
   images) first; a public status line in the README says what happens at the cap.
 - Test: a load script shows the shedding order.
+- Budget (research report, Cloudflare pricing page 2026-11): 100,000 requests/day per account; incoming WebSocket
+  messages count 20 to 1, outgoing are free. At 10,000 users that is ~10 requests or ~200 incoming messages per user
+  per day: enough for wakes and the occasional far-apart copy, not for mirroring clipboards all day. So: relay only
+  when no local link exists (already the rule), a per-pair daily quota in the Durable Object, and the
+  "deploy your own" path below.
+
+**P3.8 Deploy-your-own relay** (4 h; zero budget, MASTER-PLAN 4.1)
+- How: `relay/README.md` with a "Deploy to Cloudflare" button and a 5-step guide; the Mac app's settings take a relay
+  URL; the wake-push part stays on the project's Worker (it holds the FCM key, which cannot be shared), the data part
+  can be anyone's.
+- Test: a second free Cloudflare account (owner's choice) runs the relay; P3.4's test passes through it.
+
+**P3.9 Two phone builds: with and without Google's push library** (4 h; after P3.1)
+- How: `build.sh` flag: the GitHub build includes the FCM receiver; the F-Droid build leaves it out and wakes only
+  through UnifiedPush (F-Droid forbids non-free libraries). Same source, same features otherwise.
+- Test: both build in localci; the F-Droid build contains no Google classes (`dexdump | grep -c com.google` = 0).
 
 ### Phase 4 — Features past parity (after Phase 2)
 
@@ -504,8 +520,27 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
   (APK carried by the Mac, signature checked). Fix findings before the release.
 - **P6.2** Privacy statement in the README: what never leaves the devices; what the relay and push service can see
   (timing and size, not content).
-- **P6.3** Distribution per D2: GitHub release with both apps; Mac first-run "Open Anyway" steps with screenshots.
+- **P6.3** Distribution per D2: GitHub release with both apps; Mac first-run "Open Anyway" steps with screenshots
+  (System Settings → Privacy & Security → Open Anyway on recent macOS); F-Droid and IzzyOnDroid listings; Obtainium
+  instructions; a project Homebrew tap.
+- **P6.3a Android developer verification (Google).** Since August 2026 Google requires apps installed outside Play on
+  certified Android phones to come from a verified developer: enforced in Brazil, Indonesia, Singapore and Thailand from
+  2026-09-30, worldwide in 2027 (Android Developers blog; India's date not confirmed). Without it, users must enable
+  developer mode, restart and wait one day (the "advanced flow"), which breaks the owner's rule that users never touch
+  Developer options. Paths: (a) free **limited distribution** account (no ID, Google account with 2-Step Verification
+  and a payments profile): up to 50 authorized devices, right for beta testers now; (b) **full account, one-time $25
+  and identity verification**: needed before a public release reaches countries where it is enforced. Needs: owner
+  (accounts and identity are the owner's). Test: a fresh certified phone installs the GitHub APK with no advanced flow.
+- **P6.3b Updates when installed from F-Droid.** F-Droid signs apps it builds with its own key unless the build is
+  reproducible; the Mac's silent updater (APK signed with Ferry's key) would then fail with a signature mismatch.
+  How: the phone reports its signing certificate; the Mac updates only phones signed with Ferry's key and otherwise
+  says "Update Ferry from F-Droid". Better: make the build reproducible so F-Droid ships Ferry's own signature.
+  Test: an F-Droid-signed install gets the message, never a failed install.
 - **P6.4** Notarization per D3.
+- **P6.4a Owner-only accounts, in order of need:** Android Developer Console limited account (beta, free) → Cloudflare
+  and Firebase (Phase 3, free) → GitHub Sponsors with bank and tax details (any time, free) → full Android account ($25,
+  before public release) → Apple Developer Program ($99/year, optional). Each account ties the owner's legal name to
+  the project; the owner decides when.
 - **P6.5** CI on GitHub (`.github/workflows/ci.yml` runs on pushes to main and on pull requests only) gains the
   feature branch and every step of the local CI (phone host tests, harness, size gate).
 - **P6.6** Support matrix in the README: Android 13+ (D5), macOS versions tested, makers tested (from P1.11), known walls (1.4).
