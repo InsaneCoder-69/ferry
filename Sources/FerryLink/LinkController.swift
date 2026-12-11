@@ -1704,10 +1704,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         macBeacon.bleSend(["t": "wake"])
     }
 
-    /// A message from the phone over Bluetooth (MacBeacon allows only clip, clip_ok, notif and ring_state). Ignored
-    /// while the link is up: the link carries everything then.
+    /// A message from the phone over Bluetooth (MacBeacon allows only clip, clip_ok, notif, ring_state and privnet answers).
+    /// The phone writes over Bluetooth only once its own link has been down for a while, so a Wi-Fi session still open
+    /// here is a dead one waiting for its timeout (12-11: the phone's Wi-Fi went off, its privnet_ready came over
+    /// Bluetooth in the same second and was dropped here; the round failed 22 s later). End it and take the message.
+    /// A cable session is trusted: the cable says for itself whether it is there.
     func bleMessage(_ m: [String: Any]) {
-        guard session == nil else { return }
+        if let s = session {
+            if s.transportKind == "usb" { return }
+            linkLog("the phone wrote over Bluetooth (\(m["t"] as? String ?? "?")), so its link is gone: ending the Mac's stale session")
+            s.close("the phone is on Bluetooth; its link is gone")
+        }
         switch m["t"] as? String {
         case "clip":
             handle(m)
