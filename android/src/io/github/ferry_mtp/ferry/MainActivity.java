@@ -535,7 +535,8 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 Intent s = new Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_SUBJECT, "Ferry phone log").putExtra(Intent.EXTRA_TEXT, text);
-                startActivity(Intent.createChooser(s, "Share Ferry's log"));
+                try { startActivity(Intent.createChooser(s, "Share Ferry's log")); }
+                catch (RuntimeException e) { Toast.makeText(this, "The log didn't open in the share sheet. Try again in a minute.", Toast.LENGTH_LONG).show(); }
             });
         }, "log-share").start();
     }

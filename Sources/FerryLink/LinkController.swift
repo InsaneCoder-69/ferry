@@ -2274,7 +2274,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// The phone's own lines are in it too (the phone forwards them while linked); the phone has its own share button.
     func redactedLog() -> String {
         var names = [Host.current().localizedName, NSFullUserName(), NSUserName(), phoneName].compactMap { $0 }
+        names += NSFullUserName().split(separator: " ").map(String.init)      // first and last name on their own too
         names += store.pairs.values.compactMap { $0["name"] }
+        names += family.keyring.list.live.map(\.name)
+        if let h = HotspotJoin.saved()?.ssid { names.append(h) }              // the phone's hotspot (Keychain read: user-started only)
         if privnet.homeName != "your Wi-Fi" { names.append(privnet.homeName) }
         if let w = CWWiFiClient.shared().interface()?.ssid() { names.append(w) }
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"

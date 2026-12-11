@@ -3,7 +3,6 @@ package io.github.ferry_mtp.ferry;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -14,6 +13,12 @@ import java.util.regex.Pattern;
 final class LogRedact {
     private static final String[][] RULES = {
         {"[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "<email>"},
+        {"-?\\d+\\|[\\w.]+\\|-?\\d+\\|[^|\\s]*(?:\\|\\d+)?", "<notification>"},
+        {"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", "<id>"},
+        {"notification from [^(\\n]*\\(", "notification from <app> ("},
+        {"live: [^\\n]*? (started|ended)", "live: <app> $1"},
+        {"(code found in) [\\w.]+", "$1 <app>"},
+        {"(clip to phone: file|half-received file left from before:) [^\\n]*", "$1 <file>"},
         {"(?<![\\w:])(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}(?![\\w:])", "<hw>"},
         {"(?<![\\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:%\\w+)?", "<ip6>"},
         {"(?<![\\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%\\w+)?", "<ip6>"},
@@ -25,6 +30,8 @@ final class LogRedact {
         {"\"[^\"\\n]{0,80}\"", "\"<text>\""},
         {"/Users/[^/\\s]+", "/Users/<user>"},
         {"(?:AndroidShare|DIRECT)[-_][\\w-]+", "<net>"},
+        {"(Could not find network|Connected to|Couldn['\u2019]t join|Joined|back on(?! the Mac's own network)|near match:|saved name as code:) [^(\\n]*", "$1 <net> "},
+        {"leaving [^\\n]* for the phone's network", "leaving <home> for the phone's network"},
     };
     private static final Pattern[] PATTERNS = new Pattern[RULES.length];
     static { for (int i = 0; i < RULES.length; i++) PATTERNS[i] = Pattern.compile(RULES[i][0], Pattern.UNICODE_CHARACTER_CLASS); }
@@ -34,23 +41,25 @@ final class LogRedact {
         List<String> ns = new ArrayList<>();
         for (String n : names) if (n != null && n.trim().length() >= 3 && !ns.contains(n.trim())) ns.add(n.trim());
         ns.sort((a, b) -> b.length() - a.length());
-        for (String n : ns) s = Pattern.compile(Pattern.quote(n), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(s).replaceAll("<name>");
-        for (int i = 0; i < RULES.length; i++) s = PATTERNS[i].matcher(s).replaceAll(Matcher.quoteReplacement(RULES[i][1]));
+        for (String n : ns) s = Pattern.compile("(?<!\\w)" + Pattern.quote(n) + "(?!\\w)",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.UNICODE_CHARACTER_CLASS).matcher(s).replaceAll("<name>");
+        for (int i = 0; i < RULES.length; i++) s = PATTERNS[i].matcher(s).replaceAll(RULES[i][1]);
         return s;
     }
 
-    /** This process's own log lines (an app may read its own; no permission), newest last, at most ~200 KB (the share
-     *  sheet carries it as text, and Android refuses intents near 1 MB). */
+    /** This app's own log lines, newest last: without READ_LOGS, logcat shows an app only its own UID's lines, so no
+     *  --pid filter (that would drop the lines from before a crash or an update restart). At most 100,000 characters:
+     *  the share sheet carries it as text (UTF-16 in the Binder parcel), and Android refuses intents near 1 MB. */
     static String ownLog() {
         StringBuilder b = new StringBuilder();
         try {
-            Process p = new ProcessBuilder("logcat", "-d", "-v", "time", "--pid=" + android.os.Process.myPid()).redirectErrorStream(true).start();
+            Process p = new ProcessBuilder("logcat", "-d", "-v", "time").redirectErrorStream(true).start();
             try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
                 String l;
-                while ((l = r.readLine()) != null) { b.append(l).append('\n'); if (b.length() > 400_000) b.delete(0, b.length() - 200_000); }
+                while ((l = r.readLine()) != null) { b.append(l).append('\n'); if (b.length() > 200_000) b.delete(0, b.length() - 100_000); }
             }
         } catch (Exception e) { b.append("(could not read this phone's log: ").append(e.getClass().getSimpleName()).append(")\n"); }
-        return b.length() > 200_000 ? b.substring(b.length() - 200_000) : b.toString();
+        return b.length() > 100_000 ? b.substring(b.length() - 100_000) : b.toString();
     }
 
     static String header(String version) {

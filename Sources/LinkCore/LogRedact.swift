@@ -8,6 +8,13 @@ import Foundation
 public enum LogRedact {
     static let rules: [(String, String)] = [
         (#"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"#, "<email>"),
+        // Android notification keys (user|package|id|tag|uid: the tag can hold a chat or user id) and the app's name.
+        (#"-?\d+\|[\w.]+\|-?\d+\|[^|\s]*(?:\|\d+)?"#, "<notification>"),
+        (#"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#, "<id>"),
+        (#"notification from [^(\n]*\("#, "notification from <app> ("),
+        (#"live: [^\n]*? (started|ended)"#, "live: <app> $1"),
+        (#"(code found in) [\w.]+"#, "$1 <app>"),
+        (#"(clip to phone: file|half-received file left from before:) [^\n]*"#, "$1 <file>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}(?![\w:])"#, "<hw>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:%\w+)?"#, "<ip6>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%\w+)?"#, "<ip6>"),
@@ -19,18 +26,22 @@ public enum LogRedact {
         (#""[^"\n]{0,80}""#, "\"<text>\""),
         (#"/Users/[^/\s]+"#, "/Users/<user>"),
         (#"(?:AndroidShare|DIRECT)[-_][\w-]+"#, "<net>"),
+        // Wi-Fi names the system tools and the join code print without quotes (same lines as the kit's redact.sed).
+        (#"(Could not find network|Connected to|Couldn['’]t join|Joined|back on(?! the Mac's own network)|near match:|saved name as code:) [^(\n]*"#, "$1 <net> "),
+        (#"leaving [^\n]* for the phone's network"#, "leaving <home> for the phone's network"),
     ]
     static let compiled: [(NSRegularExpression, String)] = rules.map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
 
     /// `names`: strings this device knows are personal (device names, the user's name, Wi-Fi names). Matched as
-    /// plain text, ignoring case, longest first; names shorter than 3 characters are left alone (too likely a word).
+    /// whole words, ignoring case, longest first; names shorter than 3 characters are left alone (too likely a word).
     public static func clean(_ text: String, names: [String] = []) -> String {
         var s = text
         for n in Set(names.map { $0.trimmingCharacters(in: .whitespaces) }).filter({ $0.count >= 3 }).sorted(by: { $0.count > $1.count }) {
-            s = s.replacingOccurrences(of: n, with: "<name>", options: .caseInsensitive)
+            let re = try! NSRegularExpression(pattern: #"(?<!\w)"# + NSRegularExpression.escapedPattern(for: n) + #"(?!\w)"#, options: .caseInsensitive)
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "<name>")
         }
         for (re, with) in compiled {
-            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: NSRegularExpression.escapedTemplate(for: with))
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: with)
         }
         return s
     }
@@ -39,7 +50,17 @@ public enum LogRedact {
     public static let vectors: [(String, [String], String)] = [
         ("2026-12-11T17:03:47Z session open (version 151, 0.4.138)", [], "2026-12-11T17:03:47Z session open (version 151, 0.4.138)"),
         ("paired with Pat's MacBook Air over wifi", ["Pat's MacBook Air"], "paired with <name> over wifi"),
-        ("joining “Home Net 5G” (back on Home Net 5G at 17:05)", ["Home Net 5G"], "joining “<text>” (back on <name> at 17:05)"),
+        ("joining “Home Net 5G”; back on Home Net 5G (17:05)", ["Home Net 5G"], "joining “<text>”; back on <net> (17:05)"),
+        ("hotspot: Could not find network Sam's GT 5G. hsscan: near match: Sam's GT  ch 6", [], "hotspot: Could not find network <net> "),
+        ("privnet: leaving Home Net for the phone's network; back on the Mac's own network 3.1 s after",
+         [], "privnet: leaving <home> for the phone's network; back on the Mac's own network 3.1 s after"),
+        ("Sam’s phone paired; sampling on; SAM left", ["Sam"], "<name>’s phone paired; sampling on; <name> left"),
+        ("notification from Chat App (reply: true); removed on phone: 0|com.example.chat|-27|Ab+C/x9=|10417", [],
+         "notification from <app> (reply: true); removed on phone: <notification>"),
+        ("live: Chat App started; one-time code found in com.example.chat (6 digits); clip to phone: file Photo 2026-12-08.jpg", [],
+         "live: <app> started; one-time code found in <app> (6 digits); clip to phone: file <file>"),
+        ("removed on phone: 0|com.example.chat|1|Zm9v+YmFy/= (device id=431E1492-B709-4A2A-80FC-356F4E1F4707 key=eab01cef", [],
+         "removed on phone: <notification> (device id=<id> key=eab01cef"),
         ("phone at 192.168.1.23:50443, mac fe80::1c2b:3a4d%en0, bssid 12:34:56:78:9a:bc", [],
          "phone at <ip>:50443, mac <ip6>, bssid <hw>"),
         ("sms from +91 98765 43210 and 9876543210, mail a.b@example.com", [], "sms from <number> and <number>, mail <email>"),
