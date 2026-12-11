@@ -87,6 +87,7 @@ public enum PrivNetRules {
         case "disallowed": return "Hotspots are turned off on this phone by its owner or work profile."
         case "no_channel": return "The phone found no free Wi-Fi channel for a private network right now."
         case "noanswer": return "The phone didn't answer the request for its private Wi-Fi."
+        case "moved": return "Your Mac is on the Wi-Fi you picked, so Ferry stopped using the phone's network."
         case "nolink": return "Your Mac joined the phone's private Wi-Fi but couldn't reach Ferry on it."
         case "phonelost": return "The phone went out of reach on its private Wi-Fi."
         case "phonestopped": return "The phone turned its private Wi-Fi off."
@@ -160,6 +161,7 @@ public struct PrivNetMachine {
         case privateSessionUp                        // a link session from the phone's address on its network
         case otherSessionUp                          // a link session some other way (the cable came): the job moves there
         case sessionLost                             // the private session closed
+        case wifiMoved                               // the Mac is on some other Wi-Fi now (its owner picked one): stay there
         case abort(String)                           // privnet:abort, the menu, quit
         case returned(ok: Bool)
         case tick(busy: Bool)                        // about every 0.5 s while active; busy: a job is running on the link
@@ -238,6 +240,10 @@ public struct PrivNetMachine {
             go(.lost, now); return []
         case (.linking, .otherSessionUp), (.running, .otherSessionUp), (.lost, .otherSessionUp), (.ending, .otherSessionUp):
             return home(nil, now)                                       // the job carries on over the cable
+        // 12-11: both "drops" of Phone Screen over the phone's network were the owner picking the usual Wi-Fi from the
+        // menu bar while the Mac was away. Their choice wins: no going back to the phone, and the link moves at once.
+        case (.linking, .wifiMoved), (.running, .wifiMoved), (.lost, .wifiMoved), (.ending, .wifiMoved):
+            return home("moved", now)
         case (.joining, .phoneStopped), (.linking, .phoneStopped), (.running, .phoneStopped), (.lost, .phoneStopped), (.ending, .phoneStopped):
             return home("phonestopped", now, stopPhone: false)
 

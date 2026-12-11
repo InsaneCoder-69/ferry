@@ -507,7 +507,7 @@ test("private network: the lines it shows") {
     check(PrivNetRules.noticeLine(home: nil, wifiOn: true, job: .test).contains("leave its Wi-Fi"), "name hidden: still one plain line")
     check(PrivNetRules.noticeLine(home: "Home", wifiOn: true, job: .screen).contains("while Phone Screen is open"), "screen: no false 'a minute'")
     check(PrivNetRules.noticeLine(home: nil, wifiOn: false, job: .test).contains("turn on Wi-Fi"), "Wi-Fi was off")
-    for w in ["permission", "unsupported", "incompatible", "background", "disallowed", "no_channel", "noanswer", "nolink", "phonelost", "phonestopped", "cap", "nohome", "join:not found", "x"] {
+    for w in ["permission", "unsupported", "incompatible", "background", "disallowed", "no_channel", "noanswer", "nolink", "phonelost", "phonestopped", "moved", "cap", "nohome", "join:not found", "x"] {
         let l = PrivNetRules.failLine(w)
         check(!l.isEmpty && !l.contains("\n") && l.count < 120, "one short line for \(w): \(l)")
     }
@@ -608,6 +608,11 @@ test("private network: every failure goes home") {
 
     p = PN(); p.toRunning()
     check(p.on(.otherSessionUp) == [.stopPhone, .goHome] && p.m.failure == nil, "the cable came: the job moves there, home")
+
+    p = PN(); p.toRunning()
+    check(p.on(.wifiMoved) == [.stopPhone, .goHome] && p.m.failure == "moved", "the owner picked another Wi-Fi: phone stops, no fight")
+    p = PN(); _ = p.on(.start(.test)); _ = p.on(.ready(ssid: "A", pass: "p")); _ = p.run(2.5)
+    check(p.on(.wifiMoved).isEmpty, "still joining: a network change is the join itself, not a move")
 
     p = PN(); p.toRunning()
     check(p.on(.abort("abort")) == [.stopPhone, .goHome] && p.m.failure == "abort", "privnet:abort / the menu: home at once")

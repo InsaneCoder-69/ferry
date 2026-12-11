@@ -246,12 +246,16 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         window?.makeFirstResponder(lockPanel != nil && phoneSecure ? pinField : view)
     }
 
+    /// The Mac left its usual Wi-Fi for the phone's own network: say so where the person is looking, so it doesn't look
+    /// stuck (12-11: the owner twice picked the usual Wi-Fi from the menu bar mid-session, thinking the Mac had lost it).
+    var onPhoneNet = false { didSet { if onPhoneNet != oldValue { updateSubtitle() } } }
+
     private func updateSubtitle() {
         let control = hid.available ? "Mouse and keyboard control the phone"
                     : airControl ? "Mouse and keyboard control the phone over Wi-Fi"
                     : phoneAppOld ? "Update Ferry on your phone to control it: open Ferry-0.3.0.apk in Files → Downloads"
                     : "To control it: on the phone turn on Accessibility → Ferry: use from Mac (one time)"
-        window?.subtitle = phoneState + " · " + control
+        window?.subtitle = (onPhoneNet ? "On the phone's own Wi-Fi until you close this" : phoneState) + " · " + control
     }
 
     // MARK: locked phone
