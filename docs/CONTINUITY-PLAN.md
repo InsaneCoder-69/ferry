@@ -494,7 +494,11 @@ Also verified: Phone Files without all-files access (the phone opens the page it
 - Cable data line lost at 03:01 during the step 4 tests (3.6 again, see the day-run table); needs one re-plug.
 - Two old System keychain items (`AndroidShare_9062`, `AndroidShare_9439`, made by this morning's build) need the owner's admin password to delete.
 
-## 3. Known issues to fix
+## 2s. Frozen run (2026-12-11 10:20–13:35 IST, phone 0.4.132 → 0.4.133, realme + Mac, owner at the desk for one break)
+
+- Freeze 0.4.132 (94dfa95): step 5 box waits 2.5 s, gives up only after two misses in a row. Re-frozen as 0.4.133 (e960784) after the break found that step 4's answers (privnet_ready and friends) were dropped by the Bluetooth allowlists on both sides, so a round asked over Bluetooth always ended "noanswer".
+- Results with times and log lines: docs/ECOSYSTEM-PLAN.md, "Frozen run 0.4.132". Met: versions/keyring, Mac → phone copy over Bluetooth 20/20 + 3/3 on 0.4.133, 6/6 cut runs identical, ring ×2, notifications over Bluetooth. Behind: phone → Mac copy over Bluetooth 2/3 (no receipt), step 4 with the phone's Wi-Fi switched off (backlog). Borderline: battery hour 96 → 95 %. Not run: step 5 box on the realme, the step 4 speed round, Phone Screen 60 fps, click timing, emulators, lid, overnight, real call.
+- Suspected, not yet proven: turning the phone's Wi-Fi off also ended the cable session for 2 s (07:46:17Z "network: lost (the link was up)" → "session ended (usb)").
 - 3.26 🟡 (12-10 15:57) File transfer picked on the phone while the cable link ran, Developer options off: the phone's MTP
   service never answered (not even USB status requests; Device Reset refused) and the Mac's Phone Files retried USB every
   10 s forever. Root cause on the phone unknown (it reported `mtp` without `unlocked`). Mac fix built (67318a5): a USB
