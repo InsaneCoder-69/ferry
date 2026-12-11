@@ -169,7 +169,7 @@ setting so anyone can run their own Worker from the repo; Ferry works fully near
 
 | ID | Question | Recommendation | Blocks |
 |---|---|---|---|
-| D1 | Who owns the relay and push accounts (Cloudflare, Firebase) for a public open-source app? | A project-owned free Cloudflare account and Firebase project (neither asks for a card on the free plan: suspected, check at sign-up); Worker code in the repo so anyone can self-host and point Ferry at it | P3.2–P3.7 |
+| D1 | Who owns the relay and push accounts (Cloudflare, Firebase) for a public open-source app? **Decided 12-11: the owner makes both free accounts (project email); step list kept privately in the kit.** | A project-owned free Cloudflare account and Firebase project (neither asks for a card on the free plan: suspected, check at sign-up); Worker code in the repo so anyone can self-host and point Ferry at it | P3.2–P3.7 |
 | D2 | Distribution: GitHub-only sideload, or also Google Play / F-Droid? | GitHub (the Mac carries and updates the phone app) now; Play later needs the Accessibility declaration video and SMS policy review; F-Droid forbids the FCM library | P6.3, P3.3 design |
 | D3 | Notarize the Mac app ($99/year)? | Decided 12-11: no. The one-line installer avoids "Open Anyway" at ₹0 (4.2 rule 4) | — |
 | D4 | Phone mic as a Mac microphone (audio plug-in, 1.11)? | Later; large, needs the Mac password once | P4.10 |
