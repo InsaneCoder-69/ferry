@@ -41,16 +41,16 @@ public class MainActivity extends Activity {
     /** The Mac's Recent Photos asked for access. */
     private void askPhotosIfAsked(Intent i) {
         if (i != null && i.getBooleanExtra("askPhotos", false) && !RecentPhotos.allowed(this))
-            requestPermissions(new String[]{Manifest.permission.READ_MEDIA_IMAGES}, 6);
+            askPermissions(new String[]{Manifest.permission.READ_MEDIA_IMAGES}, 6);
         String[] want = i == null ? null : i.getStringArrayExtra("askPerms");      // a feature used from the Mac needs these
         if (want != null && !has(want)) {
             Toast.makeText(this, i.getStringExtra("why") != null ? i.getStringExtra("why") : "Allow this for the feature you used", Toast.LENGTH_LONG).show();
-            requestPermissions(want, 8);
+            askPermissions(want, 8);
         }
         if (i != null && i.getBooleanExtra("askSms", false) && !SmsThreads.allowed(this))
             // The whole SMS group at once: Android shows it as one dialog, and RECEIVE_SMS is what brings one-time codes to
             // the Mac on Android 15+, where code notifications reach Ferry with their text hidden.
-            requestPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS,
+            askPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS,
                     Manifest.permission.READ_CONTACTS}, 7);
     }
 
@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         askPhotosIfAsked(getIntent());
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0)
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+            askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         startForegroundService(new Intent(this, LinkService.class));
 
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
@@ -128,6 +128,7 @@ public class MainActivity extends Activity {
         col.addView(extrasHeader);
         extras = new LinearLayout(this); extras.setOrientation(LinearLayout.VERTICAL); col.addView(extras);
         Button lg = button("Share a log for a bug report", v -> shareLog()); lg.setAlpha(0.8f); col.addView(lg);
+        Button fg = button("Forget every Mac (lost or stolen Mac)", v -> confirmForget()); fg.setAlpha(0.8f); col.addView(fg);
 
         ScrollView sv = new ScrollView(this); sv.addView(col);
         // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars.
@@ -299,9 +300,9 @@ public class MainActivity extends Activity {
         step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing directly", v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
         step(has(Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS), "Text messages: codes to the Mac, send texts from it", v ->
-                requestPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, 2));
-        step(has(CallMonitor.permissions()), "Calls: see who's calling, answer or call from the Mac", v -> requestPermissions(CallMonitor.permissions(), 3));
-        step(has(PresenceBeacon.permissions()), "Lock the Mac when you walk away (Bluetooth)", v -> requestPermissions(PresenceBeacon.permissions(), 4));
+                askPermissions(new String[]{Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS}, 2));
+        step(has(CallMonitor.permissions()), "Calls: see who's calling, answer or call from the Mac", v -> askPermissions(CallMonitor.permissions(), 3));
+        step(has(PresenceBeacon.permissions()), "Lock the Mac when you walk away (Bluetooth)", v -> askPermissions(PresenceBeacon.permissions(), 4));
         if (LinkService.isPaired(this) && Companion.cdm(this) != null)
             step(Companion.mine(this) != null, "Reconnect by itself when the Mac is near (Bluetooth on both)", v -> {
                 if (!Companion.bluetoothOn(this)) Toast.makeText(this, "Turn on Bluetooth on this phone first", Toast.LENGTH_LONG).show();
@@ -539,6 +540,19 @@ public class MainActivity extends Activity {
                 catch (RuntimeException e) { Toast.makeText(this, "The log didn't open in the share sheet. Try again in a minute.", Toast.LENGTH_LONG).show(); }
             });
         }, "log-share").start();
+    }
+
+    /** Every permission Ferry asks for goes through here: it arms the helper's auto-Allow for this request only. */
+    private void askPermissions(String[] p, int code) { FerryInput.expectPermission(); requestPermissions(p, code); }
+
+    /** SECURITY.md fix 5: drop trust in every Mac (a lost or stolen Mac), after one confirmation. */
+    private void confirmForget() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Forget every Mac?")
+                .setMessage("This phone stops trusting all your Macs and Ferry devices. Use it if a Mac was lost or stolen. "
+                        + "To use Ferry again, pair with a code from the Mac.")
+                .setPositiveButton("Forget", (d, w) -> { LinkService.forgetAllMacs(this); refresh(); })
+                .setNegativeButton("Cancel", null).show();
     }
 
     private Button button(String s, View.OnClickListener l) {

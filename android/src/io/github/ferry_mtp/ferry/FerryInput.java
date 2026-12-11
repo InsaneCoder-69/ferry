@@ -729,7 +729,8 @@ public class FerryInput extends AccessibilityService {
         for (AccessibilityWindowInfo w : getWindows()) {
             AccessibilityNodeInfo root = w.getRoot();
             if (root == null || !installerPkg(String.valueOf(root.getPackageName()))) continue;
-            if (!mentions(root, "Ferry")) continue;
+            // Only an installer screen naming exactly this app (SECURITY.md fix 2): "Ferry Wallpapers" never qualifies.
+            if (!hasExactText(root, "Ferry")) { if (mentions(root, "Ferry")) log("update: an installer screen mentions Ferry but not as the app name: left alone"); continue; }
             if (justUpdated() && mentions(root, "Installed") && !mentions(root, "Continue installation")) {
                 LinkService.prefs(this).edit().remove("updateAt").apply();
                 boolean ok = performGlobalAction(GLOBAL_ACTION_BACK);
@@ -752,6 +753,10 @@ public class FerryInput extends AccessibilityService {
     }
 
     static volatile long expectBatteryUntil;
+    /** Set just before Ferry itself asks Android for a permission (SECURITY.md fix 1): the auto-Allow answers only
+     *  inside this window, so another app whose name contains "Ferry" never gets a permission from it. */
+    static volatile long expectPermUntil;
+    static void expectPermission() { expectPermUntil = SystemClock.uptimeMillis() + 20_000; }
     /** While Android's notification-access box is up (MainActivity, step 5): no auto-answer touches a Settings window. */
     static volatile long personAnswersUntil;
     private static final String[] ALLOW_IDS = {
@@ -767,7 +772,7 @@ public class FerryInput extends AccessibilityService {
             AccessibilityNodeInfo root = w.getRoot();
             if (root == null) continue;
             String pkg = String.valueOf(root.getPackageName());
-            boolean perm = pkg.contains("permissioncontroller") || pkg.contains("packageinstaller");
+            boolean perm = (pkg.contains("permissioncontroller") || pkg.contains("packageinstaller")) && SystemClock.uptimeMillis() < expectPermUntil;
             if (SystemClock.uptimeMillis() < personAnswersUntil && pkg.contains("settings")) continue;
             boolean battery = SystemClock.uptimeMillis() < expectBatteryUntil && pkg.contains("settings");
             if (!perm && !battery) continue;
@@ -787,6 +792,7 @@ public class FerryInput extends AccessibilityService {
                 boolean ok = selfClick(b);
                 log("allow: answered Ferry's own " + (perm ? "permission" : "battery") + " prompt with \"" + b.getText() + "\": " + ok);
                 if (battery && ok) expectBatteryUntil = 0;
+                if (perm && ok) expectPermUntil = SystemClock.uptimeMillis() + 3_000;   // a request can hold a second box (e.g. SMS, then calls)
                 permTries = 0;
                 return;
             }
@@ -831,6 +837,15 @@ public class FerryInput extends AccessibilityService {
             if (++acceptTries == 3) log("input: screen-share prompt found but no Start button: " + dump(root));
         }
     };
+
+    private static boolean hasExactText(AccessibilityNodeInfo n, String s) {
+        List<AccessibilityNodeInfo> l = n.findAccessibilityNodeInfosByText(s);
+        if (l != null) for (AccessibilityNodeInfo x : l) {
+            CharSequence t = x.getText();
+            if (t != null && t.toString().trim().equals(s)) return true;
+        }
+        return false;
+    }
 
     private static boolean mentions(AccessibilityNodeInfo n, String s) {
         List<AccessibilityNodeInfo> l = n.findAccessibilityNodeInfosByText(s);

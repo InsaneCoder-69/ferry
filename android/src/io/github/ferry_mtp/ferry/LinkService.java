@@ -474,6 +474,21 @@ public class LinkService extends Service implements Link.Listener {
 
     private static Keyring keyringInstance;
     /** This phone's device keyring (identity key + member list, in the "link" prefs); null if the key can't be made. */
+    /** SECURITY.md fix 5: the person drops this phone's trust in every Mac (lost or stolen Mac): the pairing secrets,
+     *  the keyring identity and list, and the companion association. Pairing again with a code starts fresh. */
+    static void forgetAllMacs(Context c) {
+        SharedPreferences p = prefs(c);
+        SharedPreferences.Editor e = p.edit();
+        for (String k : p.getAll().keySet())
+            if (k.equals("lt") || k.startsWith("lt:") || k.startsWith("kr_") || k.equals("macId") || k.equals("macName") || k.equals("host")) e.remove(k);
+        e.commit();
+        synchronized (LinkService.class) { keyringInstance = null; }
+        Companion.forget(c);
+        LinkService s = instance;
+        if (s != null) { Link cur = s.link; if (cur != null) cur.close(); s.setStatus("Not paired. Pair a Mac to use Ferry."); }
+        FerryInput.log("forgot every Mac (the person's choice)");
+    }
+
     static synchronized Keyring keyring(Context c) {
         if (keyringInstance == null) try {
             SharedPreferences p = prefs(c);

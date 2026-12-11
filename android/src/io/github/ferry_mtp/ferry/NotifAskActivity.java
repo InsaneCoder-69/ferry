@@ -14,6 +14,7 @@ public class NotifAskActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == 0) { finish(); return; }
+        FerryInput.expectPermission();          // arms the helper's auto-Allow for this one request (SECURITY.md fix 1)
         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
     }
     @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) {
