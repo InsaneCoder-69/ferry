@@ -506,6 +506,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // then), and not for test runs (FERRY_QUIET: tests must never put a window on the owner's screen).
         let ev = NSAppleEventManager.shared().currentAppleEvent
         setUpLoginItem()
+        watchBrowsers()
         // A login item started by macOS (SMAppService) may arrive without the old login-item Apple event: a fresh launch
         // in the first 15 minutes after boot while the login item is on is that launch (a later click only reactivates).
         let atLogin = (ev?.eventID == kAEOpenApplication && ev?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem)
@@ -800,6 +801,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog("handoff: phone is on \(u.host ?? "a page")")
                 rebuildMenu()
             }
+        case "open_url_result":             // P4.2: the phone opened the page, or showed a notification to open it
+            linkLog("open on phone: " + (m["opened"] as? Bool == true ? "opened on the phone" : "the phone shows a notification to open it"))
         case "echo_reply":
             if let ts = m["ts"] as? Int { linkLog(String(format: "link round trip: %.1f ms", (Date().timeIntervalSince1970 * 1_000_000 - Double(ts)) / 1000)) }
         case "update_result":
@@ -2081,6 +2084,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "beacon:off" { beaconHeldOff = true; macBeacon.stop(); linkLog("mac beacon: held off (test)") }
             else if c == "beacon:on" { beaconHeldOff = false; refreshMacBeacon(allowPrompt: false); linkLog("mac beacon: released (test)") }
             else if c == "battread" { session?.send(["t": "battery_req"]) }     // one precise battery reading (P0.3)
+            else if c == "openurl" { sendPageToPhone(URL(string: "https://example.com/")!, from: "the test hook") }   // P4.2 test
             else if c == "logsave" {        // P6.7 test: the bug-report export, written to a temporary file (never sent anywhere)
                 let path = NSTemporaryDirectory() + "ferry-log-test.txt", text = redactedLog()
                 do { try text.write(toFile: path, atomically: true, encoding: .utf8); linkLog("log export: \(text.split(separator: "\n").count) lines to \(path)") }
@@ -2362,6 +2366,57 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if parts.first == "focus", parts.count > 1 { setPhoneFocus(parts[1] == "on") }
     }
 
+    // MARK: Handoff Mac → phone (P4.2)
+
+    /// Browsers whose front page address Ferry can read (AppleScript, only when the person picks the menu item; macOS
+    /// asks once per browser). Firefox has no scripting for it.
+    static let browsers: [String: (name: String, script: String)] = {
+        func chromeLike(_ id: String) -> String { "tell application id \"\(id)\" to return URL of active tab of front window" }
+        return ["com.apple.Safari": ("Safari", "tell application id \"com.apple.Safari\" to return URL of front document"),
+                "com.google.Chrome": ("Chrome", chromeLike("com.google.Chrome")),
+                "com.brave.Browser": ("Brave", chromeLike("com.brave.Browser")),
+                "com.microsoft.edgemac": ("Edge", chromeLike("com.microsoft.edgemac")),
+                "com.vivaldi.Vivaldi": ("Vivaldi", chromeLike("com.vivaldi.Vivaldi")),
+                "company.thebrowser.Browser": ("Arc", chromeLike("company.thebrowser.Browser"))]
+    }()
+    /// The browser the person used last (the menu bar menu does not take focus, but a window of Ferry's might).
+    var lastBrowserId: String?
+    func watchBrowsers() {
+        if let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, Self.browsers[id] != nil { lastBrowserId = id }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let id = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier,
+                  Self.browsers[id] != nil, self?.lastBrowserId != id else { return }
+            self?.lastBrowserId = id; self?.rebuildMenu()
+        }
+    }
+
+    @objc func openPageOnPhone() {
+        guard let id = lastBrowserId, let b = Self.browsers[id] else { return }
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: id).first != nil else {
+            post(id: "handoff", title: "\(b.name) isn't open", body: "Open the page in \(b.name), then choose Open on Phone again."); return
+        }
+        var err: NSDictionary?
+        let got = NSAppleScript(source: b.script)?.executeAndReturnError(&err).stringValue
+        guard let s = got, let u = URL(string: s), ["http", "https"].contains(u.scheme?.lowercased() ?? "") else {
+            let denied = (err?[NSAppleScript.errorNumber] as? Int) == -1743
+            linkLog("open on phone: no page from \(b.name)" + (denied ? " (not allowed)" : err.map { " (\($0[NSAppleScript.errorNumber] ?? "?"))" } ?? ""))
+            post(id: "handoff", title: denied ? "Ferry can't see \(b.name)'s page" : "No web page in \(b.name)",
+                 body: denied ? "Allow Ferry in System Settings → Privacy & Security → Automation → \(b.name), then try again."
+                              : "Open a web page in \(b.name)'s front window, then choose Open on Phone again.")
+            if denied, let a = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") { NSWorkspace.shared.open(a) }
+            return
+        }
+        sendPageToPhone(u, from: b.name)
+    }
+
+    func sendPageToPhone(_ u: URL, from: String) {
+        guard let s = session else {
+            post(id: "handoff", title: "Phone not connected", body: "Ferry sends the page when your phone is linked again: open Ferry on the phone."); return
+        }
+        s.send(["t": "open_url", "url": u.absoluteString])
+        linkLog("open on phone: sent a page from \(from)")      // never the address
+    }
+
     /// Handoff: the last page the phone's browser showed, and when.
     var phonePage: (url: URL, at: Date)?
     @objc func openPhonePage() {
@@ -2390,6 +2445,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 i.image = NSImage(systemSymbolName: l.clock ? "timer" : (l.max > 0 ? "chart.bar.fill" : "dot.radiowaves.left.and.right"), accessibilityDescription: nil)
                 m.addItem(i)
             } }
+        }
+        if on, let id = lastBrowserId, let b = Self.browsers[id] {
+            let o = NSMenuItem(title: "Open \(b.name) Page on Phone", action: #selector(openPageOnPhone), keyEquivalent: "")
+            o.target = self; o.toolTip = "Sends the page in \(b.name)'s front window to your phone and opens it there. Ferry reads only the address, only when you choose this."
+            o.image = NSImage(systemSymbolName: "iphone.and.arrow.forward", accessibilityDescription: nil)
+            m.addItem(o)
         }
         if on, let p = phonePage, Date().timeIntervalSince(p.at) < 30 * 60 {
             let host = (p.url.host ?? p.url.absoluteString).replacingOccurrences(of: "www.", with: "")

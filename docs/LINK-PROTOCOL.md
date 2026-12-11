@@ -55,6 +55,8 @@ The plaintext's first byte is its type:
 | `battery_setup` | Mac→phone | none: the phone opens Android's battery pop-up (and posts a tap-to-open notice when Android blocks the start) |
 | `update_result` | phone→Mac | `ok` false, `status` (PackageInstaller status), `key` (true when the update was refused because the installed copy has another signing key: the Mac asks for one reinstall) |
 | `battery_req` | Mac→phone | none: the phone answers with one `battery` message now (battery hour, test hook `battread`) |
+| `open_url` | Mac→phone | `url` (http/https only): the page in the Mac's front browser (P4.2, menu "Open … Page on Phone", test hook `openurl` sends example.com); the phone opens it, or posts a tap-to-open notification |
+| `open_url_result` | phone→Mac | `opened`: true when the browser opened, false when only the notification could |
 | `clip` | both | `text` |
 | `notif` | phone→Mac | `key`, `app`, `appName`, `title`, `text`, `reply` (bool) |
 | `notif_rm` | phone→Mac | `key` |

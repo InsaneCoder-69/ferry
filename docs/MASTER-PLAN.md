@@ -510,7 +510,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: 10/10 crossings both ways, 10/10 scrolls move the page, typing 50 characters without loss, on the cable and Wi-Fi.
 - If it fails: log the event path (`UsbHid.swift` vs gesture path) before changing timing.
 
-**P4.2 Handoff Mac→phone**
+**P4.2 Handoff Mac→phone** — 🟡 built 12-11 night: menu "Open <browser> Page on Phone" for the browser used last
+  (Safari, Chrome, Brave, Edge, Vivaldi, Arc; AppleScript reads only the address, only on the click; macOS asks once
+  per browser), `open_url` → phone opens it via the background-open path or a tap-to-open notification; addresses
+  never logged; hook `openurl`. Left: the 10/10 test (realme tonight, second phone later).
 - Needs: P2. How: a menu and share item "Open on phone" for the frontmost browser page on the Mac
   (`NSWorkspace`/browser scripting, read only the URL); the phone posts a tap-to-open notification (Android blocks
   background activity starts) that opens `ACTION_VIEW`.

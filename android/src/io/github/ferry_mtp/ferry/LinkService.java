@@ -969,6 +969,13 @@ public class LinkService extends Service implements Link.Listener {
                 if (a.startsWith("android.settings.")) main.post(() -> openFromBackground(new Intent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), 106));
                 break;
             }
+            case "open_url": {                          // P4.2: a page from the Mac's browser (web addresses only)
+                Uri u = Uri.parse(m.optString("url", ""));
+                String sch = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.ROOT);
+                if (!sch.equals("http") && !sch.equals("https")) { FerryInput.log("open url: refused (not a web address)"); break; }
+                main.post(() -> openUrl(u));
+                break;
+            }
             case "show_app": main.post(() -> openFromBackground(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT), 105)); break;
             case "privnet_start": case "privnet_busy": case "privnet_stop": PrivNet.onMessage(this, m, this::sendObj); break;     // step 4
             case "hotspot_stop": main.post(() -> {        // the Mac is done with the hotspot
@@ -1315,6 +1322,22 @@ public class LinkService extends Service implements Link.Listener {
     }
     /** Pure rule, host-tested: a flip is "was allowed at some point, optimised now". */
     static boolean batteryFlipped(boolean seenAllowed, boolean allowedNow) { return seenAllowed && !allowedNow; }
+    static final int OPEN_URL = 113;
+    /** P4.2: open the Mac's page in the phone's browser; where Android forbids that from the background, a notification
+     *  opens it with one tap. The address is never logged. */
+    private void openUrl(Uri u) {
+        Intent go = new Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getSystemService(NotificationManager.class).notify(OPEN_URL, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setContentTitle("Open the page from " + prefs(this).getString("macName", "your Mac"))
+                .setContentText(u.getHost() == null ? "Tap to open" : u.getHost())
+                .setContentIntent(PendingIntent.getActivity(this, OPEN_URL, go, PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true).build());
+        boolean opened = openFromBackground(go, OPEN_URL);
+        FerryInput.log("open url: " + (opened ? "opened in the browser" : "notification to open it"));
+        send(json("open_url_result").put2("opened", opened));
+    }
+
     private void openBatterySetup() {
         Intent go = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + getPackageName()))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
