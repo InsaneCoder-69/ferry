@@ -123,8 +123,48 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         }
         if usbHidAllowed() { hid.ensure() }
         updateSubtitle()
+        // Only a real wait gets the note: a warm start shows the picture in ~0.3 s, and a flash would be noise.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.lockPanel == nil else { return }
+            self.startNote("Starting your phone's screen…")
+        }
     }
     required init?(coder: NSCoder) { nil }
+
+    // MARK: before the first picture
+
+    /// Until the first frame the window would be a plain black box for a second or more (Android starts a new screen
+    /// share each time, and over the phone's own network the Mac first has to join it): say what is happening instead.
+    private var startPanel: NSVisualEffectView?
+    private var startLabel: NSTextField?
+    func startNote(_ title: String, detail: String = "Android starts a fresh screen share every time Phone Screen opens. Ferry accepts it for you; the picture appears in a moment.") {
+        guard framesShown == 0 else { return }
+        if let l = startLabel { l.attributedStringValue = Self.noteText(title, detail); return }
+        let p = NSVisualEffectView()
+        p.material = .hudWindow; p.blendingMode = .withinWindow; p.state = .active
+        p.wantsLayer = true; p.layer?.cornerRadius = 14
+        p.translatesAutoresizingMaskIntoConstraints = false
+        let spin = NSProgressIndicator(); spin.style = .spinning; spin.controlSize = .small; spin.startAnimation(nil)
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.attributedStringValue = Self.noteText(title, detail)
+        let st = NSStackView(views: [spin, label])
+        st.orientation = .vertical; st.spacing = 10; st.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        st.translatesAutoresizingMaskIntoConstraints = false
+        p.addSubview(st)
+        NSLayoutConstraint.activate([st.leadingAnchor.constraint(equalTo: p.leadingAnchor), st.trailingAnchor.constraint(equalTo: p.trailingAnchor),
+                                     st.topAnchor.constraint(equalTo: p.topAnchor), st.bottomAnchor.constraint(equalTo: p.bottomAnchor),
+                                     label.widthAnchor.constraint(equalToConstant: 230)])
+        view.addSubview(p)
+        NSLayoutConstraint.activate([p.centerXAnchor.constraint(equalTo: view.centerXAnchor), p.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
+        startPanel = p; startLabel = label
+    }
+    private func endStartNote() { startPanel?.removeFromSuperview(); startPanel = nil; startLabel = nil }
+    private static func noteText(_ title: String, _ detail: String) -> NSAttributedString {
+        let c = NSMutableParagraphStyle(); c.alignment = .center
+        let t = NSMutableAttributedString(string: title + "\n", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: c])
+        t.append(NSAttributedString(string: detail, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.white.withAlphaComponent(0.75), .paragraphStyle: c]))
+        return t
+    }
 
     private func addButtons(_ win: NSWindow) {
         let stack = NSStackView()
@@ -244,6 +284,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             window?.makeFirstResponder(view)
             return
         }
+        endStartNote()                                   // the PIN box says what's going on instead
         if lockPanel == nil {
             let p = NSVisualEffectView()
             p.material = .hudWindow; p.blendingMode = .withinWindow; p.state = .active
@@ -441,6 +482,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         if let p = snapshotPath, flags & 2 != 0, let f = feed.format { snapshotPath = nil; MirrorSnapshot.write(sb, format: f, to: p) }
         view.display.enqueue(sb)
         framesShown += 1
+        if startPanel != nil { endStartNote() }
     }
 
     private func askKey() {
