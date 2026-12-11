@@ -165,6 +165,24 @@ This section covers how the Mac and the phone authenticate to the relay when the
 - What the relay sees: IP addresses, timing, frame sizes, the room id, and the token while it is in transit (inside TLS). Frames are already sealed with the link's session keys. The relay can drop, delay or replay them, but it can't read or forge them. It logs only sizes and outcomes.
 - Test vectors (fake secrets) are in `RelayToken.vectors` (Sources/LinkCore/RelayToken.swift). ferry-harness checks them, and so does android/test/RelayTokenTest.java. For LT = bytes 0x01…0x20: room `5169cd916fcd63e48ab30629b087f79e`, token `7b7eb3ff348eed81b75ffeb60b125c8d6063125cb53202d8e9a0ed10ebebea07`.
 
+### Relay frames and the free tier (P3.7)
+
+- **Frame.** Each WebSocket message is binary: `class(1) ‖ sealed link frame`. The relay forwards it whole, and the receiver drops the class byte before opening the frame.
+- **Classes:**
+  - `0` wake and link control (hello, close);
+  - `1` address exchange for the direct path (P3.5);
+  - `2` mailbox item (clipboard text, a notification, a text reply).
+
+  Any other value closes the socket with 1003. A message shorter than 2 bytes or longer than 64 KB is refused.
+- **The class byte is cleartext and not authenticated.** Only the two members of a pair can send into their room, so mislabelling only spends their own quota. The receiver should still reject a frame whose sealed message type doesn't match its class (P3.4).
+- **Holding.** A class 0 or class 2 frame for an absent side is held for up to 60 s. A class 1 frame is dropped, because an address is only useful live.
+- **Shedding.** The relay counts in 1/20 of a Cloudflare request: a connection is 20, an incoming message is 1. The count resets at 00:00 UTC.
+  - A room may send 2,000 frames a day.
+  - Of the account's 100,000 requests a day, past 70 % class 2 is refused, past 85 % class 1 too, and past 97 % connections and wakes as well.
+  - A refused frame gets the text message `busy:<wake|address|mailbox>` and the socket stays open.
+  - A room over its quota, or a connection at 97 %, is closed with code **4429** and the reason `far apart is busy today; nearby works`. The Mac shows the reason as it is and does not retry before the next UTC day, except for wakes.
+- **Where it's written down.** The thresholds and the Meter batching are in `relay/src/policy.js`, and `node relay/test/load.mjs` prints the shedding order.
+
 ## USB control (not on the link)
 
 Mouse and keyboard control goes over the USB cable, not the network: the Mac registers three HID devices on the phone with Android Open Accessory 2.0 (`ACCESSORY_REGISTER_HID` = 54, `SET_HID_REPORT_DESC` = 56, `SEND_HID_EVENT` = 57, `UNREGISTER_HID` = 55): a one-finger touchscreen (absolute 0–32767, the phone's natural orientation), a boot keyboard, and a consumer-control device (Home 0x223, Back 0x224). No phone app, ADB or permission is involved, and MTP keeps working. Ids are random per run: re-registering an id the phone still held wedged this phone's USB stack in testing.

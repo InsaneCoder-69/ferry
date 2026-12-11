@@ -1,0 +1,120 @@
+# Releasing Ferry (P6.8) and the watch list (P6.9)
+
+This is the checklist for every release, and the list of platform changes to check at each new macOS or Android release. Each step says where in the repo it happens.
+
+## Release checklist
+
+### 1. Bump the version on both sides
+
+- **Phone:** in `android/AndroidManifest.xml`, raise `android:versionCode` by 1 and set `android:versionName`, for example `0.5.0`.
+  - The Mac compares the phone's version code with the one it carries (`phone-version.txt`, written by `scripts/bundle.sh` from this manifest). It updates the phone only when its own number is higher, so **a release that forgets the versionCode never reaches phones**.
+- **Mac:** `scripts/bundle.sh` takes the version from the environment and writes it to the app's Info.plist as `CFBundleShortVersionString`. Example: `VERSION=0.5.0 scripts/bundle.sh`. Without `VERSION` it falls back to `1.0.0`.
+  - `CFBundleVersion` is fixed at `1` in `scripts/bundle.sh`. That is harmless today, because nothing reads it. If Sparkle or another updater is ever added, make it the build number.
+- Use the same version on both sides.
+- Update any version or size numbers in `README.md` that changed.
+
+### 2. Run the full local CI
+
+- Run `kit/localci.sh` (the maintainers' private kit, beside the repo). It covers:
+  - the phone build with every host test (the Mac's shared vectors);
+  - the Swift release build;
+  - `mtpkit-selftest` and `ferry-harness`;
+  - the bundle and the size gate (Ferry.app under 5 MB).
+- Without the kit, run what CI runs (`.github/workflows/ci.yml`): `swift build -c release`, `swift run -c release mtpkit-selftest`, `swift run -c release ferry-harness`, `scripts/bundle.sh`, and `android/build.sh`.
+- Also run `node relay/test/load.mjs` when `relay/` changed.
+- The latest GitHub CI run on the release commit must be green.
+
+### 3. Sign the phone app with the release key, never the debug key
+
+- `android/build.sh` signs with the release key only when these are set:
+  - `FERRY_RELEASE_KS` (the keystore file);
+  - `FERRY_RELEASE_KS_PASS` (its password, from the environment, never typed into a file);
+  - `FERRY_RELEASE_ALIAS` (default `ferry`).
+- Otherwise it signs with `~/.android/debug.keystore`. That is fine for CI and development, but **never for a release**. Anyone holding that key can sign an update a phone accepts silently (docs/SECURITY.md, finding 6).
+- The maintainers' `kit/release-build.sh` sets these from the Keychain. The key file stays outside the repo, with an offline backup.
+- `scripts/bundle.sh` rebuilds the APK only when phone sources are newer than `android/build/Ferry.apk`. So build the signed APK first, with the variables set, and then bundle:
+
+```bash
+rm -f android/build/Ferry.apk
+FERRY_RELEASE_KS=… FERRY_RELEASE_KS_PASS=… android/build.sh
+VERSION=0.5.0 scripts/bundle.sh            # copies that APK into Ferry.app
+```
+
+- Check the signer of both copies: `android/build/Ferry.apk` and `build/Ferry.app/Contents/Resources/Ferry.apk`. Run `apksigner verify --print-certs` (in build-tools 36.0.0) on each. The SHA-256 digest must be the release certificate's, and the owner must be anything but `CN=Android Debug`.
+- **Mac signature:** `scripts/bundle.sh` signs with "Ferry Self-Signed" when `~/.ferry-signing/` exists (`scripts/make-signing-identity.sh`), and ad hoc otherwise.
+  - A release must use the self-signed identity, so macOS privacy grants survive updates and the root helper checks the certificate rather than the path (SECURITY.md, finding 8).
+  - Check with `codesign -dv build/Ferry.app 2>&1 | grep Authority`. It must show "Ferry Self-Signed".
+- **First release with the release key:** phones that run a debug-signed build can't update in place. The phone reports `update_result` with `key: true`, and the Mac asks for one reinstall. Say so in the release notes.
+- **CI guard (to add):** on tag builds, fail if the APK is debug-signed. Add a step after the phone build in `.github/workflows/ci.yml`:
+
+```yaml
+      - name: Release APK must not be debug-signed
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs android/build/Ferry.apk > certs.txt
+          ! grep -q "CN=Android Debug" certs.txt
+```
+
+  CI has no release key, so this step fails every tag build until signed builds are made outside CI. That is intended: release APKs are built locally (step 3) and attached by hand.
+
+### 4. Test a fresh install
+
+Use a Mac account that never ran Ferry (a new macOS user is enough) and a phone or emulator without Ferry (wipe the emulator's data). Check that:
+
+- The one-line installer installs the new build. Run it after the release is published (step 7). `xattr -l /Applications/Ferry.app` shows no `com.apple.quarantine`, and the app opens without "Open Anyway". This is suspected until it has been seen (MASTER-PLAN P6.3).
+- The browser path works: download `Ferry.zip`, see the "Open Anyway" steps work as the README describes.
+- The phone install works: open `Ferry.apk`, allow installs from that app, then, on Android 13+, use "Allow restricted settings" in App info before turning on "Ferry: use from Mac".
+- Pairing with the code works, and each main feature works once: clipboard both ways, a notification with reply, a file both ways, Phone Screen.
+- If the phone is in a country where Google's developer verification is enforced, follow P6.3a (the "advanced flow") and log the result.
+
+### 5. Test an upgrade from the previous release
+
+1. Install the previous release on both sides and pair them.
+2. Install the new Mac app over it, with the one-line installer.
+3. Check that the pairing is kept, with no new code.
+4. Check that the Mac updates the phone by itself: the phone log shows `update: installed`, and the Mac shows no "reinstall once" notice. The exception is the first release with the release key (see step 3).
+5. Check that the macOS permissions are kept (Local Network, Bluetooth, Accessibility), which needs the same self-signed certificate as before.
+6. Check that the phone's Accessibility switch and notification access are still on after its self-update.
+
+### 6. Tag
+
+`git tag -a v0.5.0 -m "Ferry 0.5.0"` on the tested commit, pushed after the tests above pass (MASTER-PLAN push rules).
+
+### 7. Publish the GitHub release with both apps
+
+- **The Mac app as `Ferry.zip`:** `ditto -c -k --keepParent build/Ferry.app Ferry.zip`.
+  - The name matters: `install.sh` downloads `releases/latest/download/Ferry.zip`. The `link-preview-1` release used `Ferry-mac.zip`, which the installer can't find.
+- **The phone app as `Ferry.apk`**, the release-signed copy.
+- **Release notes:** what changed, the minimum versions (macOS 13, Android 13), the reinstall note if the signing key changed, and the SHA-256 of both files (`shasum -a 256`).
+- **Mark it "latest"**, so the one-line installer and the README badge pick it up.
+
+### 8. Check `install.sh` against the published release
+
+1. Run `curl -fsSL https://raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.sh | bash` on a Mac.
+2. Check that the installed version is the new one: `defaults read /Applications/Ferry.app/Contents/Info.plist CFBundleShortVersionString`.
+3. Check that its `codesign --verify --strict` passed, since the script prints an error otherwise.
+4. Check that the README's install links point at the new release.
+
+### 9. Relay (once D1 exists)
+
+If `relay/` changed, deploy the project's Worker (`npx wrangler deploy` from `relay/`), and check that the logs show sizes only.
+
+## Watch list at every macOS and Android release (P6.9)
+
+Check each item at every new macOS (including betas, from WWDC in June) and every new Android version (developer previews and the yearly release). Record the result in MASTER-PLAN with the date and the version.
+
+| Watch | Why it matters | How to check |
+|---|---|---|
+| **Mac Wi-Fi Aware** | Direct Mac–phone Wi-Fi while both stay on their own network: the closest thing to AWDL (MASTER-PLAN 1.4). The interface `nan0` exists, but the API is `@available(macOS, unavailable)` on macOS 27.2 | Read Apple's release notes and the macOS SDK's `WiFiAware` headers. On the test Mac: `ifconfig nan0`, and try to compile a one-line use of the API. If it becomes available, plan an item to replace the private-network round trip |
+| **Android local-network permission** | When Ferry targets the SDK that brings Android's local-network permission (expected with SDK 37), LAN connections may need a new runtime permission. That could cover the link, the private network and the USB link | Read the Android behaviour-changes page for the new SDK. Build with `targetSdkVersion` raised on an emulator of that version, and test pairing, reconnect, the private network and the cable link. Add the prompt to setup if needed, with one line of why |
+| **Private CoreWLAN "join without remembering"** | The private network depends on joining the phone's hotspot without macOS saving it (LINK-PROTOCOL "Private network") | On the new macOS, run a private-network round (hook `privnet:test`). Check that the network is not in System Settings → Wi-Fi → Known networks afterwards, and that the Mac returns home |
+| **Quick Share–AirDrop interoperability** | If Google's Quick Share–AirDrop interop reaches more phones, Ferry's own Quick Share code may matter less, or need to coexist with it | Read the Pixel and Android release notes. On an emulator or phone that has it, check that Ferry's Quick Share receive and send still work beside it |
+| Call audio on the Mac | macOS gives call audio only to iPhones today (1.4) | Read the macOS Bluetooth hands-free notes, then repeat the 1.13 test: the voice channel still returns `kIOReturnUnsupported`? |
+| Mirroring a locked phone | Android stops screen capture on lock | On the new Android: lock during Phone Screen, and check the PIN-on-Mac path (1.3) still unlocks and relocks |
+| Background clipboard on the phone | Only the focused app or the default keyboard may read it (Android 10+) | Check the new Android's clipboard rules. The tile, share sheet and notification action must still send |
+| Auto Unlock for the Mac | There is no public API to unlock the Mac session | Read the macOS release notes for a public unlock or companion API. Walk-away lock must still work |
+| One-time codes in notifications (Android 15+) | They are hidden from listeners without a system-only permission | Check whether the new Android changes `Ranking` sensitivity. The SMS path must still show codes |
+| Phone camera in Mac apps | It needs a Camera Extension signed by a paid team, which Ferry removed (1.8–1.10) | Check only whether Apple allows Camera Extensions without a paid team |
+| Android developer verification (P6.3a) | Sideloading needs the "advanced flow" in enforced countries | Read Google's verification FAQ for new countries and dates. Check that the Mac's silent updater still installs on a phone with the advanced flow on |
+| Accessibility and "restricted settings" | Ferry's control switch depends on them | On the new Android, install from a file and check that the "Allow restricted settings" steps and wording still match |
+| Bluetooth LE background scanning and companion presence | The side channel and the Mac beacon depend on them | Check the Bluetooth and companion-device behaviour changes. Run the BLE copy trial (`kit/bletrial.sh`) |

@@ -473,7 +473,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   as unavailable instead of holding a battery-costly socket.
 - Test: an emulator image without Play services + ntfy app: wake ≤ 15 s.
 
-**P3.7 Free-tier watch** (2 h)
+**P3.7 Free-tier watch** (2 h) — 🟡 12-11 night: relay/src/policy.js (1-byte class prefix; shed mailbox at 70 %,
+  address exchange 85 %, wakes and connections 97 %; 2,000 frames per room a day; close 4429 "far apart is busy today;
+  nearby works"); one Meter Durable Object, batched writes, ≈ 7 % overhead; `node relay/test/load.mjs` passes. Live check waits for D1.
 - How: the Worker counts requests per day; at 70 % of the free cap it rejects new non-essential frames (clipboard
   images) first; a public status line in the README says what happens at the cap.
 - Test: a load script shows the shedding order.
@@ -492,7 +494,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   works; run your own relay in 5 minutes"), then refuse new address exchanges; wakes stay last. One account per
   project: never split traffic across extra accounts to get around a limit (against the provider's terms).
 
-**P3.8 Deploy-your-own relay** (4 h; zero budget, MASTER-PLAN 4.1)
+**P3.8 Deploy-your-own relay** (4 h; zero budget, MASTER-PLAN 4.1) — 🟡 12-11 night: relay/README "Deploy your own"
+  in 5 steps (button TODO); the Mac's "Relay address" setting comes with P3.4; second-account test waits for D1.
 - How: `relay/README.md` with a "Deploy to Cloudflare" button and a 5-step guide; the Mac app's settings take a relay
   URL; the wake-push part stays on the project's Worker (it holds the FCM key, which cannot be shared), the data part
   can be anyone's.
@@ -669,8 +672,9 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
   24,748 Mac log lines in reports/ (`FERRY_REDACT=<file> ferry-harness`): 0 names, addresses, app names or ids left.
   Known gaps: file names in some transfer lines; on the phone, keyring device names other than the paired Mac.
   Left: one real phone export on the emulator (the logcat UID scope is unverified).
-- **P6.8** Release checklist: version bump both sides, localci, fresh-install test, upgrade-from-previous test, tag.
-- **P6.9** Watch list, checked at every macOS/Android release: Mac Wi-Fi Aware availability; Android's local-network
+- **P6.8** 🟡 12-11 night: docs/RELEASE.md checklist (CI debug-key guard drafted, not in ci.yml: CI has no release
+  key; release zip must be named Ferry.zip for install.sh). Release checklist: version bump both sides, localci, fresh-install test, upgrade-from-previous test, tag.
+- **P6.9** ✅ 12-11 night: watch list in docs/RELEASE.md. Watch list, checked at every macOS/Android release: Mac Wi-Fi Aware availability; Android's local-network
   permission when Ferry targets SDK 37 (must the private network and USB link ask?); the private CoreWLAN no-remember
   join still present; Quick Share–AirDrop interop reaching more phones.
 

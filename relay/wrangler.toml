@@ -11,7 +11,12 @@ compatibility_date = "2026-12-01"
 name = "ROOMS"
 class_name = "Room"
 
+# One account-wide daily request meter (P3.7).
+[[durable_objects.bindings]]
+name = "METER"
+class_name = "Meter"
+
 # SQLite-backed Durable Objects (believed required on the free plan; confirm at deploy).
 [[migrations]]
 tag = "v1"
-new_sqlite_classes = ["Room"]
+new_sqlite_classes = ["Room", "Meter"]

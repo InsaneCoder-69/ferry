@@ -1,6 +1,6 @@
 # Ferry relay
 
-**Status: untested: needs D1 account.** The code has been syntax-checked only. It has not been type-checked, run or deployed. Who owns the project's Cloudflare account is owner decision D1 (docs/MASTER-PLAN.md).
+**Status: untested: needs D1 account.** The code has been syntax-checked only. It has not been type-checked, run or deployed. The free-tier policy (below) is checked offline by `node relay/test/load.mjs`. Who owns the project's Cloudflare account is owner decision D1 (docs/MASTER-PLAN.md).
 
 ## What it does
 
@@ -11,7 +11,34 @@ A Mac and a phone that are far apart can't always reach each other directly. The
 - If the other side isn't connected, the room holds the frame for up to 60 s, for a side that is waking up. It holds at most 32 frames or 256 KB per side and drops anything over that. Held frames are deleted when they are delivered or when they expire.
 - The room answers a text `ping` with `pong` without waking up, using Cloudflare's WebSocket hibernation.
 
-Connect: `GET /v1/room/<room id>` as a WebSocket upgrade, with the headers `Authorization: Bearer <token>` and `Ferry-Side: mac|phone`. After that, send only binary frames.
+Connect: `GET /v1/room/<room id>` as a WebSocket upgrade, with the headers `Authorization: Bearer <token>` and `Ferry-Side: mac|phone`. After that, send only binary frames. Each frame starts with one cleartext class byte, followed by the sealed bytes: `0` wake or control, `1` address exchange, `2` mailbox item. The relay forwards the whole frame unchanged.
+
+## Free tier: what happens when it's busy (P3.7)
+
+The project's relay runs on Cloudflare's free plan and is never upgraded to a paid one. The free plan allows 100,000 requests a day per account. A new connection counts as one request and an incoming message as 1/20 of one; outgoing messages are free. The day resets at 00:00 UTC.
+
+- **Each pair** (room) may send 2,000 frames a day. After that the room closes with code 4429 and the reason "far apart is busy today; nearby works". The Mac shows that reason as it is.
+- **The whole account:**
+
+  | Share of the day's requests used | What the relay refuses |
+  |---|---|
+  | 70 % | Mailbox items (clipboard text, notifications, text replies) |
+  | 85 % | Address exchanges for the direct path |
+  | 97 % | New connections and wakes: sockets close with the same 4429 reason |
+
+  A refused frame gets the text answer `busy:<class>` and the socket stays open. Wakes are refused last.
+- **Nearby use never touches the relay**, so it keeps working whatever the relay's state.
+
+How the count stays cheap:
+
+- A single `Meter` Durable Object holds the account's count for the day.
+- Rooms add their usage in batches of 20 requests' worth, and register once a day.
+- The Worker keeps the Meter's figure in memory for 5 minutes and hands it to each new connection.
+- The Meter allows for usage rooms haven't reported yet: half a batch per registered room.
+- Cost: on the offline load test, the Meter adds about 7 % on top of the counted requests. Mailbox shedding started at 73 % of true use and the last close at 91 %. These are estimates until the relay runs for real (P3.4).
+- See `src/policy.js`; `node relay/test/load.mjs` prints the shedding order.
+
+The class byte is not authenticated. A pair could mislabel its own frames, but only its own daily quota is at stake. The link should reject a frame whose sealed message type doesn't match its class (P3.4).
 
 ## Auth
 
@@ -36,13 +63,20 @@ Known limits:
 - Anyone can open rooms for random ids and use up the free plan's daily requests. That is part of trust on first use.
 - A room's token hash is kept forever. Expiring idle rooms is an open question.
 
-## Deploy your own
+## Deploy your own (P3.8)
 
-This is pending owner decision D1. Nothing in this folder has been installed or deployed.
+Anyone can run their own relay on their own free Cloudflare account, for example when the project's relay is busy. It takes about 5 minutes.
 
-1. Get a free Cloudflare account. Durable Objects on the free plan need the SQLite backend: `wrangler.toml` already uses `new_sqlite_classes`. **Confirm this at deploy.**
-2. In `relay/`, run `npm install` (this installs wrangler, TypeScript and @cloudflare/workers-types), then `npm run check`.
-3. Run `npx wrangler login`, then `npm run deploy`. Leave the account id out of the repo. Wrangler asks for it, or you can set `CLOUDFLARE_ACCOUNT_ID` in your shell.
-4. Point Ferry at your Worker's URL. That setting arrives with P3.4.
+1. Make a free Cloudflare account at dash.cloudflare.com. No card is needed for the free plan (suspected; check at sign-up).
+2. Get the code: `git clone` this repository and `cd ferry/relay`. You need Node.js.
+3. Run `npx wrangler login`, then `npx wrangler deploy`. Wrangler is downloaded on first use. Keep your account id out of the repo: Wrangler asks for it, or you can set `CLOUDFLARE_ACCOUNT_ID` in your shell.
+4. Copy the URL Wrangler prints, for example `https://ferry-relay.<your-subdomain>.workers.dev`.
+5. Paste it into Ferry's Mac setting **Relay address**. The setting comes with P3.4 and is not in the app yet. The phone receives the address from the Mac over the link.
+
+Only the data part moves to your relay. Waking a sleeping phone still goes through the project's Worker, because that Worker holds the Firebase key and the key can't be shared. Your relay sees only the room id, sizes, timing and IP addresses, as above.
+
+Before you publish, you can run `npm install` and then `npm run check` (TypeScript), and `node test/load.mjs` (no install needed).
+
+TODO (P3.8): add a "Deploy to Cloudflare" button once its current URL format is confirmed from Cloudflare's docs.
 
 Confirm at deploy: SQLite-backed Durable Objects on the free plan; that no Cloudflare log keeps the request path (the room id) unless someone turns it on; that a frame sent on the accepted socket before the 101 response reaches the client (`flush` in `src/index.ts`); and that the logs show only sizes.

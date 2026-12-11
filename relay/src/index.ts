@@ -1,6 +1,6 @@
 // Ferry relay (P3.2): a Cloudflare Worker plus one Durable Object per paired Mac and phone ("room").
 // The relay passes opaque frames, already sealed with the link's session keys, between the two sides of a room.
-// It never sees the pairing secret or the link's keys. See README.md and docs/LINK-PROTOCOL.md, "Relay auth".
+// It never sees the pairing secret or the link's keys. See README.md and docs/LINK-PROTOCOL.md, "Relay auth" and "Relay frames and the free tier".
 //
 // Connect:  GET /v1/room/<room id: 32 lowercase hex>   (WebSocket upgrade)
 //           Authorization: Bearer <auth token: 64 lowercase hex>
@@ -9,10 +9,32 @@
 // or is held up to HOLD_MS for a side that is waking; held frames are deleted on delivery or expiry.
 // Text "ping" is answered with "pong" without waking the room (hibernation auto-response).
 //
+// Each frame starts with one cleartext class byte (0 = wake/control, 1 = address exchange, 2 = mailbox item), then
+// the sealed bytes; the relay forwards the whole frame unchanged. The class is what the free-tier policy sheds by
+// (P3.7, src/policy.js): past 70 % of the account's daily requests mailbox items are refused first, then address
+// exchanges at 85 %, wakes last at 97 %; each room may send ROOM_DAILY_FRAMES a day. A refused frame gets a text
+// answer "busy:<class>"; a room past its quota (or the account at its last margin) is closed with code 4429 and the
+// reason "far apart is busy today; nearby works", which the Mac shows as it is.
+//
 // Untested: needs an account (owner decision D1). Written against @cloudflare/workers-types, no runtime dependencies.
+
+import {
+  BUSY_CODE, BUSY_REASON, CLASS_MAILBOX, CLASS_NAMES, CONNECT_UNITS, SAVE_EVERY,
+  LEVEL_TTL_MS, accountEstimate, decide, freshCounters, meterEstimate, roll, seeLevel, shouldReport, utcDay,
+} from "./policy.js";
 
 export interface Env {
   ROOMS: DurableObjectNamespace;
+  METER: DurableObjectNamespace;
+}
+
+interface Counters {
+  day: number; // UTC day number
+  frames: number; // frames this room sent today
+  unreported: number; // units not yet added to the account Meter
+  account: number; // the Meter's last answer: units the whole account used today
+  accountAt: number; // when that answer came (epoch ms)
+  registered: boolean; // this room told the Meter it is active today
 }
 
 const ROOM_RE = /^[0-9a-f]{32}$/;
@@ -33,9 +55,26 @@ export default {
     if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("websocket only", { status: 426 });
     const room = m[1];
     if (!ROOM_RE.test(room)) return new Response("bad room", { status: 400 });
-    return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
+    const fwd = new Request(req);
+    fwd.headers.set("Ferry-Account", String(await accountLevel(env)));
+    return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(fwd);
   },
 };
+
+// The Meter's figure, kept in this isolate's memory for LEVEL_TTL_MS (P3.7: reads stay rare and cheap).
+let level = { day: -1, units: 0, at: 0 };
+async function accountLevel(env: Env): Promise<number> {
+  const now = Date.now();
+  if (level.day === utcDay(now) && now - level.at < LEVEL_TTL_MS) return level.units;
+  try {
+    const r = await env.METER.get(env.METER.idFromName("meter")).fetch("https://meter/level");
+    const j = (await r.json()) as { day: number; estimate: number };
+    level = { day: j.day, units: j.estimate, at: now };
+  } catch {
+    level = { day: utcDay(now), units: level.day === utcDay(now) ? level.units : 0, at: now }; // try again later
+  }
+  return level.units;
+}
 
 function hex(buf: ArrayBuffer): string {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -66,9 +105,13 @@ interface Held {
  */
 export class Room {
   private ctx: DurableObjectState;
+  private env: Env;
+  private ctr: Counters | null = null; // loaded lazily; memory is lost when the room hibernates
+  private sinceSave = 0;
 
-  constructor(ctx: DurableObjectState, _env: Env) {
+  constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
+    this.env = env;
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
@@ -94,20 +137,63 @@ export class Room {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server, [side]);
-    await this.flush(side, server);
+    // A connection costs a whole request. Over quota, accept and close at once so the Mac can read the reason.
+    const c = seeLevel(await this.count(CONNECT_UNITS), Number(req.headers.get("Ferry-Account")), Date.now());
+    if (decide(0, accountEstimate(c), c.frames).action === "close") {
+      server.close(BUSY_CODE, BUSY_REASON);
+      console.log("relay: connection refused (busy)");
+    } else {
+      await this.flush(side, server);
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, msg: string | ArrayBuffer): Promise<void> {
     if (typeof msg === "string") { ws.close(1003, "binary frames only"); return; }
     if (msg.byteLength > MAX_FRAME) { ws.close(1009, "frame too big"); return; }
+    if (msg.byteLength < 2) { ws.close(1003, "frame too short"); return; }
+    const cls = new Uint8Array(msg)[0];
+    const c = await this.count(1); // every incoming message is billed, even one we refuse
+    const d = decide(cls, accountEstimate(c), c.frames);
+    if (d.action === "close") { ws.close(d.reason === BUSY_REASON ? BUSY_CODE : 1003, d.reason ?? ""); return; }
+    if (d.action === "shed") {
+      try { ws.send(`busy:${CLASS_NAMES[cls]}`); } catch { /* closed */ }
+      console.log(`relay: ${msg.byteLength} B ${CLASS_NAMES[cls]} shed`);
+      return;
+    }
+    c.frames += 1;
     const from = this.ctx.getTags(ws)[0] as Side;
     const to: Side = from === "mac" ? "phone" : "mac";
     // A replaced socket can still be listed for a moment; try each and hold only if none takes the frame.
     for (const peer of this.ctx.getWebSockets(to)) {
       try { peer.send(msg); console.log(`relay: ${msg.byteLength} B delivered`); return; } catch { /* next */ }
     }
-    await this.hold(to, msg);
+    if (cls === CLASS_MAILBOX || cls === 0) await this.hold(to, msg); // address exchanges are only useful live
+    else console.log(`relay: ${msg.byteLength} B address dropped (peer away)`);
+  }
+
+  /**
+   * Adds units to today's counters, saves them every SAVE_EVERY calls, and reports to the account Meter in batches
+   * (src/policy.js, shouldReport: at most ~10 % on top), so the account check costs almost nothing.
+   */
+  private async count(units: number): Promise<Counters> {
+    const now = Date.now();
+    if (this.ctr === null) this.ctr = (await this.ctx.storage.get<Counters>("ctr")) ?? freshCounters(utcDay(now));
+    const c = (this.ctr = roll(this.ctr, now));
+    c.unreported += units;
+    if (shouldReport(c)) {
+      const add = c.unreported + CONNECT_UNITS; // the Meter request itself is a request
+      try {
+        const r = await this.env.METER.get(this.env.METER.idFromName("meter"))
+          .fetch("https://meter/add", { method: "POST", body: JSON.stringify({ day: c.day, add, newRoom: !c.registered }) });
+        const j = (await r.json()) as { day: number; estimate: number };
+        if (j.day === c.day) { c.account = j.estimate; c.unreported = 0; c.accountAt = now; c.registered = true; }
+      } catch {
+        /* Meter unreachable: keep counting locally; the batch goes with the next report */
+      }
+    }
+    if (++this.sinceSave >= SAVE_EVERY) { this.sinceSave = 0; await this.ctx.storage.put("ctr", c); }
+    return c;
   }
 
   async webSocketClose(ws: WebSocket, code: number, _reason: string, _clean: boolean): Promise<void> {
@@ -159,5 +245,44 @@ export class Room {
       if (v.exp > now) { ws.send(v.data); console.log(`relay: ${v.data.byteLength} B delivered (held)`); }
     }
     await this.ctx.storage.delete([...held.keys()]);
+  }
+}
+
+interface MeterDay {
+  day: number;
+  units: number; // reported units today (1/20 request each)
+  rooms: number; // rooms that registered today
+}
+
+/**
+ * The account's daily request meter (P3.7): one object for the whole Worker. Rooms add their usage in batches; the
+ * answer is today's total in units (1/20 request). One storage write per report.
+ */
+export class Meter {
+  private ctx: DurableObjectState;
+
+  constructor(ctx: DurableObjectState, _env: Env) {
+    this.ctx = ctx;
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    if (req.method === "GET") {
+      const today = utcDay(Date.now());
+      let m = (await this.ctx.storage.get<MeterDay>("m")) ?? { day: today, units: 0, rooms: 0 };
+      if (m.day !== today) m = { day: today, units: 0, rooms: 0 };
+      return Response.json({ ...m, estimate: meterEstimate(m) });
+    }
+    if (req.method !== "POST") return new Response("meter", { status: 405 });
+    const { day, add, newRoom } = (await req.json()) as { day: number; add: number; newRoom?: boolean };
+    const today = utcDay(Date.now());
+    let m = (await this.ctx.storage.get<MeterDay>("m")) ?? { day: today, units: 0, rooms: 0 };
+    if (m.day !== today) m = { day: today, units: 0, rooms: 0 };
+    if (day === today && Number.isFinite(add) && add > 0 && add < 1_000_000) {
+      m.units += add;
+      if (newRoom) m.rooms += 1;
+    }
+    await this.ctx.storage.put("m", m);
+    if (m.units > 0 && m.units % 100_000 < add) console.log(`relay: account at ${(m.units / 20).toFixed(0)} requests today`);
+    return Response.json({ ...m, estimate: meterEstimate(m) });
   }
 }

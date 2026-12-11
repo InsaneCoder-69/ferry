@@ -829,7 +829,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             // Precise reading for the battery hour (P0.3): charge counter in µAh and current in µA, when the phone has them.
             if let uah = m["uah"] as? Int {
                 let ua = (m["ua"] as? Int).map { String(format: ", current %.0f mA", Double($0) / 1000) } ?? ""
-                linkLog(String(format: "battery: \(battery), charge %.1f mAh\(ua)", Double(uah) / 1000))
+                linkLog("battery: \(battery), charge " + String(format: "%.1f mAh", Double(uah) / 1000) + ua)   // "%" of the level stays out of the format
             } else {
                 linkLog("battery: \(battery) (whole percent only)")
             }
@@ -1403,10 +1403,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     func setUpLoginItem() {
         let svc = SMAppService.mainApp, d = UserDefaults.standard
         linkLog("login item: \(loginItemText(svc.status))")
-        guard !d.bool(forKey: "loginItemSetUp"), Bundle.main.bundlePath.hasPrefix("/Applications/") else { return }
-        d.set(true, forKey: "loginItemSetUp")
-        guard svc.status == .notRegistered else { return }
-        do { try svc.register(); linkLog("login item: added (Ferry now opens at login)") }
+        // Once only: "loginItemAdded" is set on the first successful registration, so a later "off" (menu or System
+        // Settings) is never undone. macOS reports a never-registered main app as .notFound (seen 12-11 on 27.2),
+        // so that counts as "not yet added" too.
+        guard !d.bool(forKey: "loginItemAdded"), Bundle.main.bundlePath.hasPrefix("/Applications/"),
+              svc.status == .notRegistered || svc.status == .notFound else { return }
+        do { try svc.register(); d.set(true, forKey: "loginItemAdded"); linkLog("login item: added (Ferry now opens at login); now \(loginItemText(svc.status))") }
         catch { linkLog("login item: could not add (\(error.localizedDescription))") }
     }
 
@@ -1415,7 +1417,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case .enabled: return "on"
         case .notRegistered: return "off"
         case .requiresApproval: return "off in System Settings (Login Items)"
-        case .notFound: return "not available for this copy"
+        case .notFound: return "not added yet"
         @unknown default: return "unknown"
         }
     }
@@ -1424,6 +1426,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let svc = SMAppService.mainApp
         do {
             if svc.status == .enabled { try svc.unregister() } else { try svc.register() }
+            UserDefaults.standard.set(true, forKey: "loginItemAdded")      // the person decided: never re-added by itself
             linkLog("login item: \(loginItemText(svc.status)) (menu)")
             if svc.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
         } catch {
