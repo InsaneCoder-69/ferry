@@ -176,8 +176,8 @@ setting so anyone can run their own Worker from the repo; Ferry works fully near
 | D5 | Android floor: stay at Android 13 (minSdk 33) or reach 10–12? | Stay at 13: notification-access box, Bluetooth and hotspot rules assume 13+; CONTINUITY-PLAN's "10–16" wording is outdated | P6.6 |
 | D6 | Second phone: make, model, Android version, SIM? | Record it; it unlocks P1.9–P1.12 | P1.9–P1.12 |
 | D7 | Phone as an extra Mac screen (private `CGVirtualDisplay`, may break on macOS updates)? | Experiment only after Phases 1–3 | P4.9 |
-| D8 | Release signing key for the phone app (today: debug key) | Make one project release key now, kept offline with a backup; every future APK signed with it (a key change forces users to reinstall) | P0.2 |
-| D9 | Open Ferry at login on the Mac? Today it is not a login item: after the Mac restarted (2026-12-11 17:43 IST) the link stayed down ~4.5 h until Ferry was opened by hand | Yes, on by default with a switch in the menu (`SMAppService.mainApp`, no window at login, decision 12-08 kept); macOS shows its own "login item added" notice once | P1.17 |
+| D8 | Release signing key for the phone app (today: debug key) — **decided 12-11: make it now (made)** | Make one project release key now, kept offline with a backup; every future APK signed with it (a key change forces users to reinstall) | P0.2 |
+| D9 | Open Ferry at login on the Mac? **Decided 12-11: yes, on by default with a menu switch.** Today it is not a login item: after the Mac restarted (2026-12-11 17:43 IST) the link stayed down ~4.5 h until Ferry was opened by hand | Yes, on by default with a switch in the menu (`SMAppService.mainApp`, no window at login, decision 12-08 kept); macOS shows its own "login item added" notice once | P1.17 |
 
 ---
 
@@ -235,7 +235,10 @@ grouped break. P3 may start as soon as D1 is decided and P1.1–P1.3 have result
 - Test: localci exits 0; scan finds no personal data.
 
 **P0.2 Phone release signing key (D8)**
-- Now (12-11 night): 🟡 code ready, key not made. `build.sh` signs with `$FERRY_RELEASE_KS` (password in `$FERRY_RELEASE_KS_PASS`,
+- Now (12-11 night): 🟡 D8 decided (make it now): key made 12-11 22:56 IST (RSA 4096, 100 years, alias `ferry`,
+  CN=Ferry), kept outside the repo with its password only in the owner's login Keychain; a release-signed build was
+  verified (certificate digest checked) and the debug build restored. Left: the owner's offline backup of the key
+  file; switching the realme (one reinstall) after the P1.1 nights, before the first public release. Code ready: `build.sh` signs with `$FERRY_RELEASE_KS` (password in `$FERRY_RELEASE_KS_PASS`,
   alias `$FERRY_RELEASE_ALIAS`, default `ferry`) when set, else the debug key. The phone reports an update refused for a
   different key (`update_result` with `key`), and the Mac asks for one reinstall (notice + Needs you) and stops resending.
 - Before: `android/build.sh` signed with `~/.android/debug.keystore`.
@@ -389,7 +392,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   the tile, hash identical. Delete both test files by exact name after.
 
 **P1.17 Ferry running after a Mac restart (D9)**
-- Now: 🔴 found 12-11 night: Ferry is not a login item, so a restart leaves the phone unreachable until it is opened.
+- Now: 🟡 built 12-11 night (D9 yes): `SMAppService.mainApp` registered once on the first launch from /Applications
+  (never a test build; never re-added after the person turns it off), menu switch "Open Ferry at Login", no window when
+  launched at login (old Apple-event flag, or login item on and < 15 min since boot). Not deployed (deploying would also
+  update the phone during the P1.1 nights). Found 12-11 night: Ferry is not a login item, so a restart leaves the phone unreachable until it is opened.
 - Needs: D9. How: `SMAppService.mainApp.register()` behind a menu switch, on by default; at login FERRY_QUIET behaviour
   (no window). Test: restart the Mac; `session open` within 60 s of the desktop appearing, no window.
 

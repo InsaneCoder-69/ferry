@@ -8,6 +8,7 @@ import Carbon.HIToolbox
 import UserNotifications
 import LinkCore
 import Network
+import ServiceManagement
 
 // MARK: - Pairing store (file, 0600). TODO: move to the Keychain once the app has a stable signature.
 
@@ -504,7 +505,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // The one-screen hub greets a launch the person made. Not at login (Mac apps start quietly in the menu bar
         // then), and not for test runs (FERRY_QUIET: tests must never put a window on the owner's screen).
         let ev = NSAppleEventManager.shared().currentAppleEvent
-        let atLogin = ev?.eventID == kAEOpenApplication && ev?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        setUpLoginItem()
+        // A login item started by macOS (SMAppService) may arrive without the old login-item Apple event: a fresh launch
+        // in the first 15 minutes after boot while the login item is on is that launch (a later click only reactivates).
+        let atLogin = (ev?.eventID == kAEOpenApplication && ev?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem)
+            || (SMAppService.mainApp.status == .enabled && ProcessInfo.processInfo.systemUptime < 900)
+        if atLogin { linkLog("launch: at login (no window)") }
         if !atLogin && ProcessInfo.processInfo.environment["FERRY_QUIET"] == nil {
             DispatchQueue.main.async { [weak self] in self?.showHub() }
         }
@@ -1384,6 +1390,45 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         NSApp.activate(ignoringOtherApps: true)
         guard a.runModal() == .alertFirstButtonReturn else { return }
         session?.send(["t": "sms_send", "to": to.stringValue, "text": text.stringValue, "id": Int.random(in: 1...1_000_000)])
+    }
+
+    // MARK: open at login (D9, P1.17)
+
+    /// Ferry opens at login by default (D9, 2026-12-11), registered once, from /Applications only (never a test build).
+    /// After that the person decides: the menu switch, or System Settings → General → Login Items; Ferry never re-adds
+    /// itself once it was turned off.
+    func setUpLoginItem() {
+        let svc = SMAppService.mainApp, d = UserDefaults.standard
+        linkLog("login item: \(loginItemText(svc.status))")
+        guard !d.bool(forKey: "loginItemSetUp"), Bundle.main.bundlePath.hasPrefix("/Applications/") else { return }
+        d.set(true, forKey: "loginItemSetUp")
+        guard svc.status == .notRegistered else { return }
+        do { try svc.register(); linkLog("login item: added (Ferry now opens at login)") }
+        catch { linkLog("login item: could not add (\(error.localizedDescription))") }
+    }
+
+    func loginItemText(_ s: SMAppService.Status) -> String {
+        switch s {
+        case .enabled: return "on"
+        case .notRegistered: return "off"
+        case .requiresApproval: return "off in System Settings (Login Items)"
+        case .notFound: return "not available for this copy"
+        @unknown default: return "unknown"
+        }
+    }
+
+    @objc func toggleLoginItem() {
+        let svc = SMAppService.mainApp
+        do {
+            if svc.status == .enabled { try svc.unregister() } else { try svc.register() }
+            linkLog("login item: \(loginItemText(svc.status)) (menu)")
+            if svc.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        } catch {
+            linkLog("login item: menu change failed (\(error.localizedDescription))")
+            post(id: "login", title: "Ferry couldn't change Open at Login", body: "Turn it on or off in System Settings → General → Login Items.")
+            SMAppService.openSystemSettingsLoginItems()
+        }
+        rebuildMenu()
     }
 
     @objc func toggleLock() {
@@ -2382,6 +2427,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let f = NSMenuItem(title: "Browse Phone Files (USB)…", action: #selector(openFiles), keyEquivalent: ""); f.target = self; m.addItem(f)
         let p = NSMenuItem(title: "Pair New Phone…", action: #selector(pair), keyEquivalent: ""); p.target = self; m.addItem(p)
         m.addItem(family.menuItem())
+        let li = NSMenuItem(title: "Open Ferry at Login", action: #selector(toggleLoginItem), keyEquivalent: ""); li.target = self
+        li.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        li.toolTip = "Ferry starts quietly in the menu bar when you log in, so your phone stays linked after a restart."
+        m.addItem(li)
         let l = NSMenuItem(title: "Lock Mac When Phone Leaves", action: #selector(toggleLock), keyEquivalent: ""); l.target = self
         l.state = lockWhenAway ? .on : .off; m.addItem(l)
         let q = NSMenuItem(title: "Receive with Quick Share", action: #selector(toggleQuickShare), keyEquivalent: ""); q.target = self
