@@ -51,6 +51,13 @@ if let p = ProcessInfo.processInfo.environment["FERRY_KEYRING_SERVE"], let port 
     print("SERVE done: \(kr.list.live.map { "\($0.kind) \($0.name)" }.joined(separator: ", "))")
     exit(0)
 }
+// FERRY_REDACT=<file> prints the file through the bug-report redaction (P6.7) and exits; FERRY_REDACT_NAMES is a
+// "|"-separated list of names, as the Mac app would pass them. Used to check real logs for leaks offline.
+if let f = ProcessInfo.processInfo.environment["FERRY_REDACT"] {
+    let names = (ProcessInfo.processInfo.environment["FERRY_REDACT_NAMES"] ?? "").split(separator: "|").map(String.init)
+    print(LogRedact.clean((try? String(contentsOfFile: f, encoding: .utf8)) ?? "", names: names), terminator: "")
+    exit(0)
+}
 var passed = 0, failed = 0
 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ferry-harness-\(getpid())")
 try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)

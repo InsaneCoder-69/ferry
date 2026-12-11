@@ -570,7 +570,8 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 
 **P5.4 Errors that say what to do** — 🟡 12-11 night: the grep found 8 user-visible texts that named a failure
   without an action (transfer bar and summary, file alerts, Quick Share, text-message results, phone pairing); each now
-  says what to do. Left: see each once in a forced failure (Phase 5 walk).
+  says what to do. Left: see each once in a forced failure (Phase 5 walk); MTP error descriptions ("general error",
+  "USB error: …") still reach the file alert body under the new action line.
 - How: grep every user-visible string in `Sources/` and `android/res/values` for bare "failed"/"error"; rewrite each
   as an action. Test: grep returns none; each rewritten message seen once in a forced failure.
 
@@ -638,10 +639,14 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 - **P6.6** Support matrix in the README: Android 13+ (D5), macOS versions tested, makers tested (from P1.11), known walls (1.4).
 - **P6.7** 🟡 built 12-11 night (phone part rides in 0.4.138). Crash and log export the user starts themself (no telemetry): one button on each side bundles the last
   logs with personal fields removed. Mac: menu "Save Log for a Bug Report…" (last 6,000 lines, which include the
-  phone's forwarded lines; hook `logsave` writes the same text to a temporary file). Phone: "Share a log for a bug
-  report" under Extras (its own logcat, ≤ 200 KB, share sheet). Rules in `LogRedact.swift` / `LogRedact.java`, same 7
-  vectors in `ferry-harness` and `LogRedactTest`. Known gap: file names in transfer lines stay (not quoted). Left: read
-  one real export of each side for leaks.
+  phone's forwarded lines; hook `logsave` writes the same text to `$TMPDIR/ferry-log-test.txt`). Phone: "Share a log
+  for a bug report" under Extras (its app's own logcat lines, ≤ 100,000 characters, share sheet). Rules in
+  `LogRedact.swift` / `LogRedact.java`, same 13 vectors in `ferry-harness` and `LogRedactTest`: known names as whole
+  words (device, user's first and last name, paired and keyring devices, saved hotspot, home Wi-Fi), quoted text,
+  Wi-Fi names in join lines, notification keys and app names, addresses, numbers, ids. Checked offline over all
+  24,748 Mac log lines in reports/ (`FERRY_REDACT=<file> ferry-harness`): 0 names, addresses, app names or ids left.
+  Known gaps: file names in some transfer lines; on the phone, keyring device names other than the paired Mac.
+  Left: one real phone export on the emulator (the logcat UID scope is unverified).
 - **P6.8** Release checklist: version bump both sides, localci, fresh-install test, upgrade-from-previous test, tag.
 - **P6.9** Watch list, checked at every macOS/Android release: Mac Wi-Fi Aware availability; Android's local-network
   permission when Ferry targets SDK 37 (must the private network and USB link ask?); the private CoreWLAN no-remember
