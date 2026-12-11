@@ -752,6 +752,8 @@ public class FerryInput extends AccessibilityService {
     }
 
     static volatile long expectBatteryUntil;
+    /** While Android's notification-access box is up (MainActivity, step 5): no auto-answer touches a Settings window. */
+    static volatile long personAnswersUntil;
     private static final String[] ALLOW_IDS = {
             "com.android.permissioncontroller:id/permission_allow_foreground_only_button",
             "com.android.permissioncontroller:id/permission_allow_button",
@@ -766,6 +768,7 @@ public class FerryInput extends AccessibilityService {
             if (root == null) continue;
             String pkg = String.valueOf(root.getPackageName());
             boolean perm = pkg.contains("permissioncontroller") || pkg.contains("packageinstaller");
+            if (SystemClock.uptimeMillis() < personAnswersUntil && pkg.contains("settings")) continue;
             boolean battery = SystemClock.uptimeMillis() < expectBatteryUntil && pkg.contains("settings");
             if (!perm && !battery) continue;
             if (!mentions(root, "Ferry")) continue;                       // only Ferry's own prompt
@@ -814,6 +817,7 @@ public class FerryInput extends AccessibilityService {
             if (root == null) continue;
             String pkg = String.valueOf(root.getPackageName());
             if (pkg.equals(getPackageName())) continue;
+            if (SystemClock.uptimeMillis() < personAnswersUntil && pkg.contains("settings")) continue;
             // Only the system's own prompt that names Ferry.
             if (!pkg.contains("systemui") && !pkg.contains("android") && !pkg.contains("oplus") && !pkg.contains("coloros")) continue;
             if (!mentions(root, "Ferry")) continue;

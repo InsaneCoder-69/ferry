@@ -174,9 +174,10 @@ public class MainActivity extends Activity {
 
     private void notifBox(View.OnClickListener otherwise) {
         android.companion.CompanionDeviceManager m = Companion.cdm(this);
-        // Android's box is Settings' own window and names Ferry: end the battery pop-up's auto-answer window so the
-        // one switch never taps Allow here. This answer is the person's.
+        // Android's box is Settings' own window and names Ferry, which Ferry's auto-answers (battery pop-up, screen
+        // share) would otherwise press. This answer is the person's: none of them touch a Settings window meanwhile.
         FerryInput.expectBatteryUntil = 0;
+        FerryInput.personAnswersUntil = android.os.SystemClock.uptimeMillis() + 120_000;
         try {
             m.requestNotificationAccess(new ComponentName(this, NotifListener.class));
         } catch (Throwable e) {
@@ -190,7 +191,7 @@ public class MainActivity extends Activity {
         final int before = pauses;
         getWindow().getDecorView().postDelayed(() -> {
             if (pauses != before || visible != this) return;
-            notifAskAt = 0;
+            notifAskAt = 0; FerryInput.personAnswersUntil = 0;
             FerryInput.log("setup: Android showed no notification box; Settings page instead");
             LinkService.prefs(this).edit().putBoolean("notifBoxSpent", true).apply();
             otherwise.onClick(null);
@@ -200,7 +201,7 @@ public class MainActivity extends Activity {
     /** Back from Android's box: still off means it was declined or refused, so later taps use the Settings page. */
     private void notifBoxBack() {
         if (notifAskAt == 0) return;
-        notifAskAt = 0;
+        notifAskAt = 0; FerryInput.personAnswersUntil = 0;
         boolean on = getSystemService(android.app.NotificationManager.class)
                 .isNotificationListenerAccessGranted(new ComponentName(this, NotifListener.class));
         FerryInput.log("setup: back from Android's notification box, access " + (on ? "on" : "still off; next tap opens the Settings page"));
