@@ -74,6 +74,31 @@ Fixes the live runs forced (all on the real phone unless said): Bluetooth channe
 | 5: notification box (owner's choice, no watch profile) | **built (0.4.131), passes on the Android 13 and 16 emulators**; deployed to the realme 04:25:17Z (owner's yes): updated itself over Wi-Fi 3 s after the send, association still on, no errors; the box itself was not exercised there | The notification step calls `requestNotificationAccess` when Ferry has its step 1 association, and the association offer now comes right after the one switch. Wiped emulators, app installed from Files (restricted), plain association made by a lab-only test screen (the real one needs the Mac's beacon). Android 13, still restricted: tap → "Allow notification access for Ferry?" (Settings' own window) → Allow → on, step ticked. Android 16, after the one switch's walk and App info ⋮ → Allow restricted settings tapped by hand: same box, one tap, on. Android 16, still restricted: Android's "App was denied access" box instead; Ferry logs "still off" and the step goes back to the usual walk; that box also unlocked App info's "Allow restricted settings" (absent on a fresh install). Removing the association left notification access on (13 and 16, also after a force-stop). With the one switch on (Android 16, third wiped run): the box stayed up 6 s untouched, access off, then on after a hand tap. Ferry's screen-share auto-answer would have pressed Allow on it (it accepts any system window naming Ferry, Settings included); fixed in 16695a4: while the box is up no auto-answer touches a Settings window (by code: no screen share ran during the test). Not tested: Android 14 and 15, the realme, the association offer's new place (needs a paired emulator that can see the Mac's beacon) |
 | cable | lost its data line at 03:01 during the step 4 tests | While the cable link was switched off for the tests (`usbLink=NO`), the phone's cable handshake failed (EIO) at 03:01:13 and the phone went straight to file mode, which the phone logs as "File transfer picked" (suspected: its own fallback, no person's tap). The Mac's port then lost data (issue 3.6); needs one re-plug |
 
+## Frozen run 0.4.132 (2026-12-11; realme RMX3853 Android 16 + MacBook Air)
+
+**Freeze:** commit `94dfa95` on `feature/continuity-link` (pushed), phone 0.4.132 (versionCode 145). Deployed with
+`safedeploy.sh`; the Mac log shows `phone app: version 145, this Mac carries 145` at 04:52:33Z (10:22:33 IST); the
+phone updated itself over the cable in 3 s and the cable link was back at 04:52:42Z. Bundle `ferry-94dfa95.bundle`.
+No code changes from here until the tally is written.
+
+What went into the freeze (Phase A):
+- Step 5 box timer: 1 s → 2.5 s; a miss opens the Settings page *this time*, and only a second miss in a row gives the
+  box up for good (was: one miss gave it up forever). A box that shows resets the count. Error and "back, still off"
+  still give it up at once.
+- Checked in code, docs fixed: the no-link phone→Mac send logs "gave up" and posts "Not sent" (67318a5); 3.26's
+  USB2-active gap has its second sign (3969d7b).
+- 🟡 walk (CONTINUITY-PLAN section 3): no item has a proven cause left to fix in code. 3.25 → overnight/lid; 3.16 →
+  click timing; 3.9 / 3.11b → cut runs; 3.13 ×2, 3.26, 3.6, 3.4 → Sunday's USB-C to USB-C cable; 3.17 → ✅ on the cable,
+  a Bluetooth pointer is the owner's later choice.
+- Step 3 gaps (a phone can't add or remove devices; one device joining two groups merges them): not in any pass bar,
+  left out of this freeze (owner: "no", 12-11).
+
+| # | Test (device) | Pass bar | Result on 0.4.132 | Verdict |
+|---|---|---|---|---|
+| C1.3 | Versions + keyring (realme + Mac) | phone 145 = Mac 145; one keyring | 04:53:14Z: both keyring v6, digest 0bcc77dfa8ec48f0, 2 devices; `version 145, this Mac carries 145` | met |
+| C1.1 | Mac → phone copy, Bluetooth only (door closed), realme | 20/20 delivered, ≤ 3 s | 04:56:49–05:20:50Z: **20/20** confirmed on the phone ("on the phone's clipboard"), 0.30–0.92 s. All 20 "held": the phone's screen stayed on (owner's own use), one Bluetooth connection for 26 min; no cold (screen-off) trial in this run. Diagnostic trial 04:54:01Z: 1 s | met (held); cold not re-run |
+| C1.2 | Cut mid-send (3.9 / 3.11b), Mac → phone, realme | no decrypt error; no "gave up" | 6 real mid-send cuts (2 × 40 MB, 4 × 200 MB; `linkclose` and `door` at 2–9 s): **6/6 identical** by SHA-256, re-sends went over the cable at 14–16 MB/s, moves to the cable "not counted as a try". 0 "gave up". 2 phone BAD_DECRYPT lines, both the old cable session ended by the Mac's deliberate clearing in the same second (intended), none on an established session. 4 more runs finished before their cut (40 MB in < 3 s) and are not counted | met |
+
 ## The steps
 
 Hours are focused work plus the phone tests. The size figures are estimates from how much code each step adds (Java compiles to about 20–25 bytes per line, Swift to about 60–80).

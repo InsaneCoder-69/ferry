@@ -284,7 +284,7 @@ final class MacBeacon: NSObject, CBPeripheralManagerDelegate {
                 return
             }
             let type = m["t"] as? String ?? "?"
-            guard ["clip", "clip_ok", "notif", "ring_state"].contains(type) else { log("Bluetooth channel: ignored \(type) from the phone"); return }
+            guard ["clip", "clip_ok", "notif", "ring_state", "privnet_state", "privnet_ready", "privnet_fail", "privnet_stopped"].contains(type) else { log("Bluetooth channel: ignored \(type) from the phone"); return }
             log("Bluetooth channel: in \(type)")
             let cb = onMessage
             DispatchQueue.main.async { cb?(m) }
