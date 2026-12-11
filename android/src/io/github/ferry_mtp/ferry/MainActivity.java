@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(pad, pad * 2, pad, pad);
         TextView title = new TextView(this); title.setText("Ferry"); title.setTextSize(30); title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); col.addView(title);
+        title.setAccessibilityHeading(true);
 
         // Connection card: which Mac, and whether it's live.
         LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
@@ -116,7 +117,7 @@ public class MainActivity extends Activity {
         if (LinkService.isPaired(this)) col.addView(pairBox); else col.addView(pairBox, col.indexOfChild(card) + 1);
 
         col.addView(label("FROM THE MAC, NO TAPS NEEDED"));
-        col.addView(label("• Notifications appear on the Mac; reply from there\n• Clipboard and files both ways\n• See and control this screen\n• Incoming calls and texts; one-time codes too once Text messages is allowed\n• Ring this phone; lock the Mac when you walk away"));
+        col.addView(label("• Notifications appear on the Mac; reply from there\n• Clipboard and files both ways\n• See and control this screen\n• Incoming calls and texts; one-time codes too once Text messages is allowed\n• Ring this phone; lock the Mac when you walk away\n• Continue on the Mac the page this phone's browser has open\n• Do Not Disturb follows between this phone and the Mac\n• Use this phone from the Mac's keyboard and mouse past the screen's right edge (the Mac's one switch)"));
 
         setupHeader = new Button(this); setupHeader.setAllCaps(false); setupHeader.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         setupHeader.setOnClickListener(v -> { setupOpen = !setupOpen; refresh(); });
@@ -248,6 +249,7 @@ public class MainActivity extends Activity {
         if (status != null) {
             boolean on = LinkService.status.startsWith("Connected");
             status.setText((on ? "🟢  " : "⚪️  ") + LinkService.status);
+            status.setContentDescription(LinkService.status);            // TalkBack: the words, not the dot's colour name
             statusDetail.setText(on ? "Notifications, clipboard and files sync by themselves."
                     : LinkService.isPaired(this) ? "Reconnects on its own when the Mac is on the same Wi-Fi." : "Not paired yet: pair with your Mac just below.");
         }
@@ -317,12 +319,15 @@ public class MainActivity extends Activity {
         int xOn = 0;
         for (int i = 0; i < extras.getChildCount(); i++) if (!extras.getChildAt(i).isEnabled()) xOn++;
         extrasHeader.setText("Extras (not needed; features ask when used): " + xOn + " of " + extras.getChildCount() + " on" + (extrasOpen ? "   ▾" : "   ▸"));
+        extrasHeader.setContentDescription("Extras, not needed; features ask when used. " + xOn + " of " + extras.getChildCount() + " on. "
+                + (extrasOpen ? "Expanded" : "Collapsed"));
         extras.setVisibility(extrasOpen ? View.VISIBLE : View.GONE);
         int done = 0;
         for (int i = 0; i < setup.getChildCount(); i++) if (!setup.getChildAt(i).isEnabled()) done++;
         int all = setup.getChildCount();
         boolean show = setupOpen || done < all;
         setupHeader.setText((done == all ? "✅  Setup complete (" : "👉  Needs you: ") + done + " of " + all + (done == all ? ")" : " done") + (show ? "   ▾" : "   ▸"));
+        setupHeader.setContentDescription((done == all ? "Setup complete, " : "Needs you: ") + done + " of " + all + " done. " + (show ? "Expanded" : "Collapsed"));
         setup.setVisibility(show ? View.VISIBLE : View.GONE);
         // Owner's rule: a step only the person can do must be obvious. While any is left it sits right under the
         // connection card; once all are done it moves to the bottom.
@@ -349,13 +354,28 @@ public class MainActivity extends Activity {
     private View tile(String icon, String t, String d, View.OnClickListener l) {
         LinearLayout v = new LinearLayout(this); v.setOrientation(LinearLayout.VERTICAL);
         int p = (int) (14 * dp); v.setPadding(p, p, p, p);
-        v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF),
+        // Touch ripple: light on the dark tile, dark on the light one (a white ripple was invisible in light mode).
+        v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night ? 0x33FFFFFF : 0x22000000),
                 rounded(night ? 0xFF2C2F33 : 0xFFF0F1F3), null));
         TextView i = new TextView(this); i.setText(icon); i.setTextSize(24); v.addView(i);
+        // P5.6: TalkBack reads the tile as one button, "Clipboard. What you copied, now on the Mac", not the emoji's name.
+        i.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        v.setContentDescription(t + ". " + d);
+        asButton(v);
         TextView a = new TextView(this); a.setText(t); a.setTextSize(16); a.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); a.setPadding(0, (int) (6 * dp), 0, 0); v.addView(a);
         TextView b = new TextView(this); b.setText(d); b.setTextSize(12.5f); b.setAlpha(0.7f); v.addView(b);
         v.setClickable(true); v.setOnClickListener(l); v.setMinimumHeight((int) (112 * dp));
         return v;
+    }
+
+    /** TalkBack says "button" for a clickable card, as for a real Button. */
+    private static void asButton(View v) {
+        v.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(Button.class.getName());
+            }
+        });
     }
 
     private boolean has(String... perms) { for (String p : perms) if (checkSelfPermission(p) != 0) return false; return true; }
@@ -399,6 +419,7 @@ public class MainActivity extends Activity {
     private boolean extrasOpen;
     private void step(boolean done, String text, View.OnClickListener grant) {
         Button b = button((done ? "✓  " : "○  ") + text, done ? null : grant);
+        b.setContentDescription((done ? "Done: " : "To do: ") + text);     // not "check mark" / "white circle"
         b.setEnabled(!done); into.addView(b);
     }
 
@@ -494,8 +515,10 @@ public class MainActivity extends Activity {
                     public void onResolveFailed(NsdServiceInfo s, int e) { }
                     public void onServiceResolved(NsdServiceInfo s) {
                         String name = s.getServiceName(), addr = s.getHost().getHostAddress();
-                        runOnUiThread(() -> { if (found.put(name, addr) == null) macs.addView(button("💻 " + name, v -> {
-                            host.setText(addr); code.requestFocus(); })); });
+                        runOnUiThread(() -> { if (found.put(name, addr) == null) {
+                            Button b = button("💻 " + name, v -> { host.setText(addr); code.requestFocus(); });
+                            b.setContentDescription("Mac: " + name); macs.addView(b);
+                        } });
                     }
                 });
             }
@@ -516,7 +539,12 @@ public class MainActivity extends Activity {
     private TextView label(String s) {
         TextView t = new TextView(this); t.setText(s); t.setPadding(0, (int) (18 * dp), 0, (int) (6 * dp));
         t.setTextSize(s.equals(s.toUpperCase()) ? 12 : 14); t.setAlpha(s.equals(s.toUpperCase()) ? 0.6f : 0.85f);
-        if (s.equals(s.toUpperCase())) t.setLetterSpacing(0.08f);
+        if (s.equals(s.toUpperCase())) {
+            t.setLetterSpacing(0.08f);
+            // A section title: TalkBack can jump between headings, and reads it in normal case, not letter by letter.
+            t.setAccessibilityHeading(true);
+            t.setContentDescription(s.substring(0, 1) + s.substring(1).toLowerCase());
+        }
         return t;
     }
 

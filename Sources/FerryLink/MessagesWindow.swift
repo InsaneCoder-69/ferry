@@ -174,7 +174,10 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         label.preferredMaxLayoutWidth = 380
         let box = NSView(); box.wantsLayer = true
         box.layer?.cornerRadius = 12
-        box.layer?.backgroundColor = (t.failed ? NSColor.systemRed : t.out ? NSColor.systemGreen : NSColor.quaternaryLabelColor).cgColor
+        // P5.6: resolve the dynamic colour for the window's light or dark look (a bare .cgColor takes whatever is current).
+        (window?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+            box.layer?.backgroundColor = (t.failed ? NSColor.systemRed : t.out ? NSColor.systemGreen : NSColor.quaternaryLabelColor).cgColor
+        }
         box.addSubview(label); label.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([label.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
                                      label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6),

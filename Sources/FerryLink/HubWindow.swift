@@ -28,6 +28,8 @@ final class HubTile: NSControl {
                                      widthAnchor.constraint(equalToConstant: 142), heightAnchor.constraint(equalToConstant: 104)])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
         setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityLabel(t); setAccessibilityHelp(d)
+        // P5.6: VoiceOver reads the tile as one button ("Phone Screen, button, Mirror it; …"), not its three parts.
+        [icon, title, detail].forEach { $0.setAccessibilityElement(false) }
         updateLook()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -48,6 +50,8 @@ final class HubTile: NSControl {
         sendAction(action, to: target)
     }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    /// VoiceOver says "dimmed" for a tile that needs the phone connected.
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
     override func accessibilityPerformPress() -> Bool { guard isEnabled else { return false }; sendAction(action, to: target); return true }
 }
 
@@ -57,6 +61,8 @@ final class HubWindowController: NSWindowController {
     private let phoneIcon = NSImageView()
     private let header = NSTextField(labelWithString: "")
     private let statusLine = NSTextField(labelWithString: "")
+    private var pageButton = NSButton()
+    private var loginButton = NSButton()
     private let chips = NSStackView()
     private var phoneTiles: [HubTile] = []
     /// Ring and Clipboard also work with no link, over the Bluetooth side channel, while the Mac's beacon runs.
@@ -86,8 +92,10 @@ final class HubWindowController: NSWindowController {
 
         phoneIcon.image = NSImage(systemSymbolName: "iphone.gen3", accessibilityDescription: nil)
         phoneIcon.symbolConfiguration = .init(pointSize: 34, weight: .light)
+        phoneIcon.setAccessibilityElement(false)      // only colour; the header and status line say the same in words
         header.font = .systemFont(ofSize: 22, weight: .bold)
         statusLine.font = .systemFont(ofSize: 13); statusLine.textColor = .secondaryLabelColor
+        statusLine.maximumNumberOfLines = 2; statusLine.lineBreakMode = .byWordWrapping; statusLine.preferredMaxLayoutWidth = 540
         chips.spacing = 6
         let names = NSStackView(views: [header, statusLine, chips]); names.orientation = .vertical; names.alignment = .leading; names.spacing = 4
         let top = NSStackView(views: [phoneIcon, names]); top.spacing = 14; top.alignment = .centerY
@@ -133,6 +141,18 @@ final class HubWindowController: NSWindowController {
 
         activityStack.orientation = .vertical; activityStack.alignment = .leading; activityStack.spacing = 3
         let recent = section("Recent", [activityStack], vertical: true)
+        // P5.2: settings that were in the menu only (the Wi-Fi password share stays menu-only by the owner's trust rule).
+        func more(_ t: String, _ help: String, _ sel: Selector) -> NSButton {
+            let b = NSButton(title: t, target: link, action: sel); b.bezelStyle = .rounded; b.controlSize = .small
+            b.setAccessibilityHelp(help); b.toolTip = help; return b
+        }
+        pageButton = more("Open Browser Page on Phone", "The page in the browser you used last opens on the phone", #selector(LinkController.openPageOnPhone))
+        loginButton = more("Open Ferry at Login", "Ferry starts quietly in the menu bar when you log in", #selector(LinkController.toggleLoginItem))
+        loginButton.setButtonType(.switch)
+        let settings = section("More", [
+            more("Far-Apart Relay…", "Where the phone and this Mac meet when they're far apart", #selector(LinkController.askRelay)),
+            more("Save Log for a Bug Report…", "Ferry's recent log with personal fields removed; you choose where it goes", #selector(LinkController.saveLogForBugReport)),
+            pageButton, loginButton])
 
         let hint = NSTextField(labelWithString: "Ferry is also in the menu bar: ⌃⌥F opens it from anywhere.")
         hint.font = .systemFont(ofSize: 11); hint.textColor = .tertiaryLabelColor
@@ -163,9 +183,8 @@ final class HubWindowController: NSWindowController {
         needsBox.orientation = .vertical; needsBox.alignment = .leading; needsBox.spacing = 8
         needsBox.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         needsBox.wantsLayer = true; needsBox.layer?.cornerRadius = 10
-        needsBox.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.12).cgColor
         needsBox.isHidden = true
-        let stack = NSStackView(views: [top, needsBox, transferRow, see, send, phoneRow, netRow, auto, recent, hint])
+        let stack = NSStackView(views: [top, needsBox, transferRow, see, send, phoneRow, netRow, auto, recent, settings, hint])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 38, left: 22, bottom: 18, right: 22)
         // Nothing in the window may be squeezed: when a row appears or the Recent list grows, the window grows instead.
@@ -185,7 +204,10 @@ final class HubWindowController: NSWindowController {
         refresh()
         fitWindow()
         win.center()
+        // P5.6: layer colours are fixed when set; redo them when the Mac switches between light and dark.
+        appearanceWatch = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in DispatchQueue.main.async { self?.refresh() } }
     }
+    private var appearanceWatch: NSKeyValueObservation?
 
     /// Sizes the window to its content, keeping its top edge where it is.
     private let scroll = NSScrollView()
@@ -220,17 +242,29 @@ final class HubWindowController: NSWindowController {
         detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor
         let text = NSStackView(views: [t, detail]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 1
         var views: [NSView] = [text]
-        if let sw { sw.controlSize = .small; sw.setAccessibilityLabel(title); views.insert(sw, at: 0) }
-        else { let i = NSImageView(image: NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)!); i.contentTintColor = .systemGreen; views.insert(i, at: 0) }
+        if let sw {
+            sw.controlSize = .small; sw.setAccessibilityLabel(title); views.insert(sw, at: 0)
+            sw.setAccessibilityHelp(detail.stringValue)
+            switchHelp.append((sw, detail))
+        } else {
+            let i = NSImageView(image: NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)!); i.contentTintColor = .systemGreen
+            i.setAccessibilityElement(false); views.insert(i, at: 0)
+        }
         let r = NSStackView(views: views); r.spacing = 10; r.alignment = .centerY
         return r
     }
+
+    /// Switches whose explanation changes (the walk-away lock's Bluetooth state): VoiceOver help follows the text.
+    private var switchHelp: [(NSSwitch, NSTextField)] = []
 
     private func chip(_ text: String, _ color: NSColor) -> NSView {
         let l = NSTextField(labelWithString: text); l.font = .systemFont(ofSize: 11, weight: .medium); l.textColor = color
         l.wantsLayer = true
         let box = NSView(); box.wantsLayer = true; box.layer?.cornerRadius = 8
-        box.layer?.backgroundColor = color.withAlphaComponent(0.15).cgColor
+        (window?.contentView?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+            box.layer?.backgroundColor = color.withAlphaComponent(0.15).cgColor
+        }
+        l.setAccessibilityLabel(text.replacingOccurrences(of: "● ", with: ""))      // not "black circle, Connected"
         l.translatesAutoresizingMaskIntoConstraints = false; box.addSubview(l)
         NSLayoutConstraint.activate([l.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8), l.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -8),
                                      l.topAnchor.constraint(equalTo: box.topAnchor, constant: 2), l.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -2)])
@@ -266,7 +300,12 @@ final class HubWindowController: NSWindowController {
         let on = link.isConnected
         header.stringValue = on ? link.phoneName : (link.hasPairedPhone ? "Phone not connected" : "Welcome to Ferry")
         phoneIcon.contentTintColor = on ? .systemGreen : .tertiaryLabelColor
-        statusLine.stringValue = on ? (link.overUsb ? "Connected by cable" : "Connected over Wi-Fi") + (link.battery.isEmpty ? "" : " · battery \(link.battery)")
+        // P5.3: name the link, and on the relay say what waits until the phone is near.
+        let how = link.linkDescription
+        pageButton.title = link.lastBrowserName.map { "Open \($0) Page on Phone" } ?? "Open Browser Page on Phone"
+        pageButton.isEnabled = on && link.lastBrowserName != nil
+        loginButton.state = link.loginItemOn ? .on : .off
+        statusLine.stringValue = on ? how + (link.battery.isEmpty ? "" : " · battery \(link.battery)")
             : (link.hasPairedPhone ? "Open Ferry on the phone, on the same Wi-Fi as this Mac." : "Click Pair a Phone, then open Ferry on your Android phone and type the code.")
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if on { chips.addArrangedSubview(chip("● Connected", .systemGreen)) }
@@ -281,6 +320,9 @@ final class HubWindowController: NSWindowController {
         dndSwitch.state = link.phoneFocus ? .on : .off; dndSwitch.isEnabled = on
         // "Needs you": every step only the person can do, with why and a button where Ferry can start it.
         needsBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        (window?.contentView?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+            needsBox.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.12).cgColor
+        }
         let asks = link.needsYou
         needsBox.isHidden = asks.isEmpty
         if !asks.isEmpty {
@@ -288,10 +330,13 @@ final class HubWindowController: NSWindowController {
             needsBox.addArrangedSubview(title)
             for a in asks {
                 let icon = NSImageView(image: NSImage(systemSymbolName: "hand.tap.fill", accessibilityDescription: nil)!); icon.contentTintColor = .systemOrange
+                icon.setAccessibilityElement(false)
                 let t = NSTextField(wrappingLabelWithString: a.text); t.font = .systemFont(ofSize: 13)
                 t.preferredMaxLayoutWidth = 440; t.widthAnchor.constraint(lessThanOrEqualToConstant: 440).isActive = true
                 var row: [NSView] = [icon, t]
-                if let b = a.button, let sel = a.action { let btn = NSButton(title: b, target: link, action: sel); btn.bezelStyle = .rounded; row.append(btn) }
+                if let b = a.button, let sel = a.action {
+                    let btn = NSButton(title: b, target: link, action: sel); btn.bezelStyle = .rounded; btn.setAccessibilityHelp(a.text); row.append(btn)
+                }
                 let r = NSStackView(views: row); r.spacing = 10; r.alignment = .centerY
                 needsBox.addArrangedSubview(r)
             }
@@ -299,6 +344,7 @@ final class HubWindowController: NSWindowController {
         lockDetail.stringValue = !link.lockWhenAway ? "Uses Bluetooth distance, or the link dropping for 30 s"
             : "Bluetooth: " + ["poweredOn": "watching distance", "unauthorized": "not allowed (System Settings → Privacy → Bluetooth)",
                                "poweredOff": "off, using the Wi-Fi link"][link.ble.state, default: "starting"]
+        switchHelp.forEach { $0.0.setAccessibilityHelp($0.1.stringValue) }
         activityStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let f = DateFormatter(); f.timeStyle = .short; f.dateStyle = .short; f.doesRelativeDateFormatting = true
         if activity.isEmpty {

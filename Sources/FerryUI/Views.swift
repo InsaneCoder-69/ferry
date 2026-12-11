@@ -339,6 +339,8 @@ final class TransferBar: NSVisualEffectView {
         stop.isBordered = false
         stop.contentTintColor = .secondaryLabelColor
         stop.toolTip = "Stop copying"
+        stop.setAccessibilityLabel("Stop copying")      // P5.6: icon-only button
+        icon.setAccessibilityElement(false)              // direction and result are in line1's text
         stop.translatesAutoresizingMaskIntoConstraints = false
         let text = NSStackView(views: [line1, line2])
         text.orientation = .vertical

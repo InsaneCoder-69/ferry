@@ -357,7 +357,10 @@ final class IslandView: NSView {
         stop.layer?.cornerRadius = 14
         stop.contentTintColor = .white
         stop.toolTip = "Stop copying"
+        stop.setAccessibilityLabel("Stop copying")
         stop.alphaValue = 0
+        // P5.6: the island is drawn with layers, which VoiceOver can't read; the view speaks for them.
+        setAccessibilityElement(true); setAccessibilityRole(.progressIndicator)
         addSubview(stop)
         applyTint()
     }
@@ -443,6 +446,8 @@ final class IslandView: NSView {
         barFill.bounds.size.width = barTrack.bounds.width * fraction
         CATransaction.commit()
         if isExpanded { stop.isHidden = false }
+        setAccessibilityLabel((up ? "Copying to the phone: " : "Copying to the Mac: ") + t + (d.isEmpty ? "" : ", " + d))
+        setAccessibilityValue("\(Int((fraction * 100).rounded(.down))) percent")
     }
 
     func setDone(ok: Bool, title t: String) {
@@ -460,6 +465,7 @@ final class IslandView: NSView {
         detail.string = ok ? "Finished" : "Not everything was copied: open Ferry for details"
         CATransaction.commit()
         stop.isHidden = true
+        setAccessibilityLabel(t + ", " + (detail.string as? String ?? "")); setAccessibilityValue(ok ? "Done" : "Not everything was copied")
         Motion.pop(glyph, ratio: 0.75)
     }
 

@@ -400,7 +400,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Needs: D9. How: `SMAppService.mainApp.register()` behind a menu switch, on by default; at login FERRY_QUIET behaviour
   (no window). Test: restart the Mac; `session open` within 60 s of the desktop appearing, no window.
 
-**P1.18 Payments keep working (D10)**
+**P1.18 Payments keep working (D10)** — 🟡 built 12-11 night (0.4.139+): control switch is an optional extra; payment
+  pause verified on the Android 14 emulator with a test bank app (pauses ≈ 0.6 s after it opens, quiet notification,
+  back on → "back on after a payment pause", notification gone); the Mac is told "paused" (also after a reconnect);
+  updates already ask Android for no user action. Left: the owner sees it once with a real UPI app on the realme.
 - Now: 🔴 owner, 12-11: UPI apps block payments while Ferry's control switch is on, so people switch it off and lose
   control features. How: (1) audit every `FerryInput` use and give each core feature a path without it; (2) payment
   pause in `FerryInput` (known UPI and bank apps → `disableSelf()`, Mac told, one phone notification "Turn control back
@@ -447,7 +450,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: Mac and phone exchange a clipboard frame through the Worker with local links forced closed (`door:`), ≤ 1 s
   round trip from home Wi-Fi; Worker logs show only sizes.
 
-**P3.3 Push wake (FCM via the Worker)** (after P3.1, P3.2; 6 h)
+**P3.3 Push wake (FCM via the Worker)** (after P3.1, P3.2; 6 h) — 🟡 built 12-11/12 night: github build carries the FCM
+  receiver (Firebase settings from gitignored push.properties), Push.start at service start, push_token every session;
+  Worker /v1/push + /v1/wake (RS256 via WebCrypto, `node relay/test/wake.mjs` 57/57); the Mac registers the target and
+  asks for a wake when it opens a room (≤ 1 per 10 min). Left: D1 (accounts, FCM_SA_JSON), the Doze test, 7-day demotion check.
 - How: the Mac asks the Worker "wake my phone" (authenticated as in P3.2); the Worker holds the FCM service-account key
   as a secret and sends a high-priority message with only an opaque token. The phone starts its foreground service,
   connects to the relay. Open question for P3.1: FCM demotes high-priority messages that lead to no visible
@@ -457,7 +463,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   notice and slower wakes.
 - Test: phone in deep Doze (screen off 30+ min, unplugged), on mobile data: wake → relay link ≤ 10 s, 10/10.
 
-**P3.4 Ladder integration** (8 h)
+**P3.4 Ladder integration** (8 h) — 🟡 built 12-11 night and run on the realme through a LAN stand-in relay
+  (`FERRY_STUBRELAY`, hook `relay:<url>`, `door:180`): door closed → relay session in 8 s; a request/answer over it;
+  door open → the cable replaced the relay at once. Relay sessions ping every 5 min (frame quota); phone relay tries
+  back off 30 s → 30 min (push resets); hand-overs under one lock; relay never replaces nearby. Left: the Wi-Fi way back
+  (nearby probe) with no cable, the mobile-data test of the bar once D1 exists, Phone Screen/big files rule (P3.5).
 - How: `LinkController` gains a relay session kind beside usb/wifi; it is used only when no local link exists; a local
   link replaces it at once (the way Wi-Fi replaces a stale cable session today). Phone Screen and files > 20 MB stay on
   local links by default; far apart they may use a direct path (P3.5) only if the person turns on "Phone Screen and
@@ -478,7 +488,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   (P1.12's phone, if the owner chooses); success rate and setup time are logged per network, never names.
 - Pass: direct path ≤ 3 s when it forms; fallback never slower than without P3.5.
 
-**P3.6 Phones without Play services** (4 h)
+**P3.6 Phones without Play services** (4 h) — 🟡 built 12-11/12 night: UnifiedPushReceiver (no library, token-checked,
+  https endpoints only) in both builds. Left: emulator test with a distributor app (needs a download: owner OK), the
+  connector's extra names checked against the spec, distributor chosen by the person (review: any app declaring the action is picked).
 - How: UnifiedPush receiver (distributor app chosen by the user) as an alternative wake; if none, far apart is shown
   as unavailable instead of holding a battery-costly socket.
 - Test: an emulator image without Play services + ntfy app: wake ≤ 15 s.
@@ -511,7 +523,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   can be anyone's.
 - Test: a second free Cloudflare account (owner's choice) runs the relay; P3.4's test passes through it.
 
-**P3.9 Two phone builds: with and without Google's push library** (4 h; after P3.1)
+**P3.9 Two phone builds: with and without Google's push library** (4 h; after P3.1) — ✅ 12-12: `FERRY_FLAVOR=github|fdroid`;
+  fdroid has 0 Google/androidx/kotlin classes (android/push/check-fdroid.sh in CI and localci); same package and key;
+  fdroid 185 KB, github 909 KB with FCM (R8, -dontoptimize); a checkout without the libraries builds without FCM.
 - How: `build.sh` flag: the GitHub build includes the FCM receiver; the F-Droid build leaves it out and wakes only
   through UnifiedPush (F-Droid forbids non-free libraries). Same source, same features otherwise.
 - Test: both build in localci; the F-Droid build contains no Google classes (`dexdump | grep -c com.google` = 0).
@@ -591,11 +605,14 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 - Test: fresh install on the second phone: ≤ 5 min to every feature, 0 dead ends, 0 unexplained prompts.
 - If it fails: the step that confused is rewritten first, then re-run with a new person if possible.
 
-**P5.2 Every feature one click away** (FEATURES-ON-SCREEN is the checklist)
+**P5.2 Every feature one click away** (FEATURES-ON-SCREEN is the checklist) — 🟡 12-12: audit in kit/review/P5.2-AUDIT.md;
+  every row ≤ 1 click; Ferry window "More" row (relay, bug-report log, open page on phone, open at login); phone lists
+  Handoff, Do Not Disturb sync, Universal Control. Left: owner walk (P5.7).
 - How: compare the table with `HubWindow.swift` and the phone's tiles. Test: each row reachable in ≤ 1 click; only
   "Share this Mac's Wi-Fi" stays menu-only (owner's trust rule).
 
-**P5.3 Plain status**
+**P5.3 Plain status** — 🟡 12-12: Ferry window status names cable / Wi-Fi / the phone's own network / relay with what is
+  limited there (`linkDescription`). Left: Bluetooth-only wording, the forced-state walk.
 - How: the Mac status line names the link (cable, Wi-Fi, Bluetooth, phone's network, relay) and what is limited on it.
 - Test: force each link (`door:`, unplug, `privnet:test`); every state shows text.
 
@@ -610,7 +627,9 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 - Bars: notch island hover ≤ 100 ms, menus ≤ 100 ms, Phone Screen first frame ≤ 1 s (start note before that).
 - How: time with the Mac's own logs and `ferry-uitest` (off-screen). If slow: profile before changing.
 
-**P5.6 Accessibility and screen sizes**
+**P5.6 Accessibility and screen sizes** — 🟡 12-12: VoiceOver labels (Ferry window tiles, main window, transfer bar,
+  notch island as a progress indicator), TalkBack descriptions and headings on the phone, dark-mode colour fixes, every
+  Mac window ≤ 900×560 pt. Left: device walk at 360 dp with large fonts, VoiceOver pass by a person.
 - How: VoiceOver labels on every Mac control, TalkBack labels on the phone, dark mode, 13-inch Mac and small phone.
 - Test: `ferry-shots` renders all; VoiceOver reads every control.
 

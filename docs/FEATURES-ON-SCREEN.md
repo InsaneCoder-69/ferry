@@ -47,6 +47,11 @@ Nothing in Ferry imitates an Apple device or uses Apple Account keys. Each featu
 | Lock when the phone leaves | Bluetooth LE distance | Bluetooth, first use |
 | Wired Internet | the phone's standard USB tethering + Ferry's network helper | the Mac password, once |
 | Share this Mac's Wi-Fi (menu only) | reads the Wi-Fi password from the keychain | the Mac password, each time |
+| Open the browser's page on the phone (Handoff Mac→phone, 12-11) | More: Open <browser> Page on Phone + menu | automatic (listed) |
+| Far apart through a relay (12-11) | More: Far-Apart Relay… + menu | automatic once the Mac sets it |
+| Log for a bug report, personal fields removed (12-11) | More: Save Log for a Bug Report… + menu | Share a log for a bug report button |
+| Pause control while paying (D10, 12-11) | status line says paused | automatic; Extras: control switch |
+| Open Ferry at login (D9, 12-11) | More: Open Ferry at Login switch + menu | (Mac only) |
 
 Soft spots, told to the owner: two private macOS calls (lock the screen now; hide the pointer while it is on the phone) can
 change with a macOS update; both fall back safely (display sleep; pointer stays visible). Wired Internet and Wi-Fi sharing

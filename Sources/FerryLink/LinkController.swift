@@ -2509,6 +2509,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
     }
 
+    /// P5.3: how the phone is linked, in words, with what is limited on that link (Ferry window status line).
+    var linkDescription: String {
+        guard let s = session else { return "Not connected" }
+        switch s.transportKind {
+        case "usb": return "Connected by cable"
+        case "relay": return "Connected far apart, through the relay (Phone Screen and big files wait until you're near)"
+        default: return privnet.isPrivate(s.peerHost) ? "Connected over the phone's own network (this Mac's Wi-Fi is set aside while it lasts)"
+                                                      : "Connected over Wi-Fi"
+        }
+    }
+    var loginItemOn: Bool { SMAppService.mainApp.status == .enabled }
+    /// The browser "Open … Page on Phone" would read, if any (Ferry window button).
+    var lastBrowserName: String? { lastBrowserId.flatMap { Self.browsers[$0]?.name } }
+
     @objc func openPageOnPhone() {
         guard let id = lastBrowserId, let b = Self.browsers[id] else { return }
         guard NSRunningApplication.runningApplications(withBundleIdentifier: id).first != nil else {

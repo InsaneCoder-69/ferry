@@ -130,8 +130,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         navControl.segmentCount = 2
         navControl.trackingMode = .momentary
         navControl.segmentStyle = .separated
-        navControl.setImage(symbol("chevron.left"), forSegment: 0)
-        navControl.setImage(symbol("chevron.right"), forSegment: 1)
+        // P5.6: icon-only segments; the image's description is what VoiceOver reads for each.
+        for (i, (name, say)) in [("chevron.left", "Back"), ("chevron.right", "Forward")].enumerated() {
+            let img = symbol(name); img?.accessibilityDescription = say
+            navControl.setImage(img, forSegment: i)
+        }
+        navControl.setAccessibilityLabel("Back and forward")
         navControl.setToolTip("Back", forSegment: 0)
         navControl.setToolTip("Forward", forSegment: 1)
         navControl.setWidth(32, forSegment: 0)
@@ -141,6 +145,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         storagePopup.target = self
         storagePopup.action = #selector(storageChosen(_:))
         storagePopup.controlSize = .regular
+        storagePopup.setAccessibilityLabel("Storage")
 
         let tb = NSToolbar(identifier: "FerryToolbar")
         tb.delegate = self
