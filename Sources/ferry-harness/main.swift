@@ -58,6 +58,15 @@ if let f = ProcessInfo.processInfo.environment["FERRY_REDACT"] {
     print(LogRedact.clean((try? String(contentsOfFile: f, encoding: .utf8)) ?? "", names: names), terminator: "")
     exit(0)
 }
+// FERRY_STUBRELAY=<seconds> runs the stand-in relay on every interface, port FERRY_STUBRELAY_PORT (default 47199), for
+// the P3.4 device test (the real Worker waits for the owner's account, D1), then exits.
+if let v = ProcessInfo.processInfo.environment["FERRY_STUBRELAY"], let secs = Double(v) {
+    let port = UInt16(ProcessInfo.processInfo.environment["FERRY_STUBRELAY_PORT"] ?? "") ?? 47199
+    let r = try StubRelay(lan: true, port: port)
+    print("stub relay on port \(r.port) for \(Int(secs)) s"); fflush(stdout)
+    Thread.sleep(forTimeInterval: secs)
+    print("stub relay: \(r.sizes.value.count) frames forwarded"); exit(0)
+}
 var passed = 0, failed = 0
 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ferry-harness-\(getpid())")
 try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)

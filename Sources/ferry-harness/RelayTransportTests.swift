@@ -15,7 +15,8 @@ final class StubRelay {
     let classes = Box<Set<UInt8>>([])
     var port: UInt16 = 0
 
-    init() throws {
+    /// lan: listen on every interface at `port` (the device test, FERRY_STUBRELAY), not only 127.0.0.1.
+    init(lan: Bool = false, port fixed: UInt16 = 0) throws {
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         ws.setClientRequestHandler(queue) { [weak self] _, hs in
@@ -27,8 +28,8 @@ final class StubRelay {
         }
         let p = NWParameters.tcp
         p.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
-        p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        listener = try NWListener(using: p)
+        if !lan { p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any) }
+        listener = lan ? try NWListener(using: p, on: NWEndpoint.Port(rawValue: fixed)!) : try NWListener(using: p)
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
         listener.newConnectionHandler = { [weak self] c in self?.adopt(c) }
