@@ -174,7 +174,7 @@ setting so anyone can run their own Worker from the repo; Ferry works fully near
 | D3 | Notarize the Mac app ($99/year)? | Decided 12-11: no. The one-line installer avoids "Open Anyway" at ₹0 (4.2 rule 4) | — |
 | D4 | Phone mic as a Mac microphone (audio plug-in, 1.11)? | Later; large, needs the Mac password once | P4.10 |
 | D5 | Android floor: stay at Android 13 (minSdk 33) or reach 10–12? | Stay at 13: notification-access box, Bluetooth and hotspot rules assume 13+; CONTINUITY-PLAN's "10–16" wording is outdated | P6.6 |
-| D6 | Second phone: make, model, Android version, SIM? | Record it; it unlocks P1.9–P1.12 | P1.9–P1.12 |
+| D6 | Second phone: make, model, Android version, SIM? **Answered 12-11: CMF Phone 1 (Nothing, base model), Jio SIM; Android version not yet given.** | Record it; it unlocks P1.9–P1.12 | P1.9–P1.12 |
 | D7 | Phone as an extra Mac screen (private `CGVirtualDisplay`, may break on macOS updates)? | Experiment only after Phases 1–3 | P4.9 |
 | D8 | Release signing key for the phone app (today: debug key) — **decided 12-11: make it now (made)** | Make one project release key now, kept offline with a backup; every future APK signed with it (a key change forces users to reinstall) | P0.2 |
 | D9 | Open Ferry at login on the Mac? **Decided 12-11: yes, on by default with a menu switch.** Today it is not a login item: after the Mac restarted (2026-12-11 17:43 IST) the link stayed down ~4.5 h until Ferry was opened by hand | Yes, on by default with a switch in the menu (`SMAppService.mainApp`, no window at login, decision 12-08 kept); macOS shows its own "login item added" notice once | P1.17 |
@@ -408,7 +408,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 
 ### Phase 3 — Relay: no shared Wi-Fi without leaving it, and far apart (needs D1; ~45 h with P3.5 required)
 
-**P3.1 Spike: can the phone receive FCM without Gradle?** (nobody, 4 h)
+**P3.1 Spike: can the phone receive FCM without Gradle?** (nobody, 4 h) — 🟡 build half PASSED 12-11 night (docs/P3.1-SPIKE.md):
+  firebase-messaging 26.0.3 + 77 required artifacts (9.5 MB download, Google Maven + Maven Central) compile and dex with
+  bare SDK tools; APK +2.8 MB with plain d8 (fails), **+567 KB with R8** using the libraries' own keep rules (passes
+  ≤ 1 MB). Manifest merged by hand (re-check at every Firebase update). Left: a token on the realme (needs D1's
+  google-services.json values), cold start, and the choice of R8 for release builds (lab patch kept outside the repo).
 - Now: the phone app builds with bare SDK tools; the Firebase SDK is a set of AAR libraries with dependencies.
   Whether FCM works without them is unknown (the old raw registration intents are not documented any more).
 - How: in a lab branch, unpack `firebase-messaging` and its required AARs into `android/libs`, extend `build.sh` (aapt2
