@@ -143,7 +143,9 @@ final class HotspotJoin {
 
     /// Tries to join \`ssid\` until it succeeds or \`timeout\` seconds pass.
     /// Runs on a background queue. \`log\` is called on that queue; \`completion\` on the main queue.
-    func join(ssid: String, password: String, timeout: TimeInterval,
+    /// `remember` false (the phone's one-time private network, step 4): join without adding it to the Mac's Known
+    /// Networks or its password to the System keychain, where it would pile up (a new random name every round).
+    func join(ssid: String, password: String, timeout: TimeInterval, remember: Bool = true,
               log: @escaping (String) -> Void,
               completion: @escaping (Bool, String) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
@@ -160,7 +162,8 @@ final class HotspotJoin {
                 finish(false, "This Mac has no Wi-Fi interface to join the hotspot with.")
                 return
             }
-            let deadline = Date().addingTimeInterval(timeout)
+            let deadline = Date().addingTimeInterval(timeout), started = Date()
+            func at() -> String { String(format: "+%.1f s", Date().timeIntervalSince(started)) }
             var notSeen = 0, attempt = 0, leftHome = false
             // Phones often name the hotspot with a curly apostrophe (“Pat’s”) that reads as a straight one: try both.
             var names = [ssid]
@@ -178,18 +181,29 @@ final class HotspotJoin {
                 let ssid = names[attempt % names.count]; attempt += 1
                 // With Location allowed: Apple's Wi-Fi framework, in this process (names visible to it).
                 if HotspotJoin.canSeeNames, let cw = CWWiFiClient.shared().interface() {
-                    log("Looking for \"\(ssid)\"...")
                     // Match as a person would: a screen can hide a trailing space, a curly apostrophe or capitals,
                     // so take the exact name, else the one that differs only in those.
                     let key = { (x: String) in x.lowercased().filter { $0.isLetter || $0.isNumber } }
+                    let ts = Date()
                     let all = (try? cw.scanForNetworks(withName: nil)) ?? []
+                    let scan = String(format: "scan %.1f s, %d networks", Date().timeIntervalSince(ts), all.count)
                     if let net = all.first(where: { $0.ssid == ssid }) ?? all.first(where: { $0.ssid.map { key($0) == key(ssid) && !key(ssid).isEmpty } == true }) {
+                        let ch = net.wlanChannel
+                        let band = ch.map { $0.channelBand == .band5GHz ? "5 GHz" : $0.channelBand == .band2GHz ? "2.4 GHz" : $0.channelBand == .band6GHz ? "6 GHz" : "?" } ?? "?"
+                        log("Looking for \"\(ssid)\" \(at()): seen (\(scan); channel \(ch?.channelNumber ?? 0), \(band), rssi \(net.rssiValue))")
                         do {
-                            try cw.associate(to: net, password: password)
+                            let ta = Date()
+                            let how: String
+                            if !remember, try HotspotJoin.associateWithoutRemembering(cw, net, password) { how = "not remembered" }
+                            else { try cw.associate(to: net, password: password); how = remember ? "remembered" : "remembered: the no-remember call is missing" }
+                            log(String(format: "associated in %.1f s (%@)", Date().timeIntervalSince(ta), how))
                             Thread.sleep(forTimeInterval: 3)
                             finish(true, "Joined \(ssid)"); return
                         } catch { log("join failed: \(error.localizedDescription)"); leftHome = true }
-                    } else { notSeen += 1; if notSeen >= 10 * names.count { fail(HotspotJoin.notFound); return } }
+                    } else {
+                        log("Looking for \"\(ssid)\" \(at()): not seen (\(scan))")
+                        notSeen += 1; if notSeen >= 10 * names.count { fail(HotspotJoin.notFound); return }
+                    }
                     if Date() >= deadline { fail("Could not join \(ssid) within \(Int(timeout)) seconds. Check the phone's hotspot is on."); return }
                     Thread.sleep(forTimeInterval: 2)
                     continue
@@ -226,6 +240,35 @@ final class HotspotJoin {
                 Thread.sleep(forTimeInterval: 3)
             }
         }
+    }
+
+    // MARK: - Joining without a trace
+
+    /// CoreWLAN's associateToNetwork:password:forceBSSID:remember:error: (not public; present on macOS 27.2) with
+    /// remember NO. False when this macOS lacks it (the caller then joins the public way and forgets it afterwards).
+    static func associateWithoutRemembering(_ cw: CWInterface, _ net: CWNetwork, _ password: String) throws -> Bool {
+        let sel = NSSelectorFromString("associateToNetwork:password:forceBSSID:remember:error:")
+        guard let m = class_getInstanceMethod(CWInterface.self, sel),
+              String(cString: method_getTypeEncoding(m)!).hasPrefix("B48@0:8@16@24B32B36") else { return false }
+        typealias Fn = @convention(c) (AnyObject, Selector, CWNetwork, NSString, ObjCBool, ObjCBool, AutoreleasingUnsafeMutablePointer<NSError?>?) -> ObjCBool
+        var err: NSError?
+        let ok = unsafeBitCast(method_getImplementation(m), to: Fn.self)(cw, sel, net, password as NSString, false, false, &err)
+        if !ok.boolValue { throw err ?? NSError(domain: "CoreWLAN", code: -1, userInfo: [NSLocalizedDescriptionKey: "join refused"]) }
+        return true
+    }
+
+    /// The Mac's Known Networks (networksetup's preferred list) on the interface.
+    static func knownNetworks(_ iface: String) -> [String] {
+        runNetworksetup(["-listpreferredwirelessnetworks", iface]).output.components(separatedBy: "\n")
+            .filter { $0.hasPrefix("\t") }.map { String($0.dropFirst()) }
+    }
+
+    /// Takes a network out of Known Networks (no admin needed). Returns what happened, for the log.
+    static func forget(_ ssid: String, iface: String) -> String {
+        guard knownNetworks(iface).contains(ssid) else { return "not in Known Networks" }
+        let r = runNetworksetup(["-removepreferredwirelessnetwork", iface, ssid])
+        if !knownNetworks(iface).contains(ssid) { return "removed from Known Networks" }
+        return "COULD NOT remove it from Known Networks: " + r.output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - Asking the user

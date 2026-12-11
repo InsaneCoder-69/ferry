@@ -519,6 +519,11 @@ test("private network: going home and the launch check") {
     let t = Date(timeIntervalSince1970: 1_000)
     var mk = PrivNetMarker(home: "Home", wifiWasOn: true, wasJoined: true, hotspot: "AndroidShare_1234", gateway: "192.168.77.1", at: t)
     check(PrivNetMarker.decode(mk.encoded()) == mk, "marker survives a relaunch (encode/decode)")
+    let old = Data(#"{"home":"Home","wifiWasOn":true,"wasJoined":true,"hotspot":"AndroidShare_1234","at":0}"#.utf8)
+    check(PrivNetMarker.decode(old)?.knownBefore == nil && PrivNetMarker.decode(old)?.forgetAfter == true, "an older build's marker still reads, and its network is forgotten")
+    check(mk.forgetAfter, "the phone's network leaves Known Networks after the round")
+    var kept = mk; kept.knownBefore = true
+    check(!kept.forgetAfter && PrivNetMarker.decode(kept.encoded()) == kept, "a network the person already had stays known")
     check(PrivNetMarker.decode(Data("junk".utf8)) == nil && PrivNetMarker.decode(nil) == nil, "a bad marker reads as none")
     check(PrivNetRules.homeSteps(mk) == [.joinHome("Home"), .powerCycle], "known home: rejoin it, then Wi-Fi off/on")
     mk.home = nil
