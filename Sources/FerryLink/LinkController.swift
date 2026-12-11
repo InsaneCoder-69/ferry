@@ -947,7 +947,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         case "push_token": relayRegisterPush(m, phoneId: session?.peerId ?? "")
         case "file_q":                              // P4.4: the phone resumes a send to this Mac
-            if let rid = m["rid"] as? String { prunePartials(); session?.send(["t": "file_have", "rid": rid, "have": partials[rid]?.have ?? 0]) }
+            if let rid = m["rid"] as? String {
+                // The link was handed over (cable <-> Wi-Fi) without ending: that stream is still open here.
+                for (id, r) in incomingRid where r == rid { retireIncoming(id) }
+                prunePartials(); session?.send(["t": "file_have", "rid": rid, "have": partials[rid]?.have ?? 0])
+            }
         case "file_bad":                            // the phone couldn't continue a resumed send: send it whole
             if let rid = m["rid"] as? String, let x = sendsByRid.removeValue(forKey: rid) {
                 badLock.lock(); if !x.done { badRids.insert(rid) }; badLock.unlock()
@@ -1180,20 +1184,25 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// A transfer cut off by a disconnect leaves no half-written file behind.
     func dropPartialDownloads() {
-        for (id, f) in incoming {
-            let have = (try? f.0.offset()).map { Int64($0) } ?? 0
-            try? f.0.close()
-            if let rid = incomingRid[id], let name = incomingName[id], have > 0 {     // P4.4: kept for a resume
-                partials[rid] = (f.1, name, f.2, have, Date())
-                TransferBoard.shared.end("in:\(id)", ok: false)
-                linkLog("partial file kept for a resume: \(name) (\(have) of \(f.2) bytes)")
-                continue
-            }
-            try? FileManager.default.removeItem(at: f.1)
-            linkLog("partial file removed: \(incomingName[id] ?? f.1.lastPathComponent)")
-        }
+        for id in Array(incoming.keys) { retireIncoming(id) }
         incoming.removeAll(); incomingName.removeAll(); incomingRid.removeAll()
         prunePartials()
+    }
+    /// One transfer that won't continue on its session: kept for a resume when it can be, else removed.
+    private func retireIncoming(_ id: UInt32) {
+        guard let f = incoming.removeValue(forKey: id) else { return }
+        defer { incomingName[id] = nil; incomingRid[id] = nil }
+        let have = (try? f.0.offset()).map { Int64($0) } ?? 0
+        try? f.0.close()
+        TransferBoard.shared.end("in:\(id)", ok: false)
+        if let rid = incomingRid[id], let name = incomingName[id], have > 0 {     // P4.4: kept for a resume
+            partials[rid] = (f.1, name, f.2, have, Date())
+            linkLog("partial file kept for a resume: \(name) (\(have) of \(f.2) bytes)")
+            return
+        }
+        incomingClip.remove(id); incomingPhoto.remove(id)
+        try? FileManager.default.removeItem(at: f.1)
+        linkLog("partial file removed: \(incomingName[id] ?? f.1.lastPathComponent)")
     }
     /** Half files nobody resumed within 15 min are removed (never left looking like real files: they stay .part). */
     private func prunePartials() {

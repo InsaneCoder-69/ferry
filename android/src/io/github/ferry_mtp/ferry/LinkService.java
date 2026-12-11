@@ -1095,6 +1095,9 @@ public class LinkService extends Service implements Link.Listener {
             }
             case "file_q": {                             // P4.4: the Mac resumes a send to this phone
                 String rid = m.optString("rid", "");
+                // The link was handed over (cable <-> Wi-Fi) without ending: that stream is still open here.
+                for (Map.Entry<Integer, String> e : new java.util.ArrayList<>(incomingRid.entrySet()))
+                    if (rid.equals(e.getValue())) retireIncoming(e.getKey());
                 prunePartials();
                 Partial p; synchronized (this) { p = partials.get(rid); }
                 send(json("file_have").put2("rid", rid).put2("have", p == null ? 0 : p.have));
@@ -1358,9 +1361,15 @@ public class LinkService extends Service implements Link.Listener {
 
     /** A transfer cut off by a disconnect leaves no pending half-file behind. */
     private void dropPartialFiles() {
-        for (Integer id : new java.util.ArrayList<>(incoming.keySet())) {
+        for (Integer id : new java.util.ArrayList<>(incoming.keySet())) retireIncoming(id);
+    }
+
+    /** One transfer that won't continue on its link: kept for a resume when it can be, else removed. */
+    private void retireIncoming(int id) {
+        {
             java.io.File clip = incomingClip.remove(id);
-            if (clip != null) { try { incoming.remove(id).close(); } catch (Exception ignored) { } clip.delete(); continue; }
+            if (clip != null) { try { incoming.remove(id).close(); } catch (Exception ignored) { } clip.delete(); return; }
+            if (!incoming.containsKey(id)) return;
             OutputStream o = incoming.remove(id);
             String info = incomingNames.remove(id);
             String rid = incomingRid.remove(id);
