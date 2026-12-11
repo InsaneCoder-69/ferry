@@ -34,7 +34,9 @@ final class LogRedact {
         {"leaving [^\\n]* for the phone's network", "leaving <home> for the phone's network"},
     };
     private static final Pattern[] PATTERNS = new Pattern[RULES.length];
-    static { for (int i = 0; i < RULES.length; i++) PATTERNS[i] = Pattern.compile(RULES[i][0], Pattern.UNICODE_CHARACTER_CLASS); }
+    // No UNICODE_CHARACTER_CLASS: Android's regex engine (ICU) refuses the flag (crash seen 12-11 on Android 14) and
+    // already treats \w and \d as Unicode, like the Mac's.
+    static { for (int i = 0; i < RULES.length; i++) PATTERNS[i] = Pattern.compile(RULES[i][0]); }
 
     static String clean(String text, String... names) {
         String s = text;
@@ -42,7 +44,7 @@ final class LogRedact {
         for (String n : names) if (n != null && n.trim().length() >= 3 && !ns.contains(n.trim())) ns.add(n.trim());
         ns.sort((a, b) -> b.length() - a.length());
         for (String n : ns) s = Pattern.compile("(?<!\\w)" + Pattern.quote(n) + "(?!\\w)",
-                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.UNICODE_CHARACTER_CLASS).matcher(s).replaceAll("<name>");
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(s).replaceAll("<name>");
         for (int i = 0; i < RULES.length; i++) s = PATTERNS[i].matcher(s).replaceAll(RULES[i][1]);
         return s;
     }

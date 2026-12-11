@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -530,9 +531,15 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String ver = "?";
             try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) { }
-            String text = LogRedact.header(ver) + "Names, addresses, numbers and anything in quotes are removed. Read it before you share it.\n\n"
+            String text;
+            try { text = LogRedact.header(ver) + "Names, addresses, numbers and anything in quotes are removed. Read it before you share it.\n\n"
                     + LogRedact.clean(LogRedact.ownLog(), Settings.Global.getString(getContentResolver(), "device_name"),
-                            LinkService.prefs(this).getString("macName", null));
+                            LinkService.prefs(this).getString("macName", null)); }
+            catch (Throwable e) {        // never crash the app over a bug report
+                Log.w(LinkService.TAG, "log share failed", e);
+                runOnUiThread(() -> Toast.makeText(this, "Ferry couldn't prepare the log. Try again in a minute.", Toast.LENGTH_LONG).show());
+                return;
+            }
             runOnUiThread(() -> {
                 Intent s = new Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_SUBJECT, "Ferry phone log").putExtra(Intent.EXTRA_TEXT, text);
