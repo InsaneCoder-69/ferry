@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/continuity-link]
   pull_request:
 
 jobs:
@@ -27,3 +27,21 @@ jobs:
         with:
           name: Ferry.app
           path: build/Ferry.app
+
+  # MASTER-PLAN P6.5: the phone app builds with the bare SDK tools and its host tests (the Mac's test vectors) run.
+  phone:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK platform 36 and build-tools 36.0.0
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+      - name: Phone build + host tests
+        run: android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ferry.apk
+          path: android/build/Ferry.apk
