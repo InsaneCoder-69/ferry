@@ -118,7 +118,7 @@ Measured 2026-12-11 (release build, stripped `Ferry` binary; file sizes move in 
 | today (c15c3ca) | 2,554,432 | +434.4 KB since acfd696 (+20 %) | +145 KB for 2–4 |
 | today built with `-Osize` | 2,260,248 | −294.2 KB (−11.5 %; code section −16.6 %) | |
 
-The whole app is 3.0 MB on disk today (binary, 0.28 MB icon, 0.16 MB phone app, network helper), past the 2.7 MB planned
+Owner 12-11: the limit is 5 MB (the CI gate), so this is accepted. The whole app is 3.0 MB on disk today (binary, 0.28 MB icon, 0.16 MB phone app, network helper), past the 2.7 MB planned
 for after step 5. Step 3's keyring is about 115 KB of compiled code spread over dozens of functions (largest 5 KB): no single
 cut. Swift came out at roughly 150–200 bytes per line of source, 3–5 times what the step budgets assumed.
 
