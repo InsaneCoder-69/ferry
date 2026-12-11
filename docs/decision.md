@@ -89,6 +89,7 @@ Status: **in force** · **planned** (agreed, not built) · **replaced** (kept fo
 | 12-08 | Phone updates wait until transfers, mirroring and the camera are done; a refused install is retried after a minute, up to 3 times | An update cut a 500 MB send in half; realme refused one install | Claude | in force (0.4.44) |
 | 12-06 | Ask before pushing to GitHub or changing the release | Owner | Owner | in force (nothing pushed since 7f664fc) |
 | 12-06 | Before deleting or reinstalling, commit everything; bundle backups in ~/Ferry-backups | Nothing lost | Owner | in force |
+| 12-11 | Zero budget: every service on a free plan (GitHub, Cloudflare free plan, Firebase/FCM free), distribution via GitHub Releases + F-Droid/IzzyOnDroid, Mac stays ad-hoc signed with an "Open Anyway" guide, self-made release key; paid items (notarization $99/yr, Play $25) only if sponsors pay. Details: MASTER-PLAN 4.1 | Owner has no money; product stays free and open source for everyone | Owner (path chosen by Claude on the owner's delegation) | in force |
 
 ## 7. UI
 

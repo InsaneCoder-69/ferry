@@ -178,6 +178,19 @@ setting so anyone can run their own Worker from the repo; Ferry works fully near
 
 ---
 
+### 4.1 Zero budget (owner, 2026-12-11: no money at all; "choose whatever path")
+Every choice below costs ₹0. Money enters only if sponsors give it, and then only for the two optional fees.
+
+| Gate | Chosen path at ₹0 | Paid upgrade, only when sponsored |
+|---|---|---|
+| D1 relay and push | Free Cloudflare account (Workers + Durable Objects free plan) and free Firebase project, created by the owner. The relay code lives in the repo with a one-click "deploy your own" so anyone can run their own copy on their own free account; the project's shared relay only sends wake pushes and carries small items. Apply to Cloudflare's open-source credits (Project Alexandria) once Ferry has users | none needed |
+| D2 distribution | GitHub Releases for both apps (the Mac carries the phone app). F-Droid (free, builds from source; no Google libraries, so its build wakes through UnifiedPush only) and IzzyOnDroid; Obtainium works with GitHub Releases | Google Play, one-time $25 |
+| D3 Mac signing | Ad-hoc signed, "Open Anyway" once, with a screenshot guide; `install.sh` from source as the alternative. Homebrew's main cask repo required Gatekeeper-passing apps from September 2026 (suspected: final status unconfirmed), so no official cask; a project tap is possible | Apple Developer Program $99/year (notarization, Homebrew cask) |
+| D8 signing key | A free self-made release key (`keytool`) | none |
+| CI, website, issues | GitHub Actions (standard macOS runners free and unlimited for public repos), GitHub Pages, GitHub Issues | none |
+| Test devices | the owner's phones, emulators, Samsung Remote Test Lab (free, real Samsung phones in a browser, suspected still available) for setup screens, volunteer testers from GitHub | none |
+| Income | GitHub Sponsors (available in India with an Indian bank account) and a UPI link in the README | — |
+
 ## 5. The phases
 
 Order: **P0 → P1 → P2 → P3 → P4 → P5 → P6.** P1 items that need nobody run while owner-needed items wait for one
