@@ -19,6 +19,8 @@ java -cp build/classes:build/test io.github.ferry_mtp.ferry.PrivNetRulesTest
 java -cp build/classes:build/test io.github.ferry_mtp.ferry.KeyringTest
 # The bug-report log export removes the same personal fields as the Mac's (LogRedact vectors).
 java -cp build/classes:build/test io.github.ferry_mtp.ferry.LogRedactTest
+# Relay room id and token (P3.2) match the Mac's (RelayToken vectors).
+java -cp build/classes:build/test io.github.ferry_mtp.ferry.RelayTokenTest
 "$BT/d8" --release --min-api 33 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
 cp build/base.apk build/unsigned.apk
 (cd build/dex && zip -q ../unsigned.apk classes.dex)

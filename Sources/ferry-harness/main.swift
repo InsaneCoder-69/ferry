@@ -899,5 +899,7 @@ test("log export: personal fields removed, times and states kept (same vectors a
     }
 }
 
+relayTokenTests()     // P3.2: relay room id and token match the phone (RelayTokenTests.swift)
+
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
