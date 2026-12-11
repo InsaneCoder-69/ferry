@@ -172,11 +172,15 @@ final class MacBeacon: NSObject, CBPeripheralManagerDelegate {
     /// Sends one link message to the phone over Bluetooth: now if it is connected, else as soon as it comes (the
     /// advertisement asks it to). Only for the uses in LINK-PROTOCOL.md ("Bluetooth side channel"); a message over
     /// 4 KB is refused and logged. Call from any thread.
-    func bleSend(_ m: [String: Any]) {
+    /// force: send even while the normal link counts as up. The privnet re-ask needs it: 12-11 the phone's Wi-Fi had just
+    /// gone off, the Mac's session was dead but not yet timed out, and the "asked again over Bluetooth" was dropped here
+    /// in silence while the phone sat connected over Bluetooth waiting.
+    func bleSend(_ m: [String: Any], force: Bool = false) {
         let type = m["t"] as? String ?? "?"
         guard let json = try? JSONSerialization.data(withJSONObject: m) else { return }
         queue.async {
-            guard self.secret != nil, !self.linkUp else { return }
+            guard self.secret != nil else { return }
+            if self.linkUp && !force { if type.hasPrefix("privnet") { self.log("Bluetooth channel: \(type) not sent (the link counts as up)") }; return }
             if json.count > BleWire.maxMessage { self.log("Bluetooth channel: refused \(type), \(json.count) bytes (max \(BleWire.maxMessage))"); return }
             if let p = self.peer, p.session != nil { self.transmit(json, type: type, to: p); return }
             self.waiting.removeAll { $0.type == type }

@@ -457,7 +457,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // while the beacon can carry them (advertising with a paired phone's token).
         privnet.sideChannel = { [weak self] m in
             guard let self, self.macBeacon.state == "advertising" else { return false }
-            self.macBeacon.bleSend(m); return true
+            self.macBeacon.bleSend(m, force: true); return true
         }
         refreshMacBeacon(allowPrompt: false)
         // Ferry just started (login, update, reboot): if the phone is near but not linked, ask it to try the link now.
