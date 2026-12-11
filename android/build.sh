@@ -17,6 +17,8 @@ java -cp build/classes:build/test io.github.ferry_mtp.ferry.BleWireTest
 java -cp build/classes:build/test io.github.ferry_mtp.ferry.PrivNetRulesTest
 # Same for the device keyring: pair secrets, join numbers and list text match the Mac's (ferry-harness vectors).
 java -cp build/classes:build/test io.github.ferry_mtp.ferry.KeyringTest
+# The bug-report log export removes the same personal fields as the Mac's (LogRedact vectors).
+java -cp build/classes:build/test io.github.ferry_mtp.ferry.LogRedactTest
 "$BT/d8" --release --min-api 33 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
 cp build/base.apk build/unsigned.apk
 (cd build/dex && zip -q ../unsigned.apk classes.dex)

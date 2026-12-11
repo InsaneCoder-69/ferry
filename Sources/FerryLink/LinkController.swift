@@ -2036,6 +2036,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "beacon:off" { beaconHeldOff = true; macBeacon.stop(); linkLog("mac beacon: held off (test)") }
             else if c == "beacon:on" { beaconHeldOff = false; refreshMacBeacon(allowPrompt: false); linkLog("mac beacon: released (test)") }
             else if c == "battread" { session?.send(["t": "battery_req"]) }     // one precise battery reading (P0.3)
+            else if c == "logsave" {        // P6.7 test: the bug-report export, written to a temporary file (never sent anywhere)
+                let path = NSTemporaryDirectory() + "ferry-log-test.txt", text = redactedLog()
+                do { try text.write(toFile: path, atomically: true, encoding: .utf8); linkLog("log export: \(text.split(separator: "\n").count) lines to \(path)") }
+                catch { linkLog("log export: could not write the test file (\(error.localizedDescription))") }
+            }
             else if c == "smscheck" { smsCheck = true; session?.send(["t": "sms_threads", "n": 40]) }
             else if c == "usbgate" {
                 let others = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }
@@ -2265,6 +2270,31 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var photos: RecentPhotosWindowController?
     /// Transfers that are photos picked in the Recent Photos window: opened when they finish.
     var incomingPhoto: Set<UInt32> = []
+    /// P6.7: the log a person saves for a bug report, personal fields removed (`LogRedact`). Ferry never sends it.
+    /// The phone's own lines are in it too (the phone forwards them while linked); the phone has its own share button.
+    func redactedLog() -> String {
+        var names = [Host.current().localizedName, NSFullUserName(), NSUserName(), phoneName].compactMap { $0 }
+        names += store.pairs.values.compactMap { $0["name"] }
+        if privnet.homeName != "your Wi-Fi" { names.append(privnet.homeName) }
+        if let w = CWWiFiClient.shared().interface()?.ssid() { names.append(w) }
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        return "Ferry Mac log, version \(v), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)\n"
+            + "Names, addresses, numbers and anything in quotes are removed. Read it before you share it.\n\n"
+            + LogRedact.clean(LogRing.snapshot(), names: names)
+    }
+
+    @objc func saveLogForBugReport() {
+        let text = redactedLog()
+        let p = NSSavePanel()
+        p.nameFieldStringValue = "Ferry log.txt"
+        p.allowedContentTypes = [.plainText]
+        p.message = "Names, addresses, numbers and anything in quotes are removed. Read it before you share it."
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let u = p.url else { return }
+        do { try text.write(to: u, atomically: true, encoding: .utf8); linkLog("log export: saved by the user") }
+        catch { post(id: "logsave", title: "The log wasn't saved", body: "Choose another folder and try again (\(error.localizedDescription)).") }
+    }
+
     @objc func openRecentPhotos() {
         guard session != nil else { return }
         if photos == nil {
@@ -2366,6 +2396,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         u.toolTip = "Universal Control: push the pointer past the right edge of the screen to use the phone with this mouse and keyboard. Move back past the phone's left edge to return."
         m.addItem(u)
         m.addItem(.separator())
+        let lg = NSMenuItem(title: "Save Log for a Bug Report…", action: #selector(saveLogForBugReport), keyEquivalent: ""); lg.target = self
+        lg.toolTip = "Saves what Ferry did recently, with names, addresses, numbers and anything in quotes removed. Nothing is sent: you choose where it goes."
+        m.addItem(lg)
         let hint = NSMenuItem(title: "Open This Menu From Anywhere", action: nil, keyEquivalent: "f")
         hint.keyEquivalentModifierMask = [.control, .option]; m.addItem(hint)
         m.addItem(NSMenuItem(title: "Quit Ferry", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
