@@ -882,18 +882,21 @@ public class FerryInput extends AccessibilityService {
 
     /** Test only (the Mac's timed click, 3.16): when the down and up arrived and when the finger really lifted. */
     private int probeId;
-    private long probeDownAt, probeUpAt;
+    private long probeDownAt, probeUpAt, probeDownDone, probeUpSent;
     private void onProbe(int a, int probe) {
         if (probe == 0) { if (a == 0) probeId = 0; return; }
         long now = SystemClock.uptimeMillis();
-        if (a == 0) { probeId = probe; probeDownAt = now; probeUpAt = 0; }
+        if (a == 0) { probeId = probe; probeDownAt = now; probeUpAt = 0; probeDownDone = 0; probeUpSent = 0; }
         else if (a == 2 && probe == probeId) probeUpAt = now;
     }
     private void probeLifted() {
         if (probeId == 0 || probeUpAt == 0) return;
         long now = SystemClock.uptimeMillis();
         LinkService s = LinkService.instance;
-        if (s != null) s.send(LinkService.json("touch_done").put2("probe", probeId).put2("held", now - probeDownAt).put2("lift", now - probeUpAt));
+        // downdone: the down segment's onCompleted, after the down arrived. upsent: the last segment dispatched, after the up
+        // arrived (it waits for the previous segment's onCompleted). Together they say where a late lift loses its time.
+        if (s != null) s.send(LinkService.json("touch_done").put2("probe", probeId).put2("held", now - probeDownAt).put2("lift", now - probeUpAt)
+                .put2("downdone", probeDownDone == 0 ? -1 : probeDownDone - probeDownAt).put2("upsent", probeUpSent == 0 ? -1 : probeUpSent - probeUpAt));
         probeId = 0;
     }
 
@@ -941,7 +944,7 @@ public class FerryInput extends AccessibilityService {
             return;
         }
         lastX = tgtX; lastY = tgtY; lastAt = now; moved = false;
-        if (last) { down = false; upPending = false; }
+        if (last) { down = false; upPending = false; if (probeId != 0 && probeUpAt != 0) probeUpSent = SystemClock.uptimeMillis(); }
         dispatch(stroke);
     }
 
@@ -950,6 +953,7 @@ public class FerryInput extends AccessibilityService {
         boolean ok = dispatchGesture(new GestureDescription.Builder().addStroke(s).build(), new GestureResultCallback() {
             @Override public void onCompleted(GestureDescription g) {
                 inFlight = false;
+                if (probeId != 0 && probeDownDone == 0) probeDownDone = SystemClock.uptimeMillis();
                 if (!s.willContinue()) { stroke = null; probeLifted(); }
                 pump();
             }
