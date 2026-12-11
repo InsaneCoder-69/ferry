@@ -307,6 +307,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   password without the Mac's password (likely part of the 10 s). Fixed (0.4.146): with the phone connected, the tap asks the phone first
   and reads the Keychain only after 2 s without an answer; the phone's pair is compared by a hash in defaults, not a
   Keychain read. The 3 rounds still to run; the prompt left on screen 03:44 needs the owner (Cancel is fine).
+- 04:20 round on 0.4.148: the tap asked the phone at 0.0 s (no Keychain), but a locked phone can't turn its hotspot on, and
+  25 s later the Mac opened a modal password window. Fixed in 0.4.149 (`hotspot_wait`: waits 2 min with "Unlock your phone";
+  checked: no modal, gave up quietly at 148 s). Rounds need the owner awake (phone unlocked).
 - 12-11 night: 🟡 built (Mac logs keychain read ms and each hop "N s after the tap"; phone logs the ask; the saved pair
   joins only after 2 s without the phone's answer). Needs the 3 rounds.
 - Before: tap 11:49:45Z → first phone answer 11:49:55Z.
@@ -369,6 +372,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 **P1.13 Backlog left from the tally (ECOSYSTEM R3)** — (b) and (c) 🟡 built in 0.4.138 ((b): after an unlock, an invisible
   activity asks once, the helper presses Allow; never again after a refusal or a second off; rule host-tested in
   `PrivNetRulesTest`. (c): Ferry's own page with a fallback to the list). (a) needs the cable.
+- 12-12 04:28 emulator Android 14, 0.4.149: (b) ✅ revoked → unlock → Ferry's ask screen, the helper pressed Allow,
+  granted again (logged "back on"); (c) ✅ the step opens `Settings$NotificationAccessDetailsActivity` for Ferry.
+  Realme half not run (it means revoking on the owner's phone).
 - (a) turning the phone's Wi-Fi off ended the cable session for 2 s (suspected): reproduce once with the cable in.
 - (b) Ferry regains its own "Allow notifications" when it was revoked, respecting a repeated off (once, then never).
 - (c) open the exact Notification access page (`ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS` with Ferry's component;
