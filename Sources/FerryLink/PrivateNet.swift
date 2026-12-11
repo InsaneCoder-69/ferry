@@ -128,6 +128,7 @@ final class PrivateNet: NSObject {
         else if !mk.wasJoined { CWWiFiClient.shared().interface(withName: i)?.disassociate() }
         else { Self.networksetup(["-setairportpower", i, "off"]); Thread.sleep(forTimeInterval: 0.8); Self.networksetup(["-setairportpower", i, "on"]) }
         linkLog("privnet: Ferry quit during a round; gave the Mac its Wi-Fi back")
+        if mk.forgetAfter { linkLog("privnet: \(mk.hotspot): " + HotspotJoin.forget(mk.hotspot, iface: i)) }
     }
 
     /// At launch: a marker means the last run left the Mac on the phone's network (crash, force quit, power loss).
@@ -237,7 +238,8 @@ final class PrivateNet: NSObject {
                 return DispatchQueue.main.async { self?.apply(self?.m.on(.joined(ok: false, why: "no Wi-Fi on this Mac"), now: Date()) ?? []) }
             }
             // Saved before anything changes, so a crash from here on still comes back.
-            let mk = PrivNetMarker(home: now.ssid, wifiWasOn: now.on, wasJoined: now.joined, hotspot: ssid, at: Date())
+            let mk = PrivNetMarker(home: now.ssid, wifiWasOn: now.on, wasJoined: now.joined, hotspot: ssid, at: Date(),
+                                   knownBefore: HotspotJoin.knownNetworks(i).contains(ssid))
             var still = false
             DispatchQueue.main.sync {
                 guard let self, self.m.state == .joining else { return }      // stopped meanwhile: leave nothing behind
@@ -250,7 +252,7 @@ final class PrivateNet: NSObject {
                 guard let self, self.m.state == .joining else { return }
                 let j = HotspotJoin(); self.joiner = j
                 let t0 = Date()
-                j.join(ssid: ssid, password: pass, timeout: PrivNetRules.joinTimeout, log: { linkLog("privnet: " + $0) }) { [weak self] ok, msg in
+                j.join(ssid: ssid, password: pass, timeout: PrivNetRules.joinTimeout, remember: false, log: { linkLog("privnet: " + $0) }) { [weak self] ok, msg in
                     guard let self, self.joiner === j else { return }
                     self.joiner = nil
                     guard ok else { return self.apply(self.m.on(.joined(ok: false, why: msg == HotspotJoin.notFound ? "not found" : msg), now: Date())) }
@@ -337,6 +339,14 @@ final class PrivateNet: NSObject {
     /// Back to where the marker says the Mac was. Each step is followed by a check that the Mac is off the phone's
     /// network (and on one of its own when it was before). True when that holds.
     static func goHome(_ mk: PrivNetMarker) -> Bool {
+        let ok = goHomeSteps(mk)
+        // The phone's one-time network must not pile up in Known Networks (the join normally doesn't remember it;
+        // this catches an older macOS without that call, and a marker left by an older build).
+        if ok, mk.forgetAfter, let i = HotspotJoin.wifiInterface() { linkLog("privnet: \(mk.hotspot): " + HotspotJoin.forget(mk.hotspot, iface: i)) }
+        return ok
+    }
+
+    private static func goHomeSteps(_ mk: PrivNetMarker) -> Bool {
         guard let i = HotspotJoin.wifiInterface() else { return true }
         func onPhone() -> Bool {
             if let s = CWWiFiClient.shared().interface(withName: i)?.ssid() ?? HotspotJoin.currentSSID(interface: i) { return s == mk.hotspot }

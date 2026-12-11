@@ -135,9 +135,14 @@ public struct PrivNetMarker: Codable, Equatable, Sendable {
     public var hotspot: String      // the phone's network
     public var gateway: String?     // the phone's address there, once joined
     public var at: Date
-    public init(home: String?, wifiWasOn: Bool, wasJoined: Bool, hotspot: String, gateway: String? = nil, at: Date) {
+    /// The phone's network was already in the Mac's Known Networks before the round (nil: a marker from an older build).
+    public var knownBefore: Bool?
+    public init(home: String?, wifiWasOn: Bool, wasJoined: Bool, hotspot: String, gateway: String? = nil, at: Date, knownBefore: Bool? = nil) {
         self.home = home; self.wifiWasOn = wifiWasOn; self.wasJoined = wasJoined; self.hotspot = hotspot; self.gateway = gateway; self.at = at
+        self.knownBefore = knownBefore
     }
+    /// Once home, the phone's one-time network leaves the Mac's Known Networks, unless the person had it there before.
+    public var forgetAfter: Bool { knownBefore != true && !hotspot.isEmpty }
     public func encoded() -> Data { (try? JSONEncoder().encode(self)) ?? Data() }
     public static func decode(_ d: Data?) -> PrivNetMarker? { d.flatMap { try? JSONDecoder().decode(PrivNetMarker.self, from: $0) } }
 }
