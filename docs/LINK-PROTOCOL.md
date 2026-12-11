@@ -86,7 +86,8 @@ The plaintext's first byte is its type:
 | `file` | both | `id`, `name`, `size`, `clip`; from 0.4.146 also `rid` (resume id, same for every try) and `from` (start offset); then 0x02 chunks |
 | `file_end` | both | `id` |
 | `file_q` | both | `rid`: how much of this resumable send already arrived (P4.4, 0.4.146) |
-| `file_have` | both | `rid`, `have` (bytes kept; 0 = none). The re-send then carries `"from": have` in `file`; a half file is kept 15 min. Old peers never answer: the sender waits 5 s and starts from 0 |
+| `file_have` | both | `rid`, `have` (bytes kept; 0 = none). The re-send then carries `"from": have` in `file`; a half file is kept 15 min. A half file is resumed only for the same `size`. Old peers never answer: the sender waits 10 s (20 s on the relay) and starts from 0 |
+| `file_bad` | both | `rid`: the receiver can't continue or discarded this send (0.4.147); the sender sends the file whole again with a new `rid` (the phone, if its send already ended, says "Not sent: share it again") |
 | `mirror_start` | Mac→phone | Mac's mirror window opened. The phone asks the user (Android requires consent per session) |
 | `mirror_stop` | Mac→phone | window closed |
 | `mirror_key` | Mac→phone | decoder lost sync: resend the stream header and a keyframe |
@@ -164,7 +165,7 @@ When the Mac and the phone share no Wi-Fi and the person asks for a big job (a f
 | `privnet_stop` | Mac→phone | the Mac is done (sent just before it leaves): turn the hotspot off |
 | `privnet_stopped` | phone→Mac | `why`: `idle` (no `privnet_start`/`privnet_busy` for 2 min), `mac_left` (the Mac's link over the hotspot ended and didn't come back in 10 s), `system` (Android stopped it). The Mac goes home. |
 
-Wake: once joined, the Mac sends the UDP datagram `ferry-wake privnet` to port 47131 of its router on that network (the phone) every second until the link is up. The phone, with its hotspot on, connects back to the sender (closing a Wi-Fi session it still holds to the Mac's old address). A session from that address never becomes the Mac's saved phone address.
+Wake: once joined, the Mac sends the UDP datagram `ferry-wake privnet <nonce> <tag>` (SECURITY fix 7, format in WakeTag.swift) to port 47131 of its router on that network (the phone) every second until the link is up. The phone, with its hotspot on, connects back to the sender (closing a Wi-Fi session it still holds to the Mac's old address). A session from that address never becomes the Mac's saved phone address.
 
 The Mac's side of a round (LinkCore/PrivNet.swift, tested by ferry-harness): ask (25 s) → one line ("Your Mac will leave <Wi-Fi> for about a minute to reach the phone directly."; for Phone Screen "while Phone Screen is open") → 2 s later save the marker ("must return to <ssid>", UserDefaults `privnetMarker`) and join (40 s) → wake until the link is up (20 s) → run the job → 2 s after the last job ends: `privnet_stop`, then back to the Mac's own Wi-Fi (rejoin it by name, else Wi-Fi off and on so macOS picks its usual network). It also goes back when the phone's link is gone 10 s, the phone stops the hotspot, the cable link comes, after 15 min (2 h for Phone Screen), on the menu's "Back to <Wi-Fi> Now", at quit (Wi-Fi off and on), and at the next launch when the marker is still there (crash).
 

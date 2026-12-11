@@ -68,6 +68,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var incomingRid: [UInt32: String] = [:]
     private var partials: [String: (url: URL, name: String, size: Int64, have: Int64, at: Date)] = [:]
     private var haveWaiters: [String: (Int64) -> Void] = [:]
+    /// Sends the phone said it can't continue ("file_bad"): the loop stops and the file goes again whole.
+    private let badLock = NSLock()
+    private var badRids = Set<String>()
+    private func isBad(_ rid: String) -> Bool { badLock.lock(); defer { badLock.unlock() }; return badRids.remove(rid) != nil }
+    private var sendsByRid: [String: (url: URL, clip: Bool, tries: Int, moves: Int, done: Bool)] = [:]
     var lockTimer: Timer?
     var lockDryRun = false
     var testFarUntil = Date.distantPast      // test hook blefar:<s>: Bluetooth reads "far" until then
@@ -943,6 +948,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "push_token": relayRegisterPush(m, phoneId: session?.peerId ?? "")
         case "file_q":                              // P4.4: the phone resumes a send to this Mac
             if let rid = m["rid"] as? String { prunePartials(); session?.send(["t": "file_have", "rid": rid, "have": partials[rid]?.have ?? 0]) }
+        case "file_bad":                            // the phone couldn't continue a resumed send: send it whole
+            if let rid = m["rid"] as? String, let x = sendsByRid.removeValue(forKey: rid) {
+                badLock.lock(); if !x.done { badRids.insert(rid) }; badLock.unlock()
+                linkLog("file send: the phone couldn't keep \(x.url.lastPathComponent); sending it whole again")
+                resend(x.url, clip: x.clip, tries: x.tries + 1, moves: x.moves, rid: UUID().uuidString.lowercased())
+            }
         case "file_have":
             if let rid = m["rid"] as? String { haveWaiters.removeValue(forKey: rid)?((m["have"] as? NSNumber)?.int64Value ?? 0) }
         case "battery_mode":
@@ -1045,7 +1056,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let rid = m["rid"] as? String, from = (m["from"] as? NSNumber)?.int64Value ?? 0
             let size = (m["size"] as? NSNumber)?.int64Value ?? -1
             // P4.4: the rest of a half file kept from a cut-off send.
-            if !clip, let rid, from > 0, let p = partials.removeValue(forKey: rid), p.have >= from, let h = try? FileHandle(forWritingTo: p.url) {
+            if !clip, let rid, from > 0 {
+                guard let p = partials.removeValue(forKey: rid), p.have >= from, p.size == size,
+                      let h = try? FileHandle(forWritingTo: p.url) else {
+                    // The rest of a file this Mac no longer has the start of: ask for it whole (never a silent loss).
+                    linkLog("file: no half of \(final) to continue; asking the phone to send it whole")
+                    session?.send(["t": "file_bad", "rid": rid])
+                    return
+                }
                 try? h.truncate(atOffset: UInt64(from)); _ = try? h.seekToEnd()
                 incoming[id] = (h, p.url, size); incomingName[id] = final; incomingRid[id] = rid
                 TransferBoard.shared.start("in:\(id)", name: final, size: size, toPhone: false)
@@ -1053,6 +1071,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog("file: resuming \(final) at \(from) of \(size) bytes")
                 return
             }
+            if !clip, let rid, let old = partials.removeValue(forKey: rid) { try? FileManager.default.removeItem(at: old.url) }
             let url = clip ? clipDir(out: false).appendingPathComponent(final) : Self.partURL(id: id, name: final)
             if !clip { incomingName[id] = final; if let rid { incomingRid[id] = rid } }
             if clip { incomingClip.insert(id) }
@@ -1066,13 +1085,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             guard let id = (m["id"] as? NSNumber)?.uint32Value, let f0 = incoming.removeValue(forKey: id) else { return }
             var f = f0
             let final = incomingName.removeValue(forKey: id)
-            incomingRid[id] = nil
+            let doneRid = incomingRid.removeValue(forKey: id)
             let got = (try? f.0.offset()).map { Int64($0) } ?? -1
             try? f.0.close()
             TransferBoard.shared.end("in:\(id)", ok: !(f.2 >= 0 && got != f.2))
             if f.2 >= 0 && got != f.2 {      // short or long: never leave a corrupt file looking complete
                 try? FileManager.default.removeItem(at: f.1)
-                linkLog("file DISCARDED: \(final ?? f.1.lastPathComponent) got \(got) of \(f.2) bytes")
+                linkLog("file DISCARDED: \(final ?? f.1.lastPathComponent) got \(got) of \(f.2) bytes" + (doneRid != nil ? "; asked the phone to send it again" : ""))
+                if let doneRid { session?.send(["t": "file_bad", "rid": doneRid]) }
                 return
             }
             if incomingClip.remove(id) != nil { return putClipFile(f.1) }
@@ -1186,7 +1206,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private func askHave(_ s: Session, _ rid: String, _ done: @escaping (Int64) -> Void) {
         haveWaiters[rid] = done
         s.send(["t": "file_q", "rid": rid])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.haveWaiters.removeValue(forKey: rid)?(0) }
+        let wait: Double = s.transportKind == "relay" ? 20 : 10
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.haveWaiters.removeValue(forKey: rid)?(0) }
     }
 
     /// Where a file from the phone is written while it arrives: hidden, in Downloads (same disk, so the final rename is
@@ -1456,6 +1477,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         guard !s.isClosed else { try? h.close(); return resend(url, clip: clip, tries: tries + 1, moves: moves, rid: rid) }
         if from > 0 { try? h.seek(toOffset: UInt64(from)) }
         let id = UInt32.random(in: 1..<0x7000_0000)      // 0x7000_0000 and up belong to Phone Files (FsClient)
+        if !clip { sendsByRid[rid] = (url, clip, tries, moves, false) }
         s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size, "clip": clip, "rid": rid, "from": from])
         let tid = "out:\(id)"
         TransferBoard.shared.start(tid, name: url.lastPathComponent, size: size, toPhone: true,
@@ -1464,14 +1486,21 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         DispatchQueue.global(qos: .userInitiated).async {
             let sem = DispatchSemaphore(value: 4)        // at most 4 chunks (1 MiB) in flight
             let t0 = Date()
+            var bad = false
             while !s.isClosed, let d = try? h.read(upToCount: 256 * 1024), !d.isEmpty {
+                if self.isBad(rid) { bad = true; break }
                 sem.wait()
                 let n = Int64(d.count)
                 s.sendChunk(id, d) { TransferBoard.shared.add(tid, bytes: n); sem.signal() }
             }
             for _ in 0..<4 { sem.wait() }        // all chunks handed to the network
             for _ in 0..<4 { sem.signal() }      // libdispatch traps if a semaphore dies below its start value
+            if bad || self.isBad(rid) {          // file_bad: the re-send (new id) is already on its way
+                TransferBoard.shared.end(tid, ok: false)
+                return
+            }
             if s.isClosed {
+                DispatchQueue.main.async { self.sendsByRid[rid] = nil }
                 TransferBoard.shared.end(tid, ok: false)
                 linkLog("file send cut off (connection changed): \(url.lastPathComponent); sending it again once the phone is back")
                 return DispatchQueue.main.async {
@@ -1484,6 +1513,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             s.send(["t": "file_end", "id": id])
             TransferBoard.shared.end(tid, ok: true)
+            DispatchQueue.main.async {          // a late file_bad (the phone discarded it) still gets a whole re-send for 10 min
+                if self.sendsByRid[rid] != nil { self.sendsByRid[rid]?.done = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 600) { self.sendsByRid[rid] = nil }
+            }
             let secs = Date().timeIntervalSince(t0)
             linkLog(String(format: "file sent: %@ %.1f MB in %.2f s (%.1f MB/s)", url.lastPathComponent,
                            Double(size) / 1e6, secs, Double(size) / 1e6 / max(secs, 0.001)))

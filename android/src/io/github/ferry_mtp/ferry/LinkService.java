@@ -154,7 +154,6 @@ public class LinkService extends Service implements Link.Listener {
         android.hardware.usb.UsbAccessory[] list = getSystemService(android.hardware.usb.UsbManager.class).getAccessoryList();
         FerryInput.log("usb: retry " + usbRetries + ", accessory " + (list != null && list.length > 0 ? "attached" : "gone"));
         checkUsbAccessory();
-        worker.post(this::dropOrphanedDownloads);
     }
 
     synchronized void startUsb(android.hardware.usb.UsbAccessory a) {
@@ -217,6 +216,9 @@ public class LinkService extends Service implements Link.Listener {
         BleChannel.init(this);
         Crashes.start(this);
         try { Push.start(getApplicationContext()); } catch (Throwable t) { FerryInput.log("push: not started (" + t + ")"); }   // P3.3/P3.6
+        // Half files from a process that died mid-transfer: only at start-up, when none are open or kept for a resume
+        // (it ran on every cable retry before 0.4.147 and removed transfers still arriving over Wi-Fi).
+        new Thread(this::dropOrphanedDownloads, "ferry-sweep").start();
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CH_LINK, "Connection to your Mac", NotificationManager.IMPORTANCE_MIN));
         nm.createNotificationChannel(new NotificationChannel(CH_EVENTS, "Ring and files", NotificationManager.IMPORTANCE_HIGH));
@@ -338,21 +340,28 @@ public class LinkService extends Service implements Link.Listener {
 
     /** The Mac (re)starting or waking sends a UDP "ferry-wake" here: connect at once instead of waiting out the backoff. */
     static final int WAKE_PORT = 47131;
-    /** SECURITY.md fix 7: a wake must carry a tag made with one of this phone's pairing secrets. Until the first tagged
-     *  wake arrives (a Mac from before 0.4.145) a bare one is still taken; after that, never again. */
+    /** SECURITY.md fix 7 (v2): a wake must carry a fresh nonce and a tag made with one of this phone's pairing secrets.
+     *  Until the first v2 wake arrives (a Mac before 0.4.147) a bare or v1 one is still taken; after that, never again. */
+    private final java.util.LinkedHashMap<String, Long> seenWakeNonces = new java.util.LinkedHashMap<>();
     private boolean wakeTrusted(String msg) {
         SharedPreferences p = prefs(this);
-        String tag = WakeTag.tagOf(msg);
-        if (tag == null) {
-            if (p.getBoolean("wakeTagSeen", false)) { logRefusedWake("no tag"); return false; }
+        WakeTag.Wake w = WakeTag.parse(msg);
+        if (w == null) {
+            if (p.getBoolean("wakeTag2Seen", false)) { logRefusedWake("no tag"); return false; }
             return true;
         }
         java.util.List<byte[]> keys = new java.util.ArrayList<>();
         for (java.util.Map.Entry<String, ?> e : p.getAll().entrySet())
             if ((e.getKey().equals("lt") || e.getKey().startsWith("lt:")) && e.getValue() instanceof String)
                 try { keys.add(Base64.decode((String) e.getValue(), Base64.DEFAULT)); } catch (Exception ignored) { }
-        if (!WakeTag.ok(tag, keys, System.currentTimeMillis())) { logRefusedWake("tag doesn't verify"); return false; }
-        if (!p.getBoolean("wakeTagSeen", false)) p.edit().putBoolean("wakeTagSeen", true).apply();
+        if (!WakeTag.ok(w, keys, System.currentTimeMillis())) { logRefusedWake("tag doesn't verify (or clocks over 5 min apart)"); return false; }
+        long now = SystemClock.elapsedRealtime();
+        synchronized (seenWakeNonces) {
+            for (java.util.Iterator<Long> it = seenWakeNonces.values().iterator(); it.hasNext(); ) if (now - it.next() > 11 * 60_000) it.remove();
+            if (seenWakeNonces.containsKey(w.nonceHex)) { logRefusedWake("a repeat"); return false; }
+            seenWakeNonces.put(w.nonceHex, now);
+        }
+        if (!p.getBoolean("wakeTag2Seen", false)) p.edit().putBoolean("wakeTag2Seen", true).apply();
         return true;
     }
     private long refusedWakeLogged;
@@ -506,7 +515,7 @@ public class LinkService extends Service implements Link.Listener {
         SharedPreferences p = prefs(c);
         SharedPreferences.Editor e = p.edit();
         for (String k : p.getAll().keySet())
-            if (k.equals("lt") || k.startsWith("lt:") || k.startsWith("kr_") || k.equals("macId") || k.equals("macName") || k.equals("host") || k.equals("wakeTagSeen")) e.remove(k);
+            if (k.equals("lt") || k.startsWith("lt:") || k.startsWith("kr_") || k.equals("macId") || k.equals("macName") || k.equals("host") || k.equals("wakeTag2Seen")) e.remove(k);
         e.commit();
         synchronized (LinkService.class) { keyringInstance = null; }
         Companion.forget(c);
@@ -896,12 +905,14 @@ public class LinkService extends Service implements Link.Listener {
             void next() {
                 NsdServiceInfo s;
                 synchronized (waiting) { if (resolving[0] || waiting.isEmpty()) return; s = waiting.poll(); resolving[0] = true; }
-                nsd.resolveService(s, new NsdManager.ResolveListener() {
-                    public void onResolveFailed(NsdServiceInfo s, int e) { done(); }
-                    public void onServiceResolved(NsdServiceInfo s) {
-                        try { found(s); } finally { done(); }
-                    }
-                });
+                try {
+                    nsd.resolveService(s, new NsdManager.ResolveListener() {
+                        public void onResolveFailed(NsdServiceInfo s, int e) { done(); }
+                        public void onServiceResolved(NsdServiceInfo s) {
+                            try { found(s); } finally { done(); }
+                        }
+                    });
+                } catch (RuntimeException e) { FerryInput.log("wifi: resolve refused (" + e + ")"); done(); }
             }
             void done() { synchronized (waiting) { resolving[0] = false; } next(); }
             void found(NsdServiceInfo s) {
@@ -910,7 +921,9 @@ public class LinkService extends Service implements Link.Listener {
                 java.util.Map<String, String> family = new java.util.HashMap<>();
                 if (k != null) for (Keyring.Member m : k.list().live())
                     if (m.kind.equals("mac") && !m.id.equals(cur) && !k.secretsFor(m.id).isEmpty()) family.put(m.id, m.name);
-                int what = LinkNames.match(s.getServiceName(), id, cur, macName, family.keySet());
+                // Some phones' NSD gives no TXT: the last service name that matched (saved) counts as ours too.
+                String saved = (id == null || id.isEmpty()) && s.getServiceName().equals(macService) ? macService : macName;
+                int what = LinkNames.match(s.getServiceName(), id, cur, saved, family.keySet());
                 if (what == LinkNames.NOT_OURS) return;
                 if (what == LinkNames.FAMILY) {
                     // Another Mac of this phone's Ferry devices while its own isn't answering: use that one.
@@ -1064,8 +1077,20 @@ public class LinkService extends Service implements Link.Listener {
                 int fid = m.optInt("id"); String fname = m.optString("name", "file"), rid = m.optString("rid", "");
                 long fsize = m.optLong("size", -1), from = m.optLong("from", 0);
                 if (m.optBoolean("clip")) openClip(fid, fname);
-                else if (from > 0 && !rid.isEmpty() && resumeIncoming(fid, fname, fsize, rid, from)) { }
-                else { openIncoming(fid, fname, fsize); if (!rid.isEmpty()) incomingRid.put(fid, rid); }
+                else if (from > 0 && !rid.isEmpty()) {
+                    // The rest of a file this phone no longer has the start of: ask for it whole (never a silent loss).
+                    if (!resumeIncoming(fid, fname, fsize, rid, from)) {
+                        FerryInput.log("files: no half of " + fname + " to continue; asking the Mac to send it whole");
+                        send(json("file_bad").put2("rid", rid));
+                    }
+                }
+                else {
+                    if (!rid.isEmpty()) {            // a re-send from 0: an older half under the same id is no longer needed
+                        Partial old; synchronized (this) { old = partials.remove(rid); }
+                        if (old != null) try { getContentResolver().delete(old.uri, null, null); } catch (Exception ignored) { }
+                    }
+                    openIncoming(fid, fname, fsize); if (!rid.isEmpty()) incomingRid.put(fid, rid);
+                }
                 break;
             }
             case "file_q": {                             // P4.4: the Mac resumes a send to this phone
@@ -1073,6 +1098,17 @@ public class LinkService extends Service implements Link.Listener {
                 prunePartials();
                 Partial p; synchronized (this) { p = partials.get(rid); }
                 send(json("file_have").put2("rid", rid).put2("have", p == null ? 0 : p.have));
+                break;
+            }
+            case "file_bad": {                           // the Mac couldn't continue a resumed send: send it whole
+                String rid = m.optString("rid", "");
+                badRids.put(rid, Boolean.TRUE);
+                String n = sentRecently.remove(rid);
+                if (n != null) {
+                    badRids.remove(rid);
+                    FerryInput.log("file to Mac: the Mac couldn't keep " + n + " after it was sent", true);
+                    event(90, "Not sent: " + n, "The connection changed while it was being sent. Share it again.", null);
+                }
                 break;
             }
             case "file_have": {
@@ -1236,6 +1272,9 @@ public class LinkService extends Service implements Link.Listener {
     private final Map<Integer, String> incomingRid = new HashMap<>();
     private final Map<String, Partial> partials = new HashMap<>();
     private final Map<String, java.util.concurrent.ArrayBlockingQueue<Long>> haveWaiters = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Boolean> badRids = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, String> sentRecently = new java.util.concurrent.ConcurrentHashMap<>();    // rid -> name, 10 min
+    static final String SEND_WHOLE = "\u0000whole";
 
     private synchronized void prunePartials() {
         long now = SystemClock.elapsedRealtime();
@@ -1252,7 +1291,7 @@ public class LinkService extends Service implements Link.Listener {
     private boolean resumeIncoming(int id, String name, long size, String rid, long from) {
         Partial p;
         synchronized (this) { p = partials.remove(rid); }
-        if (p == null || p.have < from) return false;
+        if (p == null || p.have < from || p.size != size) { if (p != null) synchronized (this) { partials.put(rid, p); } return false; }
         try {
             ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(p.uri, "rw");
             java.io.FileOutputStream fo = new java.io.FileOutputStream(fd.getFileDescriptor()) {
@@ -1268,7 +1307,7 @@ public class LinkService extends Service implements Link.Listener {
             FerryInput.log("files: resuming " + name + " at " + from + " of " + size + " bytes");
             return true;
         } catch (Exception e) {
-            FerryInput.log("files: couldn't resume " + name + " (" + e + "); taking it from the start");
+            FerryInput.log("files: couldn't resume " + name + " (" + e + ")");
             try { getContentResolver().delete(p.uri, null, null); } catch (Exception ignored) { }
             return false;
         }
@@ -1280,7 +1319,7 @@ public class LinkService extends Service implements Link.Listener {
         haveWaiters.put(rid, q);
         try {
             l.send(json("file_q").put2("rid", rid));
-            Long have = q.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+            Long have = q.poll(l.viaRelay ? 20 : 10, java.util.concurrent.TimeUnit.SECONDS);
             return have == null ? 0 : have;
         } catch (Exception e) { return 0; }
         finally { haveWaiters.remove(rid); }
@@ -1347,7 +1386,7 @@ public class LinkService extends Service implements Link.Listener {
         if (clip != null) { closeClip(id, clip); return; }
         OutputStream o = incoming.remove(id);
         String info = incomingNames.remove(id);
-        incomingRid.remove(id);
+        String doneRid = incomingRid.remove(id);
         if (o == null || info == null) return;
         transferEnded();
         cancelProgress(id);
@@ -1357,7 +1396,8 @@ public class LinkService extends Service implements Link.Listener {
         long[] sz = incomingSize.remove(id);
         if (sz != null && sz[0] >= 0 && sz[0] != sz[1]) {
             getContentResolver().delete(u, null, null);
-            Log.w(TAG, "file DISCARDED: " + parts[1] + " got " + sz[1] + " of " + sz[0]);
+            FerryInput.log("files: DISCARDED " + parts[1] + " (got " + sz[1] + " of " + sz[0] + " bytes)" + (doneRid != null ? "; asked the Mac to send it again" : ""));
+            if (doneRid != null) send(json("file_bad").put2("rid", doneRid));
             return;
         }
         ContentValues v = new ContentValues(); v.put(MediaStore.Downloads.IS_PENDING, 0);
@@ -1833,6 +1873,13 @@ public class LinkService extends Service implements Link.Listener {
             }
             String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt, rid);
             if (cut == null) return;
+            if (cut.equals(SEND_WHOLE)) {               // the Mac lost its half: the whole file again, as a new send
+                FerryInput.log("file to Mac: the Mac couldn't continue " + name + "; sending it whole", true);
+                rid = java.util.UUID.randomUUID().toString(); cutFrom = null;
+                String again = sendFileOnce(l, u, pfd, name, size, clip, 0, rid);
+                if (again == null) return;
+                cutFrom = l; continue;
+            }
             cutFrom = l;
             FerryInput.log("file to Mac cut off (connection changed): " + cut + (attempt < 4 ? "; sending it again" : "; gave up after 4 tries"), true);
         }
@@ -1857,12 +1904,16 @@ public class LinkService extends Service implements Link.Listener {
             byte[] buf = new byte[256 * 1024];
             int n; long sent = from;
             progress(id, name, 0, size, true);
+            badRids.remove(rid);
             while ((n = readFull(in, buf)) > 0) {
                 if (l.closed) return name;
+                if (badRids.remove(rid) != null) return SEND_WHOLE;
                 writing = true; l.sendChunk(id, buf, n); writing = false; sent += n; progress(id, name, sent, size, true);
             }
             if (l.closed) return name;
+            if (badRids.remove(rid) != null) return SEND_WHOLE;
             writing = true; l.send(json("file_end").put2("id", id)); writing = false;
+            if (!clip) { sentRecently.put(rid, name); main.postDelayed(() -> sentRecently.remove(rid), 600_000); }
             double s = (System.nanoTime() - t0) / 1e9;
             Log.i(TAG, String.format("file sent: %s %.1f MB in %.2f s (%.1f MB/s)", name, size / 1e6, s, size / 1e6 / s));
             return null;
