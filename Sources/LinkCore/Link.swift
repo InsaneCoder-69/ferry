@@ -352,9 +352,11 @@ public final class Session {
               var ekPhone = Data(base64Encoded: ekB64), ekPhone.count == 32 else {
             // On the cable a frame left over from the phone's previous session can come first (it was in flight when
             // the cable was reopened); the phone sends a fresh hello right behind it, so skip it rather than give up.
-            if conn.kind == "usb", staleSkipped < 1000 {
+            // The relay does the same (12-12, 4 times after a cut): frames the phone sent on its old session were held
+            // for the Mac's next socket and arrived ahead of its new hello ("bad hello", then 13–20 s to relink).
+            if conn.kind == "usb" || conn.kind == "relay", staleSkipped < 1000 {
                 staleSkipped += 1
-                if staleSkipped == 1 { linkLog("usb: skipping a leftover frame before the phone's hello"); conn.endStalePeer() }
+                if staleSkipped == 1 { linkLog("\(conn.kind): skipping a leftover frame before the phone's hello"); conn.endStalePeer() }
                 return readFrame { [weak self] b in self?.handshake1(b) }
             }
             return reject("bad hello")

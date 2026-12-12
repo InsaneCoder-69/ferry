@@ -150,6 +150,33 @@ func relayTransportTests() {
         relay.stop()
     }
 
+    test("relay transport: leftover frames of the phone's old session ahead of its hello are skipped, not a bad hello") {
+        let relay = try StubRelay()
+        let lt = Data(repeating: 9, count: 32)
+        let legacy = MemPairs(); legacy.save(phoneId: "p-stale", name: "Phone", secret: lt)
+        let (server, _, phones, _) = keyringMac("mac-S", legacy: legacy)
+        let mac = RelayTransport(base: relay.base, secret: lt, side: "mac")
+        mac.open { server.accept(mac) }
+        check(wait(3) { relay.conns["mac"] != nil }, "Mac's room open")
+        let phoneLegacy = MemPairs(); phoneLegacy.save(phoneId: "mac-S", name: "Mac", secret: lt)
+        let phoneKr = Keyring(selfId: "p-stale", selfName: "Phone", kind: "phone", url: nil, legacy: phoneLegacy)
+        let phoneSide = RelayTransport(base: relay.base, secret: lt, side: "phone")
+        phoneSide.open()                    // opened first, so the leftovers go out ahead of the hello
+        check(wait(3) { relay.conns["phone"] != nil }, "phone side connected")
+        // Two sealed-looking frames of an old session (length + random bytes), as the relay would flush them.
+        for n in [40, 300] {
+            var len = UInt32(n).bigEndian
+            let junk = Data(bytes: &len, count: 4) + Data((0..<n).map { _ in UInt8.random(in: 0...255) })
+            let sent = Box<Bool>(false)
+            phoneSide.send(junk) { e in sent.value = e == nil }
+            check(wait(3) { sent.value }, "leftover frame of \(n) bytes sent")
+        }
+        let c = KeyringClient(transport: phoneSide, queue: DispatchQueue(label: "relay-stale"), keyring: phoneKr)
+        check(outcome { c.resume(kind: "phone", $0) } == .ok(peerId: "mac-S"), "handshake after the leftovers")
+        check(wait(3) { phones.value.count == 1 }, "the Mac has a phone session")
+        c.close(); relay.stop()
+    }
+
     test("relay transport: a real LinkServer session through the stub relay (resume handshake, a message each way)") {
         let relay = try StubRelay()
         let lt = Data(repeating: 7, count: 32)
