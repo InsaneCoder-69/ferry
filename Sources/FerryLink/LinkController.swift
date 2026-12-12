@@ -2303,6 +2303,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "lockoff" { if lockWhenAway { toggleLock() }; linkLog("lock when away off") }
             else if c.hasPrefix("blefar:"), let t = Double(c.dropFirst(7)) { testFarUntil = Date() + t; linkLog("test: Bluetooth reads far for \(Int(t)) s") }
             else if c == "mirror" { openMirror() }
+            else if c == "uitime" {
+                // P5.5: how long the Mac's own UI work takes (bar: menus and the window ≤ 100 ms). Main thread, 5 runs each.
+                func ms(_ f: () -> Void) -> [Double] { (0..<5).map { _ in let t = CFAbsoluteTimeGetCurrent(); f(); return (CFAbsoluteTimeGetCurrent() - t) * 1000 } }
+                let menu = ms { rebuildMenu() }
+                let win = isViewLoadedHub ? ms { hub.refresh() } : []
+                let f = { (a: [Double]) in a.isEmpty ? "window not open" : String(format: "median %.1f ms, max %.1f ms", a.sorted()[a.count / 2], a.max() ?? 0) }
+                linkLog("uitime: menu rebuild \(f(menu)); Ferry window refresh \(f(win))")
+            }
             else if c.hasPrefix("hubsnap:"), let v = (hub.window?.contentView as? NSScrollView)?.documentView ?? hub.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                 hub.refresh()
                 v.cacheDisplay(in: v.bounds, to: rep)
