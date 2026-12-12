@@ -129,7 +129,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         updateSubtitle()
         // Only a real wait gets the note: a warm start shows the picture in ~0.3 s, and a flash would be noise.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            guard let self, self.lockPanel == nil, !self.waitsForTap else { return }
+            guard let self, self.lockPanel == nil, !self.waitsForTap, !self.holding else { return }     // 12-12: it covered the far-apart note
             self.startNote("Starting your phone's screen…")
         }
     }
@@ -144,7 +144,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     private var waitsForTap = false
     private var startLabel: NSTextField?
     func startNote(_ title: String, detail: String = "Android starts a fresh screen share every time Phone Screen opens. Ferry accepts it for you; the picture appears in a moment.", force: Bool = false) {
-        guard framesShown == 0 || force else { return }
+        guard (framesShown == 0 && !holding) || force else { return }
         if let l = startLabel { l.attributedStringValue = Self.noteText(title, detail); return }
         let p = NSVisualEffectView()
         p.material = .hudWindow; p.blendingMode = .withinWindow; p.state = .active
@@ -166,12 +166,14 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     }
     /// P3.4: the stream is held while far apart: the last picture goes and the window says why (the next frame, on a
     /// link that allows it, removes the note).
+    /// Far apart (P3.4): the window says why it waits; no other start note may cover that.
+    private var holding = false
     func holdNote(_ title: String, detail: String) {
         phoneState(["state": "off", "reason": "waits until you're near"])
-        waitsForTap = false
+        waitsForTap = false; holding = true
         startNote(title, detail: detail, force: true)
     }
-    private func endStartNote() { startPanel?.removeFromSuperview(); startPanel = nil; startLabel = nil }
+    private func endStartNote() { startPanel?.removeFromSuperview(); startPanel = nil; startLabel = nil; holding = false }
     private static func noteText(_ title: String, _ detail: String) -> NSAttributedString {
         let c = NSMutableParagraphStyle(); c.alignment = .center
         let t = NSMutableAttributedString(string: title + "\n", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: c])

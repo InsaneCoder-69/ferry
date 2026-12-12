@@ -529,7 +529,11 @@ public class MainActivity extends Activity {
         }
         if ("screen".equals(what)) {                // P3.4: far apart, say so here instead of opening a waiting window on the Mac
             int far = FarGuard.screen(s.linkKind(), LinkService.prefs(this).getBoolean(FarGuard.PREF, false));
-            if (far != FarGuard.ALLOW) { Toast.makeText(this, FarGuard.screenToast(far), Toast.LENGTH_LONG).show(); return; }
+            if (far != FarGuard.ALLOW) {      // a box, not a toast: Android cuts a toast to 2 lines (owner, 12-12)
+                new android.app.AlertDialog.Builder(this).setTitle("Phone Screen waits until you're near")
+                        .setMessage(FarGuard.screenToast(far)).setPositiveButton("OK", null).show();
+                return;
+            }
         }
         s.send(LinkService.json("mac_open").put2("what", what));
         Toast.makeText(this, "Opening on your Mac", Toast.LENGTH_SHORT).show();

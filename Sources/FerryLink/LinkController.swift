@@ -1668,7 +1668,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                        onClosed: { [weak self] in self?.mirror = nil; self?.far.mirrorHeld = false })
         mirror = m
         mirrorPhone = session?.peerId
-        m.usbHidAllowed = { [weak self] in guard let self else { return false }; return self.usbLinkOn && !self.phoneInput }
+        // Not while held far apart (12-12: "usb control: on" for a held window, then the relay session dropped 6 s later).
+        m.usbHidAllowed = { [weak self] in guard let self else { return false }; return self.usbLinkOn && !self.phoneInput && !self.far.mirrorHeld }
         m.viaCable = { [weak self] in self?.overUsb ?? false }
         m.airControl = phoneInput
         m.phoneAppOld = phoneAppOld
