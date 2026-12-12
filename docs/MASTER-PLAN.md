@@ -625,6 +625,16 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   typed by hand (never tried).
 - Test: 10/10 crossings both ways, 10/10 scrolls move the page, typing 50 characters without loss, on the cable and Wi-Fi.
 - If it fails: log the event path (`UsbHid.swift` vs gesture path) before changing timing.
+- 12-12 afternoon, owner on the CMF and the realme (0.4.167–0.4.168): owner found the landing spot, speed, scroll,
+  landscape and "not clear when it is on the Mac or the phone" off. Done: two-finger scroll is one finger dragging on
+  the phone in every direction (was a USB wheel: no sideways, home pages turned the wrong way, macOS coasting sent
+  616 notches in 17 s), the finger follows the fingers whatever the Mac's scroll setting (Phone Screen too); pointer
+  speed-up learned per phone (CMF 2.3, realme ~8 px per unit; one Mac-wide value before); the phone tells the Mac when
+  it turns (landscape); the Mac's cursor moves at once on return (macOS ignored it 0.25 s after the warp: "trackpad
+  feels laggy"); the Mac's right edge glows while pushing and stays lit with the phone's name while the mouse is
+  there, the phone's left edge glows as the way back; no bounce back for 0.7 s; the USB mouse stays plugged 2 min so
+  the next crossing starts where the pointer left (no flight from the phone's middle). **Owner on the realme: "so
+  good".** Left: the 10/10 counts; the CMF on 0.4.168; Android's pointer acceleration still makes speed approximate.
 
 **P4.2 Handoff Mac→phone** — 🟡 built 12-11 night: menu "Open <browser> Page on Phone" for the browser used last
   (Safari, Chrome, Brave, Edge, Vivaldi, Arc; AppleScript reads only the address, only on the click; macOS asks once
@@ -683,6 +693,13 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   rule against the real phone (lessons: an emulator-tuned rule once capped it to 15 fps).
 - Test: bars of section 2 on all three links. If it fails: bisect between builds before changing the encoder
   (realtime priority and repeat-frame are already set in `MirrorService.java`).
+- 12-12 CMF (0.4.165, Wi-Fi): 19–36 fps, frame age 33 ms median, 58 ms p95; the encoder 23 ms median. Owner: "a low
+  grade screen recording", no dimming, red sharing dot stays after ✕, two share boxes. Fixed in 0.4.166: 16 Mbit/s on
+  Wi-Fi and the cable (was 6), 4 on the relay, changed in place when the link moves; frame rate aims at the Mac's
+  screen (this Mac: 60 Hz; up to 120 on ProMotion when the encoder can, never below 60); ✕ ends sharing (pause kept
+  only for link drops, 1 min); no rebuild of the share screen when a cable's keyboard/mouse attaches (configChanges);
+  "Modify system settings" asked once when first needed (no step ever asked for it, so new phones never dimmed).
+  Left: the owner's look at sharpness and the dot on the CMF.
 
 **P4.12 Recent Photos (1.22)**
 - Needs: the owner opens it first (agents never look at photos). Test: owner confirms the 24 newest show and one

@@ -71,7 +71,7 @@ Ferry never pretends to be an iPhone and uses no Apple account: each feature goe
 
 | | Supported | Tested on |
 |---|---|---|
-| Phone | Android 13 or newer (any maker) | the test phone (realme, Android 16); Android 13, 14 and 16 emulators |
+| Phone | Android 13 or newer (any maker) | realme GT 6T and Nothing CMF Phone (both Android 16); Android 13, 14 and 16 emulators |
 | Mac | macOS 13 Ventura or newer, Apple silicon | a MacBook Air with Apple silicon, macOS 27.2.1 |
 
 Other makers and real Android 13–15 phones aren't tested yet; [compatibility reports](https://github.com/InsaneCoder-69/ferry/issues) are welcome.
@@ -83,6 +83,8 @@ Known walls (Android or macOS doesn't allow it, so Ferry does something else):
 - Ferry can't unlock the Mac. It locks it when the phone leaves.
 - On Android 15+, one-time codes in other apps' notifications are hidden. They still show for SMS once you allow Messages.
 - On Android 13+, the control switch needs "Allow restricted settings" in App info first, because Ferry is installed from a file.
+- Play Protect may warn about an app installed from a file, at install and on updates. Tap "Install anyway"; Ferry only talks to your own Mac.
+- UPI and banking apps refuse to pay while any app's control (Accessibility) switch is on. Ferry turns its own switch off when one opens, and a notification brings it back with one tap afterwards (Android lets an app turn it off, never on).
 
 ## Install
 

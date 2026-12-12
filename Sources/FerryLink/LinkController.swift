@@ -805,6 +805,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if mirror != nil { s.send(MirrorWindowController.startMessage()) }       // the window stayed open across a reconnect
         if lockWhenAway { startPresence(s) }
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
+        // A copy sent on a link that was then replaced (cable ↔ Wi-Fi) closes without onClose's resend: send it again here.
+        if clipWaiting == nil, let t = clipUnconfirmed, -clipUnconfirmedAt.timeIntervalSinceNow < 60 { clipWaiting = t; clipUnconfirmed = nil }
         if let t = clipWaiting, NSPasteboard.general.string(forType: .string) == t {
             clipWaiting = nil; lastSentHash = t.hashValue; clipUnconfirmed = t; clipUnconfirmedAt = Date()
             s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
