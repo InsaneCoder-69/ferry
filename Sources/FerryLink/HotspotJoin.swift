@@ -165,7 +165,7 @@ final class HotspotJoin {
             }
             let deadline = Date().addingTimeInterval(timeout), started = Date()
             func at() -> String { String(format: "+%.1f s", Date().timeIntervalSince(started)) }
-            var notSeen = 0, attempt = 0, leftHome = false
+            var notSeen = 0, attempt = 0, leftHome = false, wideFirst = false
             // Phones often name the hotspot with a curly apostrophe (“Pat’s”) that reads as a straight one: try both.
             var names = [ssid]
             for v in [ssid.replacingOccurrences(of: "'", with: "\u{2019}"), ssid.replacingOccurrences(of: "\u{2019}", with: "'")] where !names.contains(v) { names.append(v) }
@@ -189,17 +189,23 @@ final class HotspotJoin {
                     // from its cache; another process gets the same cache (12-11, airportd log). So the live slot goes to a
                     // scan for this very name (a directed probe), and the wildcard one after it reads the cache, which other
                     // scans on the Mac may have refreshed meanwhile.
-                    let ts = Date()
-                    var all = Array((try? cw.scanForNetworks(withName: ssid, includeHidden: true)) ?? [])
-                    var took = Date().timeIntervalSince(ts)
-                    var scan = String(format: "by name %.1f s, %d found", took, all.count)
-                    if !all.contains(where: { $0.ssid == ssid }) {
-                        let tw = Date()
-                        let wide = Array((try? cw.scanForNetworks(withName: nil)) ?? [])
-                        let tookWide = Date().timeIntervalSince(tw)
-                        all += wide; took = max(took, tookWide)
-                        scan += String(format: "; all %.1f s, %d networks", tookWide, wide.count)
+                    // P1.4 (12-12): some phones never answer the name probe (the realme's 2.4 GHz hotspot: 9 live probes,
+                    // 0 answers, while the menu bar's full scan listed it), and the cache then never refreshes. So the live
+                    // slot alternates: name probe, then a full scan, then the name probe...
+                    var all: [CWNetwork] = [], took = 0.0, scan = ""
+                    func byName() {
+                        let ts = Date(); let r = Array((try? cw.scanForNetworks(withName: ssid, includeHidden: true)) ?? [])
+                        let t = Date().timeIntervalSince(ts); all += r; took = max(took, t)
+                        scan += (scan.isEmpty ? "" : "; ") + String(format: "by name %.1f s, %d found", t, r.count)
                     }
+                    func wide() {
+                        let tw = Date(); let r = Array((try? cw.scanForNetworks(withName: nil)) ?? [])
+                        let t = Date().timeIntervalSince(tw); all += r; took = max(took, t)
+                        scan += (scan.isEmpty ? "" : "; ") + String(format: "all %.1f s, %d networks", t, r.count)
+                    }
+                    if wideFirst { wide(); if !all.contains(where: { $0.ssid == ssid }) { byName() } }
+                    else { byName(); if !all.contains(where: { $0.ssid == ssid }) { wide() } }
+                    if took >= 0.5 { wideFirst.toggle() }     // a live scan happened: the next live slot goes to the other kind
                     if let net = all.first(where: { $0.ssid == ssid }) ?? all.first(where: { $0.ssid.map { key($0) == key(ssid) && !key(ssid).isEmpty } == true }) {
                         let ch = net.wlanChannel
                         let band = ch.map { $0.channelBand == .band5GHz ? "5 GHz" : $0.channelBand == .band2GHz ? "2.4 GHz" : $0.channelBand == .band6GHz ? "6 GHz" : "?" } ?? "?"
