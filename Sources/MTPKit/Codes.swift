@@ -30,6 +30,10 @@ public enum ResponseCode {
     public static let ok: UInt16 = 0x2001
     /// Ferry's own code (vendor range): the phone hasn't allowed All files access, so Phone Files over the link waits.
     public static let ferryNeedsFileAccess: UInt16 = 0xAF01
+    /// Ferry's own codes (P3.4): a Phone Files copy over 20 MB while the phone is far apart. 0xAF02: turning on
+    /// "Phone Screen and Big Files over Mobile Data" would let it go; 0xAF03: it is on (relay: near or a direct path).
+    public static let ferryFarApart: UInt16 = 0xAF02
+    public static let ferryFarApartOptInOn: UInt16 = 0xAF03
     public static let sessionAlreadyOpen: UInt16 = 0x201E
 
     public static func name(_ c: UInt16) -> String {
@@ -55,6 +59,7 @@ public enum ResponseCode {
         case 0x201E: return "session already open"
         case 0x201F: return "transaction cancelled"
         case 0xAF01: return "file access not allowed on the phone"
+        case 0xAF02, 0xAF03: return "big file while far apart"
         case 0xA801: return "invalid object property code"
         case 0xA802: return "invalid object property format"
         case 0xA803: return "invalid object property value"
@@ -146,6 +151,9 @@ public enum MTPError: Error, CustomStringConvertible, Equatable {
         case .timeout: return "The phone stopped responding. Unlock it; if it stays stuck, unplug the cable and plug it back in."
         case .usb(let s): return "The USB connection had a problem. Unplug the cable and plug it back in, then try again. (\(s))"
         case .response(_, 0xAF01): return "On the phone, turn on \"Allow access to manage all files\" for Ferry. Its page is open there, or tap Ferry's notification \"Let your Mac see this phone's files\". The files appear here by themselves."
+        // Same words as LinkCore's FarGuard.copyNote (the harness compares them).
+        case .response(_, 0xAF02): return "Files over 20 MB copy only when the phone is near (same Wi-Fi or the cable), never through the far-apart relay. To copy them over the phone's mobile data, turn on “Phone Screen and Big Files over Mobile Data” in Ferry's menu."
+        case .response(_, 0xAF03): return "Files over 20 MB copy only when the phone is near (same Wi-Fi or the cable), never through the far-apart relay. They also copy once a direct path to the phone forms."
         case .response(let op, let code): return MTPError.advice(code) + String(format: " (the phone said: %@, to 0x%04X)", ResponseCode.name(code), op)
         case .protocolError(let s): return "The phone answered in a way Ferry didn't expect. Unplug the cable and plug it back in, then try again. (\(s))"
         case .notFound(let p): return "Not found: \(p)"

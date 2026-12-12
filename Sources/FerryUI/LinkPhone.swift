@@ -163,6 +163,11 @@ final class LinkPhone: MTPTransport {
             err(0x2002)
         }
 
+        // P3.4: a backstop for big copies far apart (PhoneController.transferGuard refuses them first, with the same
+        // words, before any byte moves). Small reads of a big file (previews) still go.
+        func far(_ bytes: UInt64) -> UInt16? {
+            fs.farCopyWhy(bytes: Int64(clamping: bytes)).map { $0 == .relay(settingOn: true) ? ResponseCode.ferryFarApartOptInOn : ResponseCode.ferryFarApart }
+        }
         if op != OpCode.openSession && op != OpCode.getDeviceInfo && !sessionOpen { return err(0x2003) }
         do {
             if let u = uncommitted, ![OpCode.beginEditObject, OpCode.sendPartialObject, OpCode.endEditObject, OpCode.deleteObject].contains(op) {
@@ -202,10 +207,14 @@ final class LinkPhone: MTPTransport {
                 send(i.encoded())
             case OpCode.getObject:
                 guard let e = entries[param(0)], !e.folder else { return err(0x2009) }
+                if let c = far(e.size) { linkLog("phone files: refused a \(e.size)-byte read far apart"); return err(c) }
                 send(try fs.read(e.path, offset: 0, length: e.size))
             case OpCode.getPartialObject64:
                 guard let e = entries[param(0)], !e.folder else { return err(0x2009) }
                 let off = UInt64(param(1)) | UInt64(param(2)) << 32
+                if off + UInt64(param(3)) > UInt64(FarGuard.bigFileBytes), let c = far(e.size) {
+                    linkLog("phone files: refused reading past 20 MB of a \(e.size)-byte file far apart"); return err(c)
+                }
                 send(try fs.read(e.path, offset: off, length: UInt64(param(3))))
             case OpCode.getObjectPropValue:
                 guard let e = entries[param(0)] else { return err(0x2009) }
@@ -235,6 +244,9 @@ final class LinkPhone: MTPTransport {
                 guard let pp = path(of: parent) else { return err(0x201A) }
                 let np = join(pp, info.fileName)
                 let folder = info.format == ObjectFormat.association
+                if !folder, let c = far(info.compressedSize == 0xFFFF_FFFF ? UInt64.max : UInt64(info.compressedSize)) {
+                    linkLog("phone files: refused a big upload far apart"); return err(c)
+                }
                 if folder { try fs.call(["t": "fs_mkdir", "path": np]) }
                 let h = handle(of: np, folder: folder, size: UInt64(info.compressedSize == 0xFFFF_FFFF ? 0 : info.compressedSize),
                                mtime: Self.parseDate(info.modificationDate) ?? Date(), parent: parent)
@@ -254,6 +266,7 @@ final class LinkPhone: MTPTransport {
             case OpCode.sendPartialObject:
                 guard let e = entries[param(0)], let d = data else { return err(0x2002) }
                 let off = UInt64(param(1)) | UInt64(param(2)) << 32
+                if let c = far(off + UInt64(d.count)) { linkLog("phone files: refused an upload past 20 MB far apart"); return err(c) }
                 try fs.write(e.path, offset: off, data: d, trunc: false, part: true)
                 entries[param(0)]?.size = max(e.size, off + UInt64(d.count))
                 ok()

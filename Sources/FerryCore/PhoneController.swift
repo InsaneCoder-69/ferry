@@ -54,6 +54,9 @@ public final class PhoneController {
     private let worker = DispatchQueue(label: "ferry.mtp", qos: .userInitiated)
     private var session: MTPSession?
     private var phone: PhoneDescriptor?
+    /// Asked before each file copy starts (not folders), on the worker: a reason means the copy fails at once with it
+    /// and moves no bytes. Arguments: the transfer and the open phone's id. P3.4: Phone Files over a far link.
+    public var transferGuard: ((Transfer, UInt64) -> String?)?
     private var allowed = Set<UInt32>()
     private var nameCache: [FolderRef: [String: MTPObject]] = [:]
     private var conflictDefault: ConflictChoice?
@@ -445,6 +448,11 @@ public final class PhoneController {
         guard t.status == .waiting else { return }
         if t.isCancelRequested { t.finish(.cancelled); changed(t); return }
         guard let s = session else { t.finish(.failed(MTPError.disconnected.description)); changed(t); return }
+        if !t.isFolder, let why = transferGuard?(t, phone?.id ?? 0) {
+            t.finish(.failed(why)); changed(t)
+            log("\(t.direction == .toPhone ? "upload" : "download") of \(t.name) not started: \(why)")
+            return
+        }
         t.markRunning()
         changed(t)
         s.shouldCancel = { t.isCancelRequested }

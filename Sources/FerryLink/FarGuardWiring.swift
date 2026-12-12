@@ -61,6 +61,27 @@ extension LinkController {
         for u in files where FileManager.default.fileExists(atPath: u.path) { send(file: u) }
     }
 
+    /// handle("file"): an older phone app (without its own check) offers a file over 20 MB far apart. Refused at the
+    /// offer: its chunks are dropped (no `incoming` entry), and `file_bad` stops the phone's send at its next chunk.
+    /// A 0.4.147+ phone then tries it whole once more (refused the same way) and waits up to 2 min for another link,
+    /// so there is no loop; older phones ignore `file_bad` and their bytes are dropped here. True when refused.
+    func farRefuseIncoming(_ m: [String: Any], name: String) -> Bool {
+        guard let s = session, !s.isClosed else { return false }
+        let size = (m["size"] as? NSNumber)?.int64Value ?? -1
+        guard let w = FarGuard.copyWhy(kind: s.transportKind, overData: bigOverData, bytes: size) else { return false }
+        let final = (name as NSString).lastPathComponent
+        let rid = m["rid"] as? String
+        linkLog("file: refused a \(size)-byte file from the phone far apart (\(s.transportKind))" + (rid != nil ? "; told it to stop" : "; its bytes are dropped"))
+        if let rid { s.send(["t": "file_bad", "rid": rid]) }
+        if photos?.claim(final) == true {
+            photos?.refused(name: final, note: FarGuard.photoNote(name: final, bytes: size, w))
+        } else {
+            let n = FarGuard.incomingNote(name: final, bytes: size, w)
+            post(id: "far-in-\(final)", title: n.title, body: n.body)
+        }
+        return true
+    }
+
     /// The menu's opt-in.
     @objc func toggleBigOverData() {
         UserDefaults.standard.set(!bigOverData, forKey: FarGuard.defaultsKey)

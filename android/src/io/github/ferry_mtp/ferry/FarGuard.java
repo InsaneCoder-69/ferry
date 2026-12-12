@@ -44,6 +44,11 @@ final class FarGuard {
         return new String[]{"Not sent: " + name + size, text};
     }
 
+    /** The "why" field of photo_refused (the Mac's FarGuard.why(wire:) reads it). */
+    static String wireName(int why) {
+        return why == RELAY ? "relay" : why == RELAY_SETTING_ON ? "relay_on" : why == SETTING_OFF ? "setting_off" : "";
+    }
+
     /** The phone's "This screen" tile far apart: one line, said on the phone. */
     static String screenToast(int why) {
         String s = "Phone Screen works when your phone is near your Mac (same Wi-Fi or the cable).";

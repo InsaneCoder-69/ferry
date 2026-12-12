@@ -81,4 +81,53 @@ public enum FarGuard {
         case .relay(settingOn: false), .settingOff: return (title, rule + " To send big files over the phone's mobile data, turn on “\(settingName)” in Ferry's menu.")
         }
     }
+
+    // MARK: Phone Files, Recent Photos and files from the phone
+
+    /// Phone Files copies (either way), a Recent Photos pick and a file the phone offers: nil = it may go; else why
+    /// not. An unknown size (< 0) counts as small, as for files to the phone.
+    public static func copyWhy(kind: String, overData: Bool, bytes: Int64) -> Why? {
+        guard bytes > bigFileBytes else { return nil }
+        return why(kind: kind, overData: overData)
+    }
+
+    /// Phone Files: the transfer row's "didn't copy" reason. MTPKit's ResponseCode.ferryFarApart* say the same words.
+    public static func copyNote(_ w: Why) -> String {
+        let rule = "Files over 20 MB copy only when the phone is near (same Wi-Fi or the cable), never through the far-apart relay."
+        if case .relay(settingOn: true) = w { return rule + " They also copy once a direct path to the phone forms." }
+        return rule + " To copy them over the phone's mobile data, turn on “\(settingName)” in Ferry's menu."
+    }
+
+    /// The phone's `photo_refused` / `file_refused` field `why`.
+    public static func wireName(_ w: Why) -> String {
+        switch w {
+        case .relay(settingOn: false): return "relay"
+        case .relay(settingOn: true): return "relay_on"
+        case .settingOff: return "setting_off"
+        }
+    }
+    public static func why(wire: String) -> Why? {
+        switch wire {
+        case "relay": return .relay(settingOn: false)
+        case "relay_on": return .relay(settingOn: true)
+        case "setting_off": return .settingOff
+        default: return nil
+        }
+    }
+
+    /// Recent Photos: the window's status line when the phone did not send a picked photo or video.
+    public static func photoNote(name: String, bytes: Int64, _ w: Why) -> String {
+        let size = bytes >= 0 ? String(format: " (%.1f MB)", Double(bytes) / 1e6) : ""
+        let rule = "\(name)\(size) comes only when the phone is near (same Wi-Fi or the cable), never through the far-apart relay."
+        if case .relay(settingOn: true) = w { return rule + " It can also come once a direct path to the phone forms." }
+        return rule + " To bring it over the phone's mobile data, turn on “\(settingName)” in Ferry's menu."
+    }
+
+    /// A file over 20 MB an older phone app offered far apart: the Mac refuses it at the offer.
+    public static func incomingNote(name: String, bytes: Int64, _ w: Why) -> (title: String, body: String) {
+        let size = String(format: "%.1f MB", Double(bytes) / 1e6)
+        let rule = "\(name) (\(size)) is over 20 MB: files that big come from the phone only when it is near (same Wi-Fi or the cable), never through the far-apart relay. Send it again then."
+        if case .relay(settingOn: true) = w { return ("Not received: \(name)", rule) }
+        return ("Not received: \(name)", rule + " To get them over the phone's mobile data, turn on “\(settingName)” in Ferry's menu.")
+    }
 }

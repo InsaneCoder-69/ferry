@@ -13,6 +13,12 @@ public final class FsClient {
     weak var session: Session? { didSet { if session != nil { lastLive = Date() } } }
     private var lastLive = Date.distantPast
     public var isAlive: Bool { session?.isClosed == false }
+    /// P3.4: why a copy of this many bytes may not go on the current link (nil: it may). Big copies stay on local
+    /// links; far apart only over a direct path with the Mac's opt-in on; never the relay.
+    public func farCopyWhy(bytes: Int64) -> FarGuard.Why? {
+        guard let s = session, !s.isClosed else { return nil }
+        return FarGuard.copyWhy(kind: s.transportKind, overData: UserDefaults.standard.bool(forKey: FarGuard.defaultsKey), bytes: bytes)
+    }
 
     private func newReq() -> Int {
         lock.lock(); defer { lock.unlock() }

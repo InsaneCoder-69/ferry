@@ -169,6 +169,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     }, isPresent: { l.fs.isAlive })
                 }
                 l.onFilesChanged = { [weak self] in combined.notify(); self?.controller.devicesChanged() }
+                // P3.4: Phone Files copies over 20 MB far apart fail at once with the reason (no bytes moved).
+                controller.transferGuard = { [weak l] t, id in
+                    guard id == 0xF3A7, let w = l?.fs.farCopyWhy(bytes: Int64(clamping: t.size)) else { return nil }
+                    return FarGuard.copyNote(w)
+                }
                 l.filesTestHook = { [weak self] arg in self?.filesTest(arg) }
                 fastLane = FastLane(link: l, controller: controller, combined: combined)
                 l.fastLaneSend = { [weak self] url in self?.fastLane?.send(url) ?? false }

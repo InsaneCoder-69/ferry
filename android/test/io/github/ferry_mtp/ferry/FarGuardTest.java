@@ -34,6 +34,12 @@ public final class FarGuardTest {
         check(FarGuard.screenToast(FarGuard.SETTING_OFF).contains("turn on") && FarGuard.screenToast(FarGuard.RELAY).contains("turn on"), "tile: names the setting when it would help");
         check(FarGuard.screenToast(FarGuard.RELAY_SETTING_ON).equals("Phone Screen works when your phone is near your Mac (same Wi-Fi or the cable)."), "tile: opt-in already on");
 
+        // photo_refused's "why" (the Mac's FarGuard.why(wire:) reads these exact names).
+        check("relay".equals(FarGuard.wireName(FarGuard.RELAY)) && "relay_on".equals(FarGuard.wireName(FarGuard.RELAY_SETTING_ON))
+                && "setting_off".equals(FarGuard.wireName(FarGuard.SETTING_OFF)) && "".equals(FarGuard.wireName(FarGuard.ALLOW)), "wire names = the Mac's");
+        // A Recent Photos pick is a file to the Mac: the same decision.
+        check(FarGuard.file("relay", false, 85_300_000L) == FarGuard.RELAY && FarGuard.file("wifi", false, 85_300_000L) == FarGuard.ALLOW, "a big video pick: refused far apart, sent near");
+
         if (failed > 0) { System.out.println("FarGuardTest: " + failed + " of " + n + " failed"); System.exit(1); }
         System.out.println("FarGuardTest: " + n + " checks passed (same table as the Mac's)");
     }

@@ -1128,7 +1128,7 @@ public class LinkService extends Service implements Link.Listener {
             case "probe": fileSender.execute(this::probe); break;
             case "blescan": main.post(() -> Companion.probeScan(this)); break;
             case "contacts_list": fileSender.execute(() -> Contacts.list(this)); break;
-            case "photo_get": { long pid = m.optLong("id"); fileSender.execute(() -> sendFile(RecentPhotos.uri(pid), false)); break; }
+            case "photo_get": { long pid = m.optLong("id"); fileSender.execute(() -> sendFile(RecentPhotos.uri(pid), false, pid)); break; }
             case "file": {
                 int fid = m.optInt("id"); String fname = m.optString("name", "file"), rid = m.optString("rid", "");
                 long fsize = m.optLong("size", -1), from = m.optLong("from", 0);
@@ -1952,7 +1952,9 @@ public class LinkService extends Service implements Link.Listener {
     /** Sends a file to the Mac. A send cut off by a link change (cable to Wi-Fi and back) goes again from the start once
      *  a link is back, like the Mac's sends to the phone: up to 4 times, within 2 minutes of each cut. The Mac drops the
      *  half-file when its session ends. */
-    private void sendFile(Uri u, boolean clip) {
+    private void sendFile(Uri u, boolean clip) { sendFile(u, clip, -1); }
+    /** photoId ≥ 0: a Recent Photos pick from the Mac (a refusal is answered to the Mac, not shown here). */
+    private void sendFile(Uri u, boolean clip, long photoId) {
         // A file shared from another app comes with a read grant that can end once the share is handed over, so the
         // name, size and an open handle are taken now and kept for every try; a re-send rewinds the handle instead of
         // opening the file again.
@@ -1963,11 +1965,11 @@ public class LinkService extends Service implements Link.Listener {
         ParcelFileDescriptor pfd = null;
         try { pfd = getContentResolver().openFileDescriptor(u, "r"); } catch (Exception e) { Log.w(TAG, "file to Mac: no file handle, reading as a stream", e); }
         if (size < 0 && pfd != null) size = pfd.getStatSize();     // -1 when it isn't a plain file
-        try { sendFileTries(u, pfd, name, size, clip); }
+        try { sendFileTries(u, pfd, name, size, clip, photoId); }
         finally { if (pfd != null) try { pfd.close(); } catch (Exception ignored) { } }
     }
 
-    private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip) {
+    private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, long photoId) {
         String rid = java.util.UUID.randomUUID().toString();     // P4.4: one resume id for every try of this file
         Link cutFrom = null;     // the link a try was cut on: its reader may not have noticed yet, so wait for another
         for (int attempt = 0; attempt < 5; attempt++) {
@@ -1987,7 +1989,8 @@ public class LinkService extends Service implements Link.Listener {
             int far = FarGuard.file(l.kind(), prefs(this).getBoolean(FarGuard.PREF, false), size);
             if (far != FarGuard.ALLOW) {
                 FerryInput.log("file to Mac: not sent, far apart over " + l.kind() + " (" + size + " bytes)", true);
-                if (!clip) { String[] n = FarGuard.fileNote(name, size, far); event(90, n[0], n[1], null); }
+                if (photoId >= 0) send(json("photo_refused").put2("id", photoId).put2("name", name).put2("size", size).put2("why", FarGuard.wireName(far)));
+                else if (!clip) { String[] n = FarGuard.fileNote(name, size, far); event(90, n[0], n[1], null); }
                 return;
             }
             String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt, rid);

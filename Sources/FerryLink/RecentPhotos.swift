@@ -90,6 +90,12 @@ final class RecentPhotosWindowController: NSWindowController, NSWindowDelegate {
         send(["t": "photo_get", "id": b.tag])
     }
 
+    /// P3.4: the phone kept a picked photo or video (over 20 MB while far apart): say why.
+    func refused(name: String, note: String) {
+        wanted.remove(name)
+        status.stringValue = note
+    }
+
     /// A file is starting: true if it is one picked here.
     func claim(_ name: String) -> Bool { wanted.remove(name) != nil }
 

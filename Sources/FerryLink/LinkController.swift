@@ -922,6 +922,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "uc_scrolled": universal.phoneScrolled()
         case "photo": photos?.add(m)
         case "photos_done": photos?.done(m)
+        case "photo_refused":                       // P3.4: a picked photo or video over 20 MB while far apart
+            let name = m["name"] as? String ?? "photo", size = (m["size"] as? NSNumber)?.int64Value ?? -1
+            let w = FarGuard.why(wire: m["why"] as? String ?? "") ?? .relay(settingOn: bigOverData)
+            linkLog("photos: the phone kept a \(size)-byte pick (far apart, \(m["why"] as? String ?? "?"))")
+            photos?.refused(name: name, note: FarGuard.photoNote(name: name, bytes: size, w))
         case "input_state":
             phoneInput = m["on"] as? Bool ?? false
             phonePaused = !phoneInput && m["paused"] as? Bool == true
@@ -1098,6 +1103,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         case "file":
             guard let id = (m["id"] as? NSNumber)?.uint32Value, let name = m["name"] as? String else { return }
+            if farRefuseIncoming(m, name: name) { return }      // P3.4: an older phone app's big file far apart
             let clip = m["clip"] as? Bool == true
             if clip, let old = try? FileManager.default.contentsOfDirectory(at: clipDir(out: false), includingPropertiesForKeys: nil) {
                 old.forEach { try? FileManager.default.removeItem(at: $0) }
