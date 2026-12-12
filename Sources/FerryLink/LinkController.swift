@@ -1349,7 +1349,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let s = session
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, tries < 30 else { return }
-            guard let now = self.session, now === s, self.usbPending == nil, !self.usbBusy else {
+            // A cable answer still pending blocks the restart, but only while fresh: the cable loop drops it after 12 s,
+            // except while it is paused (a test's solo, a tether), when a stale mark used to hold every update forever
+            // (12-12: the CMF and a test phone never got theirs while the realme sat on the cable).
+            let cableWaiting = self.usbPending.map { Date().timeIntervalSince($0.since) < 12 } ?? false
+            guard let now = self.session, now === s, !cableWaiting, !self.usbBusy else {
                 return self.sendUpdateWhenSettled(apk, tries: tries + 1)
             }
             // The phone app restarts to update: never in the middle of a transfer or a mirror session.
