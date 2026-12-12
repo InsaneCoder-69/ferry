@@ -810,7 +810,8 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 **P5.4 Errors that say what to do** — 🟡 12-11 night: the grep found 8 user-visible texts that named a failure
   without an action (transfer bar and summary, file alerts, Quick Share, text-message results, phone pairing); each now
   says what to do. Left: see each once in a forced failure (Phase 5 walk); MTP error descriptions ("general error",
-  "USB error: …") still reach the file alert body under the new action line.
+  "USB error: …") still reach the file alert body under the new action line. 12-12: those now say what to do too
+  (storage full, read-only, busy, item changed, cut off, unplug and replug), the phone's code name kept in brackets.
 - How: grep every user-visible string in `Sources/` and `android/res/values` for bare "failed"/"error"; rewrite each
   as an action. Test: grep returns none; each rewritten message seen once in a forced failure.
 

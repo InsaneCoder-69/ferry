@@ -118,6 +118,20 @@ public enum MTPError: Error, CustomStringConvertible, Equatable {
     case disconnected
     case io(String)
 
+    /// P5.4: what to do about a phone's refusal, in plain words (the code name stays after it for bug reports).
+    public static func advice(_ code: UInt16) -> String {
+        switch code {
+        case 0x200C: return "The phone's storage is full. Free some space on the phone, then try again."
+        case 0x200D, 0x200E, 0x200F: return "The phone won't let Ferry change that item. Try another folder, such as Download."
+        case 0x2013, 0x2008: return "The phone's storage isn't available right now. Unlock the phone, then try again."
+        case 0x2019: return "The phone is busy. Wait a moment, then try again."
+        case 0x2009, 0x201A: return "That item changed on the phone. Refresh the list, then try again."
+        case 0x2007, 0x201F: return "The transfer was cut off. Try again."
+        case 0xA809: return "That file is too big for the phone's storage. Free some space or send a smaller file."
+        default: return "The phone couldn't do that. Unlock it and try again; if it keeps happening, unplug the cable and plug it back in."
+        }
+    }
+
     public var description: String {
         switch self {
         case .noDevice:
@@ -129,18 +143,18 @@ public enum MTPError: Error, CustomStringConvertible, Equatable {
             return "Another program is using the phone (\(owner)). Close it and try again."
         case .openFailed(let s): return "Could not open the phone: \(s)"
         case .noStorage: return "The phone shows no storage. Unlock it and keep the screen on."
-        case .timeout: return "The phone stopped responding."
-        case .usb(let s): return "USB error: \(s)"
+        case .timeout: return "The phone stopped responding. Unlock it; if it stays stuck, unplug the cable and plug it back in."
+        case .usb(let s): return "The USB connection had a problem. Unplug the cable and plug it back in, then try again. (\(s))"
         case .response(_, 0xAF01): return "On the phone, turn on \"Allow access to manage all files\" for Ferry. Its page is open there, or tap Ferry's notification \"Let your Mac see this phone's files\". The files appear here by themselves."
-        case .response(let op, let code): return String(format: "Phone refused operation 0x%04X: %@", op, ResponseCode.name(code))
-        case .protocolError(let s): return "Protocol error: \(s)"
+        case .response(let op, let code): return MTPError.advice(code) + String(format: " (the phone said: %@, to 0x%04X)", ResponseCode.name(code), op)
+        case .protocolError(let s): return "The phone answered in a way Ferry didn't expect. Unplug the cable and plug it back in, then try again. (\(s))"
         case .notFound(let p): return "Not found: \(p)"
         case .notAFolder(let p): return "Not a folder: \(p)"
         case .isAFolder(let p): return "Is a folder: \(p)"
         case .alreadyExists(let p): return "Already exists: \(p)"
         case .unsupported(let s): return "Not supported by this phone: \(s)"
         case .cancelled: return "Cancelled."
-        case .disconnected: return "The phone was disconnected."
+        case .disconnected: return "The phone was disconnected. Plug it back in, then try again."
         case .io(let s): return s
         }
     }
