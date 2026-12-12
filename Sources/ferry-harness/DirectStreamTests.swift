@@ -159,6 +159,82 @@ func directStreamTests() {
         check(wait(2) { m.path.localPort > 0 && m.isDead && p.isDead }, "both dead")
     }
 
+    test("direct stream: speed at heavy loss: 2 MB each way at 15 % loss with 20 % reordering within 5 s") {
+        // Guards the loss recovery (decision 5): with the timeout doubling on every tick, a window cut on every late
+        // reordered segment and a floor of 2 this took 6–10 s on loopback; now about 1.5–2 s. The bound is loose.
+        let (m, p) = try pair(DirectTransport.Shim(drop: 0.15, delay: 0.2, maxDelay: 0.02, seed: 1515))
+        let q = DispatchQueue(label: "direct-heavy-loss")
+        m.start(queue: q) { _ in }; p.start(queue: q) { _ in }
+        let a = random(2 << 20, 15), b = random(2 << 20, 16)
+        let gotP = Box(Data()), gotM = Box(Data())
+        let t0 = Date()
+        transfer(m, p, a, got: gotP); transfer(p, m, b, got: gotM)
+        let arrived = wait(20) { q.sync { gotP.value.count == a.count && gotM.value.count == b.count } }
+        let secs = Date().timeIntervalSince(t0)
+        check(arrived && q.sync { sha(gotP.value) == sha(a) && sha(gotM.value) == sha(b) }, "both arrived, SHA-256 equal")
+        check(secs < 5, String(format: "2 MB each way at 15 %% loss in %.1f s (< 5 s)", secs))
+        m.shim = nil; p.shim = nil
+        m.cancel(); p.cancel()
+    }
+
+    test("direct stream: Phone Screen-like video (42 fps, about 5 Mbit/s, 20 ms each way): frame age stays low clean, at 1 % loss and with late Wi-Fi datagrams") {
+        // 2026-12-12 live, a clean direct path: 166 ms median, 888 ms p95 frame age (Wi-Fi 50–60 ms). With the punch's
+        // short round trip as the first estimate, datagrams now and then 0–150 ms late (Wi-Fi) set off resend storms that
+        // never measured a round trip again: 4.2 s median in the scratch model. The phone sends; the Mac reads.
+        func clock() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+        // Bounds are loose (median, p95): the late case gets more, as the Mac side has no frame gate (the phone's VideoGate).
+        for (name, shim, bound) in [("clean", DirectTransport.Shim(drop: 0, delay: 0, maxDelay: 0, seed: 4300, latency: 0.02), (0.12, 0.3)),
+                                    ("1 % loss", DirectTransport.Shim(drop: 0.01, delay: 0, maxDelay: 0, seed: 4301, latency: 0.02), (0.12, 0.3)),
+                                    ("2 % of datagrams 0–150 ms late", DirectTransport.Shim(drop: 0, delay: 0.02, maxDelay: 0.15, seed: 4302, latency: 0.02), (0.4, 0.8))] {
+            let (m, p) = try pair(shim)
+            let q = DispatchQueue(label: "direct-video")
+            m.start(queue: q) { _ in }; p.start(queue: q) { _ in }
+            let ages = Box<[Double]>([])
+            func read() {
+                m.receive(exactly: 12) { h, _ in
+                    guard let h else { return }
+                    let n = Int(h.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }), t = h.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: Double.self) }
+                    m.receive(exactly: n) { b, _ in if b != nil { ages.value.append(clock() - t); read() } }
+                }
+            }
+            read()
+            var x: UInt64 = 77, frames = 0
+            let t0 = clock()
+            while clock() - t0 < 4 {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17
+                let size = frames == 0 ? 120_000 : 2_000 + Int(x % 25_000)
+                var h = Data(count: 12)
+                h.withUnsafeMutableBytes { $0.storeBytes(of: UInt32(size), as: UInt32.self); $0.storeBytes(of: clock(), toByteOffset: 4, as: Double.self) }
+                p.send(h + Data(count: size)) { _ in }
+                frames += 1
+                let next = t0 + Double(frames) / 42
+                if next > clock() { Thread.sleep(forTimeInterval: next - clock()) }
+            }
+            _ = wait(5) { q.sync { ages.value.count == frames } }
+            let v = q.sync { ages.value.sorted() }
+            let med = v.isEmpty ? 9 : v[v.count / 2], p95 = v.isEmpty ? 9 : v[v.count * 95 / 100]
+            let what = String(format: "%@: %d/%d frames, age %.0f ms median, %.0f ms p95 (%d resent)", name, v.count, frames, med * 1000, p95 * 1000, p.stats.retransmits)
+            print("     video " + what)
+            check(v.count == frames && med < bound.0 && p95 < bound.1, what)
+            m.shim = nil; p.shim = nil; m.cancel(); p.cancel()
+        }
+    }
+
+    test("direct stream: queueDelay is how long the oldest unsent byte has waited, 0 once all has gone") {
+        let (m, p) = try pair(DirectTransport.Shim(drop: 0, delay: 0, maxDelay: 0, seed: 5, latency: 0.02))
+        let q = DispatchQueue(label: "direct-queue")
+        m.start(queue: q) { _ in }; p.start(queue: q) { _ in }
+        check(p.queueDelay == 0, "0 before any send")
+        p.send(Data(count: 1 << 20)) { _ in }
+        Thread.sleep(forTimeInterval: 0.1)
+        let d = p.queueDelay
+        check(d > 0.05 && d < 1, String(format: "1 MB at a 40 ms round trip: still queued after 0.1 s (%.0f ms)", d * 1000))
+        func drain() { m.receive(exactly: 1 << 16) { b, _ in if b != nil { drain() } } }
+        drain()
+        check(wait(10) { p.queueDelay == 0 }, "0 once every byte has gone")
+        m.shim = nil; p.shim = nil; m.cancel(); p.cancel()
+    }
+
     test("direct stream: 8 MB one way with 1 % loss (speed check)") {
         let (m, p) = try pair(DirectTransport.Shim(drop: 0.01, delay: 0, maxDelay: 0, seed: 4242))
         let q = DispatchQueue(label: "direct-stream-speed")

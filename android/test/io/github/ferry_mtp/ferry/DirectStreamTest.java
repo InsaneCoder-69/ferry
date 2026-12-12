@@ -149,6 +149,17 @@ public class DirectStreamTest {
         check(written.get() == 10 && total == 10L * 512 * 1024, "reading lets every write through");
         q[0].close(); q[1].close();
 
+        // Speed at heavy loss (decision 5): 2 MB each way at 15 % loss with 20 % reordering within 5 s (6–10 s before
+        // the loss-recovery work, about 1.5–2 s after; the bound is loose).
+        DirectStream[] h = pair(new DirectStream.Shim(0.15, 0.2, 20, 1515));
+        byte[] hx = rnd(2 << 20, 15), hy = rnd(2 << 20, 16);
+        long th = System.nanoTime();
+        byte[][] hg = both(h[0], hx, h[1], hy, 20_000);
+        double hs = (System.nanoTime() - th) / 1e9;
+        check(hg[1] != null && sha(hg[1]).equals(sha(hx)) && hg[0] != null && sha(hg[0]).equals(sha(hy)), "heavy loss: both arrived, SHA-256 equal");
+        check(hs < 5, String.format("2 MB each way at 15 %% loss in %.1f s (< 5 s)", hs));
+        h[0].setShim(null); h[1].setShim(null); h[0].close(); h[1].close();
+
         // A close right after the last write still delivers it (bounded linger), then ends; a write after it fails.
         DirectStream[] r = pair(new DirectStream.Shim(0.1, 0.1, 10, 777));
         byte[] tail = rnd(600 << 10, 11);
@@ -166,6 +177,7 @@ public class DirectStreamTest {
 
         vanishAndReplay();
         smallMessages();
+        phoneScreen();
 
         if (bad > 0) { System.out.println("DirectStreamTest: " + bad + " of " + n + " failed"); System.exit(1); }
         System.out.println("DirectStreamTest: " + n + " checks passed (matches the Mac's vectors)");
@@ -226,7 +238,7 @@ public class DirectStreamTest {
         DirectPath pm = new DirectPath(DirectPath.ROLE_MAC, 0), pp = new DirectPath(DirectPath.ROLE_PHONE, 0);
         DirectStream m = new DirectStream(pm, ps, DirectPath.ROLE_MAC, at("127.0.0.1", pp.localPort()), 1);
         DirectStream p = new DirectStream(pp, ps, DirectPath.ROLE_PHONE, at("127.0.0.1", pm.localPort()), 1);
-        if (shim != null) { m.setShim(shim); p.setShim(new DirectStream.Shim(shim.drop, shim.delay, shim.maxDelayMs, shim.rng + 99)); }
+        if (shim != null) { m.setShim(shim); p.setShim(new DirectStream.Shim(shim.drop, shim.delay, shim.maxDelayMs, shim.rng + 99, shim.latencyMs)); }
         return new DirectStream[]{m, p};
     }
 
@@ -315,6 +327,87 @@ public class DirectStreamTest {
         s[0].setShim(null);
         s[0].close();
         check(waitFor(5000, s[1]::isDead) && "direct: closed by the other side".equals(s[1].deadWhy()), "clean close after: " + s[1].deadWhy());
+    }
+
+    /** VideoGate's rules, then Phone Screen over a direct stream as LinkService sends it (2026-12-12 live, a clean path:
+     *  166 ms median, 888 ms p95 frame age against Wi-Fi's 50–60 ms). */
+    static void phoneScreen() throws Exception {
+        VideoGate g = new VideoGate();
+        check(g.decide(0, 10, 0) == VideoGate.SEND && g.decide(2, 150, 10) == VideoGate.SEND, "gate: a queue up to 150 ms sends");
+        check(g.decide(0, 151, 20) == VideoGate.DROP_SLOW_DOWN && g.dropping() && g.episodes == 1, "gate: past 150 ms it drops, and says slow down once");
+        check(g.decide(1, 500, 30) == VideoGate.SEND, "gate: the stream header always goes");
+        check(g.decide(2, 100, 40) == VideoGate.DROP, "gate: a keyframe while the queue is still long is dropped too");
+        check(g.decide(0, 40, 50) == VideoGate.DROP_ASK_KEY && g.decide(0, 40, 100) == VideoGate.DROP && g.decide(0, 40, 350) == VideoGate.DROP_ASK_KEY,
+                "gate: once the queue is short it asks for a keyframe, at most every 300 ms");
+        check(g.decide(2, 40, 360) == VideoGate.SEND && !g.dropping() && g.decide(0, 60, 370) == VideoGate.SEND, "gate: the keyframe ends the drops");
+        check(g.decide(0, 290, 380) == VideoGate.SEND, "gate: while that keyframe goes, up to 300 ms is allowed");
+        check(g.decide(0, 40, 390) == VideoGate.SEND && g.decide(0, 200, 400) == VideoGate.DROP_SLOW_DOWN, "gate: once the queue was short, 150 ms again");
+        check(g.dropped == 6 && g.episodes == 2, "gate: counts (" + g.dropped + " dropped, " + g.episodes + " episodes)");
+
+        // queueDelayMs: how long the oldest unsent byte has waited, 0 once all has gone (as the Mac's queueDelay).
+        DirectStream[] w = pair(new DirectStream.Shim(0, 0, 0, 5, 20));
+        check(w[1].queueDelayMs() == 0, "queue: 0 before any write");
+        w[1].write(new byte[1 << 20], 0, 1 << 20);
+        Thread.sleep(100);
+        long qd = w[1].queueDelayMs();
+        check(qd > 50 && qd < 1000, "queue: 1 MB at a 40 ms round trip still queued after 0.1 s (" + qd + " ms)");
+        Thread drainer = reader(w[0], 1 << 20, new byte[2][], 0);
+        drainer.start();
+        check(waitFor(10_000, () -> w[1].queueDelayMs() == 0), "queue: 0 once every byte has gone");
+        w[0].close(); w[1].close();
+
+        // The screen: clean, 1 % loss, and 2 % of datagrams 0–150 ms late (Wi-Fi), each with the punch's 1 ms as the
+        // first round trip (late datagrams then set off resend storms that never measured a round trip again).
+        String[] names = {"clean", "1 % loss", "2 % of datagrams 0–150 ms late"};
+        DirectStream.Shim[] shims = {new DirectStream.Shim(0, 0, 0, 4300, 20), new DirectStream.Shim(0.01, 0, 0, 4301, 20), new DirectStream.Shim(0, 0.02, 150, 4302, 20)};
+        for (int k = 0; k < 3; k++) {
+            DirectStream[] v = pair(shims[k]);
+            long[] r = screen(v[1], v[0], 5000);
+            String what = String.format("Phone Screen 42 fps, about 5 Mbit/s, 20 ms each way, %s: frame age %d ms median, %d ms p95 (%d of %d frames dropped)",
+                    names[k], r[0], r[1], r[3], r[2]);
+            System.out.println("     DirectStreamTest: " + what);
+            // Loose bounds (the old stream took seconds); the late case more, as each late datagram holds the frames behind it.
+            check(k < 2 ? r[0] < 120 && r[1] < 300 : r[0] < 250 && r[1] < 600, what);
+            check(r[2] - r[3] > r[2] / 2, "most frames go (" + r[3] + " of " + r[2] + " dropped)");
+            v[0].setShim(null); v[1].setShim(null); v[0].close(); v[1].close();
+        }
+    }
+
+    /**
+     * A phone-like screen stream from tx to rx for ms: 42 fps, a 120 KB keyframe first and whenever asked, other frames
+     * 2–27 KB (about 5 Mbit/s), each through VideoGate as LinkService.sendVideo does (a slow-down scales all frames by
+     * 0.7, as MirrorService.slowDown the bitrate). Returns {median and p95 frame age in ms, frames made, frames dropped}.
+     */
+    static long[] screen(DirectStream tx, DirectStream rx, long ms) throws Exception {
+        List<Long> ages = java.util.Collections.synchronizedList(new ArrayList<>());
+        Thread rd = new Thread(() -> {
+            try {
+                rx.socket().setSoTimeout(3000);
+                DataInputStream in = new DataInputStream(rx.socket().getInputStream());
+                while (true) { int n = in.readInt(); long t = in.readLong(); in.readFully(new byte[n - 8]); ages.add((System.nanoTime() - t) / 1_000_000); }
+            } catch (Exception ignored) { }
+        });
+        rd.setDaemon(true); rd.start();
+        DataOutputStream o = new DataOutputStream(tx.socket().getOutputStream());
+        VideoGate g = new VideoGate();
+        Random r = new Random(7);
+        double scale = 1; boolean key = true; int frames = 0;
+        long t0 = System.nanoTime();
+        while (System.nanoTime() - t0 < ms * 1_000_000L) {
+            int size = (int) ((key ? 120_000 : 2_000 + r.nextInt(25_000)) * scale);
+            int d = g.decide(key ? 2 : 0, tx.queueDelayMs(), System.nanoTime() / 1_000_000);
+            if (d == VideoGate.SEND) { o.writeInt(size + 8); o.writeLong(System.nanoTime()); o.write(new byte[size]); o.flush(); }
+            else if (d == VideoGate.DROP_SLOW_DOWN) scale = Math.max(0.25, scale * 0.7);
+            key = d == VideoGate.DROP_ASK_KEY;                          // the encoder's next frame is then a keyframe
+            frames++;
+            long left = t0 + frames * 1_000_000_000L / 42 - System.nanoTime();
+            if (left > 0) Thread.sleep(left / 1_000_000, (int) (left % 1_000_000));
+        }
+        rd.join(4000);
+        List<Long> v = new ArrayList<>(ages);
+        java.util.Collections.sort(v);
+        if (v.isEmpty()) return new long[]{9999, 9999, frames, g.dropped};
+        return new long[]{v.get(v.size() / 2), v.get(Math.min(v.size() - 1, v.size() * 95 / 100)), frames, g.dropped};
     }
 
     /** RelaySocket against a minimal stand-in relay: class-1 notes both ways stay out of the link's bytes. */

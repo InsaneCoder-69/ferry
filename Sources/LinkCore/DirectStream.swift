@@ -61,8 +61,9 @@ public enum DirectDatagram {
 }
 
 /// The link over a direct path: a LinkTransport (kind "direct") the server handshake and session run over unchanged.
-/// Reliable and ordered: segments of ≤ 1,150 bytes, selective acks, retransmission (3 later segments acked, or the
-/// retransmit timeout), an AIMD window (slow start, halve once per loss round), the receiver's window, a ping after
+/// Reliable and ordered: segments of ≤ 1,150 bytes, selective acks, retransmission (3 later segments acked, a later
+/// one acked and this one late, a tail probe, or the retransmit timeout), an AIMD window (slow start, × 0.7 once per
+/// loss round, at least 4), the receiver's window, a ping after
 /// 15 s without sending, and a clean close. Every datagram is authenticated, so the peer's address simply follows
 /// the newest authenticated datagram (each side may have won on a different address). Owns the DirectPath and closes
 /// it when the stream ends.
@@ -71,9 +72,12 @@ public final class DirectTransport: LinkTransport {
     /// Nil: a direct peer's address is never saved as the phone's nearby address.
     public var host: String? { nil }
 
-    public struct Shim { public var drop: Double; public var delay: Double; public var maxDelay: TimeInterval; public var seed: UInt64
-        public init(drop: Double, delay: Double, maxDelay: TimeInterval, seed: UInt64) { self.drop = drop; self.delay = delay; self.maxDelay = maxDelay; self.seed = seed } }
-    public struct Stats: Equatable { public var sent = 0, retransmits = 0, dropped = 0, received = 0, rejected = 0, maxDatagram = 0 }
+    /// `latency`: added to every datagram that isn't dropped (a path's one-way delay), before any reordering delay.
+    public struct Shim { public var drop: Double; public var delay: Double; public var maxDelay: TimeInterval; public var seed: UInt64; public var latency: TimeInterval
+        public init(drop: Double, delay: Double, maxDelay: TimeInterval, seed: UInt64, latency: TimeInterval = 0) {
+            self.drop = drop; self.delay = delay; self.maxDelay = maxDelay; self.seed = seed; self.latency = latency } }
+    /// `sendErrors`: datagrams the socket refused (e.g. its buffer full): lost before the path.
+    public struct Stats: Equatable { public var sent = 0, retransmits = 0, dropped = 0, received = 0, rejected = 0, maxDatagram = 0, sendErrors = 0 }
 
     static let sendCap = 1 << 20                  // accepted, not yet segmented bytes before send's done waits
     static let rcvCap = 2048                      // segments this side buffers (≈ 2.3 MB)
@@ -107,18 +111,39 @@ public final class DirectTransport: LinkTransport {
     public var onFirstData: (() -> Void)?
 
     // Sender
-    private final class Seg { let data: Data; var lastTx: TimeInterval; var order: UInt64; var sends = 1; let firstTx: TimeInterval
-        init(_ d: Data, _ t: TimeInterval, _ o: UInt64) { data = d; lastTx = t; order = o; firstTx = t } }
+    private final class Seg { let data: Data; var lastTx: TimeInterval; var order: UInt64; var sends = 1; let firstTx: TimeInterval; let firstOrder: UInt64
+        init(_ d: Data, _ t: TimeInterval, _ o: UInt64) { data = d; lastTx = t; order = o; firstTx = t; firstOrder = o } }
     private var pendingSends: [(Data, (String?) -> Void)] = []
     private var unsent = Bytes()
     private var nextSeg: UInt32 = 0
     private var inflight: [UInt32: Seg] = [:]
+    private var hsRoundEnd: UInt64 = 0, hsLastMin = Double.infinity, hsCurMin = Double.infinity, hsSamples = 0
+    private var lost = Set<UInt32>()                    // in flight, marked lost, waiting for the window to go again
     private var order: UInt64 = 0, maxAckedOrder: UInt64 = 0, recoveryOrder: UInt64 = 0
     private var pn: UInt64 = 0
     private var peerAckNext: UInt32 = 0, peerWindow: UInt32 = 64
     private var cwnd: Double = 16, ssthresh: Double = Double(DirectTransport.maxInflight)
     private var srtt: Double?, rttvar: Double = 0, rto: Double = 0.5
     private var lastSent: TimeInterval = 0, lastHeard: TimeInterval = 0
+    // Loss recovery (RFC 6298 backoff, RFC 8985 RACK-TLP style): the timeout doubles at most once per timeout period
+    // and resets when an ack newly acknowledges data; a tail probe resends the oldest unacked segment when nothing has
+    // been acknowledged or sent for a probe timeout, so a lost last segment (or its lost ack) needn't wait for the RTO.
+    private var backoff = 0, lastBackoffAt: TimeInterval = 0
+    private var probes = 0, lastProgressAt: TimeInterval = 0, lastDataTx: TimeInterval = 0
+    static let maxProbes = 2
+    /// The window after a loss round (CUBIC's 0.7, RFC 9438, not half) and its floor: on a lossy mobile path most
+    /// losses aren't congestion, and a floor of 2 held the stream to two segments a round trip at 15 % loss.
+    static let lossBeta = 0.7, minWindow: Double = 4
+    /// The cut for a loss without a queue (the smoothed round trip within max(min RTT / 2, 10 ms) of the minimum).
+    static let radioLossBeta = 0.9, queueSignal: Double = 0.01
+    /// The last window cut: the segment that set it off, and the window before, to take back if that resend was spurious.
+    private var undo: (seg: UInt32, cwnd: Double, ssthresh: Double)?
+    // Reordering (RFC 8985 6.2): once a segment sent once is acknowledged after a later send, the path reorders. The
+    // time rule then waits the lateness seen (used up to srtt, kept up to 0.25 s, halved every 10 s) and the
+    // three-later-acks rule stops counting (on a reordering path it resent segments that were only late, and each one
+    // halved the window).
+    private var minRtt: Double?, reoWnd: Double = 0, reorderSeen = false, reoDecayAt: TimeInterval = 0
+    static let maxReorder: Double = 0.25, reorderHalfLife: TimeInterval = 10
 
     // Receiver
     private var rcvNext: UInt32 = 0
@@ -142,6 +167,7 @@ public final class DirectTransport: LinkTransport {
         self.peer = peer
         if let rtt { srtt = rtt; rttvar = rtt / 2; rto = max(0.2, rtt * 3) }
         lastHeard = Self.now(); lastSent = lastHeard
+        lastBackoffAt = lastHeard; lastProgressAt = lastHeard; lastDataTx = lastHeard
         path.onOther = { [weak self] d, from in
             guard let self, d.first == DirectDatagram.magic else { return }
             self.q.async { self.handle(d, from: from) }
@@ -174,6 +200,7 @@ public final class DirectTransport: LinkTransport {
     public func send(_ d: Data, done: @escaping (String?) -> Void) {
         q.async { [self] in
             if let w = deadWhy ?? (closingUntil != nil ? "cancelled" : nil) { return deliver { done(w) } }
+            handedIn += d.count; marks.append((handedIn, Self.now()))
             pendingSends.append((d, done)); fill()
         }
     }
@@ -195,6 +222,16 @@ public final class DirectTransport: LinkTransport {
 
     public var isDead: Bool { q.sync { deadWhy != nil } }
 
+    /// How long the oldest byte handed to `send` has waited to go out (0 when all of it has gone): the queue signal a
+    /// real-time sender acts on (the phone's Phone Screen drops frames on its twin), since `send` returns at once.
+    public var queueDelay: TimeInterval { q.sync { pruneMarks(); return markHead < marks.count ? Self.now() - marks[markHead].at : 0 } }
+    private var handedIn = 0, takenOut = 0                      // bytes handed to send; bytes cut into segments
+    private var marks: [(end: Int, at: TimeInterval)] = [], markHead = 0
+    private func pruneMarks() {
+        while markHead < marks.count, marks[markHead].end <= takenOut { markHead += 1 }
+        if markHead > 256 { marks.removeFirst(markHead); markHead = 0 }
+    }
+
     // MARK: sending
 
     private func transmit(_ kind: DirectDatagram.Kind, segment: UInt32 = 0, payload: Data = Data()) {
@@ -208,13 +245,14 @@ public final class DirectTransport: LinkTransport {
         guard let to = peer else { statsV.dropped += 1; return }
         if let shim = shimV {
             if rand() < shim.drop { statsV.dropped += 1; return }
-            if rand() < shim.delay {
-                let later = rand() * shim.maxDelay
-                q.asyncAfter(deadline: .now() + later) { [path] in path.send(d, to: to) }
+            var later = shim.latency
+            if rand() < shim.delay { later += rand() * shim.maxDelay }
+            if later > 0 {
+                q.asyncAfter(deadline: .now() + later) { [self] in if !path.send(d, to: to) { statsV.sendErrors += 1 } }
                 return
             }
         }
-        path.send(d, to: to)
+        if !path.send(d, to: to) { statsV.sendErrors += 1 }
     }
 
     private func fill() {
@@ -224,27 +262,49 @@ public final class DirectTransport: LinkTransport {
             unsent.append(d); deliver { done(nil) }
         }
         let limit = min(Int(cwnd), Self.maxInflight)
-        while inflight.count < limit, unsent.count > 0, nextSeg &- peerAckNext < peerWindow {
+        // Segments marked lost go again first, oldest first, as the window has room (RFC 6675's pipe: in flight less
+        // those marked lost). Resent all at once, outside the window, each loss round burst into a deep queue and
+        // overflowed it again: 92 % of a 10 Mbit/s transfer's sends were resends.
+        if !lost.isEmpty {
+            // The hole at the cumulative ack goes at once, whatever the window (fast retransmit, RFC 5681 3.2): segments
+            // past the 64 SACK bits are counted in flight though the peer has them, and with the window cut below that
+            // count the hole waited for the 200 ms timeout.
+            for s in lost.sorted(by: { ($0 &- peerAckNext) < ($1 &- peerAckNext) }) {
+                guard s == peerAckNext || inflight.count - lost.count < limit else { break }
+                lost.remove(s)
+                if let seg = inflight[s] { retransmit(s, seg) }
+            }
+        }
+        while inflight.count - lost.count < limit, unsent.count > 0, nextSeg &- peerAckNext < peerWindow {
             let payload = unsent.take(DirectDatagram.maxPayload)
+            takenOut += payload.count
             order += 1
             inflight[nextSeg] = Seg(payload, Self.now(), order)
+            lastDataTx = Self.now()
             transmit(.data, segment: nextSeg, payload: payload)
             nextSeg &+= 1
         }
         if !pendingSends.isEmpty, unsent.count < Self.sendCap { fill() }
+        pruneMarks()
         arm(busy: true)
     }
 
     private func retransmit(_ s: UInt32, _ seg: Seg) {
         order += 1
-        seg.order = order; seg.lastTx = Self.now(); seg.sends += 1
+        seg.order = order; seg.lastTx = Self.now(); seg.sends += 1; lastDataTx = seg.lastTx
         statsV.retransmits += 1
         transmit(.data, segment: s, payload: seg.data)
     }
 
-    private func lossEvent(_ segOrder: UInt64) {
+    private func lossEvent(_ seg: UInt32, _ segOrder: UInt64) {
         guard segOrder > recoveryOrder else { return }        // once per round of loss
-        cwnd = max(cwnd / 2, 2); ssthresh = cwnd; recoveryOrder = order
+        undo = (seg, cwnd, ssthresh)
+        // With the round trip near its minimum no queue is building: the loss is more likely radio (Wi-Fi, mobile)
+        // than congestion, and a full cut starved a 5 Mbit/s Phone Screen at 1 % loss. A gentle cut then; the full
+        // one once the round trip shows a queue.
+        let rtt = srtt ?? rto, base = minRtt ?? rtt
+        let beta = rtt - base > max(base / 2, Self.queueSignal) ? Self.lossBeta : Self.radioLossBeta
+        cwnd = max(cwnd * beta, Self.minWindow); ssthresh = cwnd; recoveryOrder = order
     }
 
     // MARK: receiving
@@ -272,9 +332,15 @@ public final class DirectTransport: LinkTransport {
     private func onAck(_ p: DirectDatagram.Parsed, fresh: Bool) {
         guard p.ackNext &- peerAckNext < 0x8000_0000 else { return }          // older than what we know: stale or replayed
         if p.ackNext != peerAckNext || fresh { peerWindow = UInt32(p.window) }
+        let prevAckNext = peerAckNext
         peerAckNext = p.ackNext
         let now = Self.now()
         var acked: [UInt32] = []
+        var sampled = false
+        let ackedBefore = maxAckedOrder
+        // The window grows only while at least half of it is in use (RFC 7661): a screen stream using a little of it
+        // grew it to 1,024 segments, ready to burst 1.2 MB at once when a file started.
+        let windowUsed = Double(inflight.count) >= cwnd / 2
         for s in inflight.keys {
             let rel = s &- p.ackNext
             if rel >= 0x8000_0000 { acked.append(s) }                        // before ackNext
@@ -282,17 +348,73 @@ public final class DirectTransport: LinkTransport {
         }
         for s in acked {
             guard let seg = inflight.removeValue(forKey: s) else { continue }
-            if seg.sends == 1 { sample(now - seg.lastTx) }
-            maxAckedOrder = max(maxAckedOrder, seg.order)
-            cwnd += cwnd < ssthresh ? 1 : 1 / cwnd
+            lost.remove(s)
+            if seg.sends == 1 {
+                let r = now - seg.lastTx
+                sample(r); sampled = true
+                if cwnd < ssthresh { hsCurMin = min(hsCurMin, r); hsSamples += 1 }
+                // Acked after a later send: reordered. Only if the last ack could have reported it (within its 64 SACK
+                // bits): one further on was only waiting behind a hole, and counting it fed loss time into the window.
+                if seg.order < ackedBefore, s &- prevAckNext <= 64 {
+                    if !reorderSeen { reorderSeen = true; reoDecayAt = now }
+                    reoWnd = min(max(reoWnd, r - (minRtt ?? 0)), Self.maxReorder)
+                }
+            }
+            // A resent segment acked sooner than the minimum round trip after the resend (or before any round trip is
+            // known) was acked for its first send (RFC 8985 6.2): crediting the resend's newer order made every segment
+            // sent in between look late, and resending those left no round trip to measure (srtt stuck at the punch's).
+            let spurious = seg.sends > 1 && minRtt.map { now - seg.lastTx < $0 } ?? false
+            if spurious {
+                // The first send arrived after all: the path was only late (Wi-Fi, or a queue). Widen the reordering
+                // window a step (RFC 8985 6.2 on a DSACK: a quarter of the min RTT; the lateness itself would count a
+                // queue's delay), and take back the window cut this segment set off (Eifel, F-RTO: RFC 3522, 5682).
+                reoWnd = min(reoWnd + (minRtt ?? 0) / 4, Self.maxReorder)
+                // Sent twice and acked for the first send: that send's round trip is known. Without it a queue's
+                // longer round trip was never measured (every segment resent, none sampled), and the stale timeout
+                // fired again and again, each time resending everything.
+                if seg.sends == 2 { sample(now - seg.firstTx); sampled = true }
+                if let u = undo, u.seg == s { cwnd = max(cwnd, u.cwnd); ssthresh = max(ssthresh, u.ssthresh); undo = nil }
+            }
+            let forResend = seg.sends == 1 || (minRtt != nil && !spurious)
+            maxAckedOrder = max(maxAckedOrder, forResend ? seg.order : seg.firstOrder)
+            // Slow start grows by at most 50 segments a round trip past 100 (RFC 3742's limited slow start): doubling
+            // in bursts at a long round trip overshot the path and its queue by hundreds of segments.
+            if windowUsed { cwnd += cwnd >= ssthresh ? 1 / cwnd : cwnd <= 100 ? 1 : 1 / Double(Int(cwnd / 50)) }
             cwnd = min(cwnd, Double(Self.maxInflight))
         }
-        if !acked.isEmpty {                                                 // three later sends acked: this one is lost
-            for (s, seg) in inflight where seg.order + 3 <= maxAckedOrder { lossEvent(seg.order); retransmit(s, seg) }
+        if !acked.isEmpty {
+            if sampled { backoff = 0 }              // only with a valid round trip (RFC 6298 5.7: Karn), not on any ack
+            probes = 0; lastProgressAt = now
+            // HyStart++ (RFC 9406, without its conservative phase): leave slow start once a round's minimum round trip
+            // rose by an eighth (4–16 ms), a queue filling, rather than doubling on until it overflows: at a 140 ms round
+            // trip that overshoot made a third of a transfer's sends resends.
+            if cwnd < ssthresh, maxAckedOrder >= hsRoundEnd {
+                if hsSamples >= 8, hsLastMin.isFinite, hsCurMin >= hsLastMin + min(max(hsLastMin / 8, 0.004), 0.016) { ssthresh = cwnd }
+                hsLastMin = hsCurMin; hsCurMin = .infinity; hsSamples = 0; hsRoundEnd = order
+            }
+            detectLosses(now)
         }
     }
 
+    /// Lost: three later sends were acknowledged (until the path is seen to reorder), or a later send was and this one
+    /// is a round trip and a quarter late, or past the reordering seen (fewer than three later sends to tell, e.g. at
+    /// the end of a burst). Run on every ack and every tick.
+    private func detectLosses(_ now: TimeInterval) {
+        let rtt = srtt ?? rto
+        let late = max(rtt * 1.25, (minRtt ?? 0) + min(reoWnd, rtt)) + 0.002      // the window at most srtt (RFC 8985)
+        for (s, seg) in inflight where seg.order < maxAckedOrder && !lost.contains(s)
+            && ((!reorderSeen && seg.order + 3 <= maxAckedOrder) || now - seg.lastTx > late) {
+            lossEvent(s, seg.order); lost.insert(s)
+        }
+    }
+
+    /// The retransmit timeout with its backoff (RFC 6298 5.5), at most 3 s.
+    private var rtoNow: Double { min(rto * pow(2, Double(backoff)), 3) }
+    /// The tail probe's timeout: two round trips (RFC 8985 7.2; at least one 10 ms tick), never past the RTO.
+    private var probeTimeout: Double { min(max(2 * (srtt ?? rto), 0.01), rtoNow) }
+
     private func sample(_ r: Double) {
+        minRtt = min(minRtt ?? r, r)
         if let s = srtt { rttvar = 0.75 * rttvar + 0.25 * abs(s - r); srtt = 0.875 * s + 0.125 * r } else { srtt = r; rttvar = r / 2 }
         rto = min(max(srtt! + 4 * rttvar, 0.2), 3)
     }
@@ -355,18 +477,32 @@ public final class DirectTransport: LinkTransport {
         if inflight.values.contains(where: { now - $0.firstTx > stuckAfter }) {
             return fail("direct: data not acknowledged for \(Int(stuckAfter)) s", tellPeer: true)
         }
-        var timedOut = false
-        // Lost: unacked past the timeout, or a later send was acked and this one is a round trip and a quarter late
-        // (fewer than three later sends to tell, e.g. at the end of a burst).
-        let late = (srtt ?? rto) * 1.25 + 0.002
-        for (s, seg) in inflight {
-            if now - seg.lastTx > rto {
-                lossEvent(seg.order); retransmit(s, seg); timedOut = true
-            } else if seg.order < maxAckedOrder, now - seg.lastTx > late {
-                lossEvent(seg.order); retransmit(s, seg)
-            }
+        if reorderSeen, now - reoDecayAt > Self.reorderHalfLife {
+            reoDecayAt = now; reoWnd /= 2
+            if reoWnd < 0.001 { reoWnd = 0; reorderSeen = false }
         }
-        if timedOut { rto = min(rto * 2, 3) }
+        detectLosses(now)
+        // The retransmit timeout: a segment past it marks everything outstanding lost (resent as the window allows, in
+        // fill), and the timeout doubles once per period, not once
+        // per tick that finds an expired segment (that took it to the 3 s cap within a few ticks).
+        let limit = rtoNow
+        var timedOut = false
+        for (s, seg) in inflight where !lost.contains(s) && now - seg.lastTx > limit { lossEvent(s, seg.order); timedOut = true; break }
+        if timedOut {
+            // After a timeout everything outstanding counts as lost (RFC 8985 6.3) and the window starts over (RFC 5681
+            // 3.1): resends go in slow start, oldest first. Marking only the segments past their own timeout left the
+            // rest of an overflow "in the network", the window full, and nothing sent until the next, backed-off timeout.
+            for s in inflight.keys { lost.insert(s) }
+            cwnd = Self.minWindow
+            if now - lastBackoffAt >= limit { backoff += 1; lastBackoffAt = now }
+        }
+        // Tail probe: nothing acknowledged or sent for a probe timeout: resend the oldest unacknowledged segment. Not
+        // a loss (no window cut, no backoff); its ack (with the SACK bits) lets the rules above find the rest.
+        if !timedOut, lost.isEmpty, peer != nil, probes < Self.maxProbes, !inflight.isEmpty,
+           now - max(lastProgressAt, lastDataTx) > probeTimeout,
+           let (s, seg) = inflight.min(by: { ($0.key &- peerAckNext) < ($1.key &- peerAckNext) }) {
+            probes += 1; retransmit(s, seg)
+        }
         if ackPending > 0 { sendAck() }
         if now - lastSent > Self.keepalive { transmit(.ping) }
         else if peerWindow == 0, unsent.count > 0, now - lastSent > 0.2 { transmit(.ping) }        // window probe

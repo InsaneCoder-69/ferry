@@ -33,6 +33,10 @@ final class Link {
     boolean viaRelay;
     /** True when this link runs over a direct path far apart (P3.5, DirectStream). */
     boolean viaDirect;
+    /** The direct stream under this link (null on other links): Phone Screen reads its queue (VideoGate). */
+    DirectStream direct;
+    /** Phone Screen's frame gate on this link (used over direct only). */
+    final VideoGate gate = new VideoGate();
     String kind() { return overUsb ? "usb" : viaRelay ? "relay" : viaDirect ? "direct" : "wifi"; }
     volatile long lastRx = android.os.SystemClock.elapsedRealtime();
     final long born = android.os.SystemClock.elapsedRealtime();
@@ -90,7 +94,7 @@ final class Link {
     /** P3.5: the same handshake over a direct path (resume mode only); peer() is null, as on the relay. */
     void openDirect(DirectStream ds, String phoneId, String phoneName, byte[] lt) throws Exception {
         sock = ds.socket();
-        viaDirect = true;
+        viaDirect = true; direct = ds;
         in = new DataInputStream(sock.getInputStream());
         out = new DataOutputStream(sock.getOutputStream());
         handshake(phoneId, phoneName, null, lt);

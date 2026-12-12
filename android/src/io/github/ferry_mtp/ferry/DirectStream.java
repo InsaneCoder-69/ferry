@@ -25,8 +25,9 @@ import javax.crypto.spec.SecretKeySpec;
  * Sources/LinkCore/DirectStream.swift (docs/P3.5-DIRECT.md, "DirectStream"). Datagram: 0xFE ‖ packet number (u64,
  * never reused) ‖ AES-256-GCM(key, nonce = 4 zero bytes ‖ packet number, aad = first 9 bytes, plain) ‖ tag; plain =
  * kind (1 data, 2 ack, 3 ping, 4 close) ‖ ackNext (u32) ‖ sack (u64) ‖ window (u16) [‖ segment (u32) ‖ payload ≤ 1,150].
- * Keys HKDF(punch secret, "ferry-direct-data-m2p" / "-p2m"). Selective acks, retransmission (3 later sends acked, or
- * the timeout), AIMD window, the receiver's window, a ping after 15 s without sending, a clean close. Plain java.* only.
+ * Keys HKDF(punch secret, "ferry-direct-data-m2p" / "-p2m"). Selective acks, retransmission (3 later sends acked, a
+ * later one acked and this one late, a tail probe, or the timeout), AIMD window (× 0.7 once per loss round, at least 4),
+ * the receiver's window, a ping after 15 s without sending, a clean close. Plain java.* only.
  * {@link #socket()} gives the Socket that {@link Link#openDirect} runs the usual handshake over.
  */
 final class DirectStream {
@@ -88,15 +89,18 @@ final class DirectStream {
     // ------------------------------------------------------------------------------------------------ the stream
     /** Test only: drop and delay (reorder) datagrams this side sends. */
     static final class Shim {
-        final double drop, delay; final long maxDelayMs; long rng;
-        Shim(double drop, double delay, long maxDelayMs, long seed) { this.drop = drop; this.delay = delay; this.maxDelayMs = maxDelayMs; this.rng = seed == 0 ? 1 : seed; }
+        final double drop, delay; final long maxDelayMs, latencyMs; long rng;
+        Shim(double drop, double delay, long maxDelayMs, long seed) { this(drop, delay, maxDelayMs, seed, 0); }
+        /** {@code latencyMs}: added to every datagram that isn't dropped (a path's one-way delay), before any reordering delay. */
+        Shim(double drop, double delay, long maxDelayMs, long seed, long latencyMs) { this.drop = drop; this.delay = delay; this.maxDelayMs = maxDelayMs; this.latencyMs = latencyMs; this.rng = seed == 0 ? 1 : seed; }
         double next() { rng ^= rng << 13; rng ^= rng >>> 7; rng ^= rng << 17; return (rng >>> 11) / (double) (1L << 53); }
     }
-    int sent, retransmits, dropped, received, rejected, maxDatagram;
+    /** sendErrors: datagrams the socket refused (e.g. its buffer full): lost before the path. */
+    int sent, retransmits, dropped, received, rejected, maxDatagram, sendErrors;
 
     private static final class Seg {
-        final byte[] data; long lastTx, order; int sends = 1; final long firstTx;
-        Seg(byte[] d, long t, long o) { data = d; lastTx = t; order = o; firstTx = t; }
+        final byte[] data; long lastTx, order; int sends = 1; final long firstTx, firstOrder;
+        Seg(byte[] d, long t, long o) { data = d; lastTx = t; order = o; firstTx = t; firstOrder = o; }
     }
 
     final DirectPath path;
@@ -108,10 +112,36 @@ final class DirectStream {
     private final ChunkQueue unsent = new ChunkQueue(), readBuf = new ChunkQueue();
     private int nextSeg, peerAckNext, peerWindow = 64, rcvNext, ackPending, lastAdvertised = RCV_CAP;
     private final Map<Integer, Seg> inflight = new HashMap<>();
+    private long hsRoundEnd;
+    private double hsLastMin = Double.MAX_VALUE, hsCurMin = Double.MAX_VALUE;
+    private int hsSamples;
+    private final java.util.Set<Integer> lost = new java.util.HashSet<>();   // in flight, marked lost, waiting for the window
     private final Map<Integer, byte[]> ooo = new HashMap<>();
     private long order, maxAckedOrder, recoveryOrder, pn, maxPn = -1;
     private double cwnd = 16, ssthresh = MAX_INFLIGHT, srtt = -1, rttvar, rto = 0.5;
     private long lastSent, lastHeard;
+    // Loss recovery (RFC 6298 backoff, RFC 8985 RACK-TLP style), as the Mac's DirectTransport: the timeout doubles at
+    // most once per timeout period and resets when an ack newly acknowledges data; a tail probe resends the oldest
+    // unacked segment when nothing has been acknowledged or sent for a probe timeout.
+    private int backoff, probes;
+    private long lastBackoffAt, lastProgressAt, lastDataTx;
+    static final int MAX_PROBES = 2;
+    /** The window after a loss round (CUBIC's 0.7, not half) and its floor, as the Mac's. */
+    static final double LOSS_BETA = 0.7, MIN_WINDOW = 4;
+    /** The cut for a loss without a queue (the smoothed round trip within max(min RTT / 2, 10 ms) of the minimum). */
+    static final double RADIO_LOSS_BETA = 0.9, QUEUE_SIGNAL = 0.01;
+    /** The last window cut: the segment that set it off and the window before, to take back if that resend was spurious. */
+    private boolean hasUndo;
+    private int undoSeg;
+    private double undoCwnd, undoSsthresh;
+    // Reordering (RFC 8985 6.2), as the Mac's: once a segment sent once is acknowledged after a later send, the time
+    // rule waits the lateness seen (used up to srtt, kept up to 0.25 s, halved every 10 s) and the three-later-acks
+    // rule stops counting.
+    private double minRtt = -1, reoWnd;
+    private boolean reorderSeen;
+    private long reoDecayAt;
+    static final double MAX_REORDER = 0.25;
+    static final long REORDER_HALF_LIFE_MS = 10_000;
     private boolean busy = true;
     private final Thread ticker;
     private final Sock sock = new Sock();
@@ -125,6 +155,7 @@ final class DirectStream {
         this.peer = peer;
         if (rttMs > 0) { srtt = rttMs / 1000.0; rttvar = srtt / 2; rto = Math.max(0.2, srtt * 3); }
         lastHeard = lastSent = now();
+        lastBackoffAt = lastProgressAt = lastDataTx = lastHeard;      // nanoTime's origin is arbitrary: never compare with 0
         path.setOnOther((d, from) -> { if (d.length > 0 && d[0] == MAGIC) handle(d, from); });
         ticker = new Thread(this::tickLoop, "ferry-direct-stream");
         ticker.setDaemon(true);
@@ -139,6 +170,19 @@ final class DirectStream {
     /** The Socket Link runs over: reads honour setSoTimeout, writes are buffered until flush(), getInetAddress() is null. */
     Socket socket() { return sock; }
     synchronized boolean isDead() { return deadWhy != null; }
+
+    /** How long the oldest byte written has waited to go out (0 when all of it has gone): the queue signal Phone Screen
+     *  drops frames on (VideoGate), since write returns at once while the 1 MB buffer has room. As the Mac's queueDelay. */
+    synchronized long queueDelayMs() { pruneMarks(); long[] m = marks.peekFirst(); return m == null ? 0 : (now() - m[1]) / 1_000_000; }
+    private long handedIn, takenOut;                                  // bytes written; bytes cut into segments
+    private final ArrayDeque<long[]> marks = new ArrayDeque<>();      // {handedIn after a write, when}
+    private void pruneMarks() { while (!marks.isEmpty() && marks.peekFirst()[0] <= takenOut) marks.pollFirst(); }
+
+    /** One line for the phone's mirror log: "rtt 12 ms (min 4), window 40, resent 3 of 5120, send errors 0, queue 0 ms". */
+    synchronized String summary() {
+        return String.format(java.util.Locale.US, "rtt %.0f ms (min %.0f), window %.0f, resent %d of %d, send errors %d, queue %d ms",
+                Math.max(srtt, 0) * 1000, Math.max(minRtt, 0) * 1000, cwnd, retransmits, sent, sendErrors, queueDelayMs());
+    }
     synchronized String deadWhy() { return deadWhy; }
 
     /** Queues bytes; blocks while the send buffer holds 1 MB or more (back-pressure). */
@@ -150,6 +194,7 @@ final class DirectStream {
             if (deadWhy != null) throw new SocketException(deadWhy);
             if (closingUntil != 0) throw new SocketException("closed");
             unsent.add(java.util.Arrays.copyOfRange(b, off, off + len));
+            handedIn += len; marks.add(new long[]{handedIn, now()});
             fill();
             notifyAll();
         }
@@ -199,38 +244,60 @@ final class DirectStream {
         if (to == null) { dropped++; return; }
         if (shim != null) {
             if (shim.next() < shim.drop) { dropped++; return; }
-            if (shim.next() < shim.delay) {
-                long ms = (long) (shim.next() * shim.maxDelayMs);
-                delayer.schedule(() -> { path.send(d, to); }, ms, TimeUnit.MILLISECONDS);
+            long ms = shim.latencyMs;
+            if (shim.next() < shim.delay) ms += (long) (shim.next() * shim.maxDelayMs);
+            if (ms > 0) {
+                delayer.schedule(() -> { if (!path.send(d, to)) synchronized (this) { sendErrors++; } }, ms, TimeUnit.MILLISECONDS);
                 return;
             }
         }
-        path.send(d, to);
+        if (!path.send(d, to)) sendErrors++;
     }
 
     private void fill() {
         int limit = Math.min((int) cwnd, MAX_INFLIGHT);
-        while (inflight.size() < limit && unsent.size() > 0 && Integer.compareUnsigned(nextSeg - peerAckNext, peerWindow) < 0) {
+        // Segments marked lost go again first, oldest first, as the window has room (RFC 6675's pipe), as the Mac's.
+        if (!lost.isEmpty()) {
+            List<Integer> l = new ArrayList<>(lost);
+            l.sort((x, y) -> Integer.compareUnsigned(x - peerAckNext, y - peerAckNext));
+            // The hole at the cumulative ack goes at once, whatever the window (fast retransmit, RFC 5681 3.2): segments
+            // past the 64 SACK bits are counted in flight though the peer has them (as the Mac's).
+            for (int s : l) {
+                if (s != peerAckNext && inflight.size() - lost.size() >= limit) break;
+                lost.remove(s);
+                Seg seg = inflight.get(s);
+                if (seg != null) retransmit(s, seg);
+            }
+        }
+        while (inflight.size() - lost.size() < limit && unsent.size() > 0 && Integer.compareUnsigned(nextSeg - peerAckNext, peerWindow) < 0) {
             byte[] p = unsent.take(MAX_PAYLOAD);
+            takenOut += p.length;
             order++;
             inflight.put(nextSeg, new Seg(p, now(), order));
+            lastDataTx = now();
             transmit(DATA, nextSeg, p);
             nextSeg++;
         }
+        pruneMarks();
         busy = true;
         notifyAll();
     }
 
     private void retransmit(int s, Seg seg) {
         order++;
-        seg.order = order; seg.lastTx = now(); seg.sends++;
+        seg.order = order; seg.lastTx = now(); seg.sends++; lastDataTx = seg.lastTx;
         retransmits++;
         transmit(DATA, s, seg.data);
     }
 
-    private void lossEvent(long segOrder) {
+    private void lossEvent(int seg, long segOrder) {
         if (segOrder <= recoveryOrder) return;
-        cwnd = Math.max(cwnd / 2, 2); ssthresh = cwnd; recoveryOrder = order;
+        hasUndo = true; undoSeg = seg; undoCwnd = cwnd; undoSsthresh = ssthresh;
+        // With the round trip near its minimum no queue is building: more likely radio loss than congestion, a gentle
+        // cut (as the Mac's).
+        double rtt = srtt < 0 ? rto : srtt, base = minRtt < 0 ? rtt : minRtt;
+        double beta = rtt - base > Math.max(base / 2, QUEUE_SIGNAL) ? LOSS_BETA : RADIO_LOSS_BETA;
+        cwnd = Math.max(cwnd * beta, MIN_WINDOW); ssthresh = cwnd; recoveryOrder = order;
     }
 
     // ---- receiving
@@ -256,9 +323,13 @@ final class DirectStream {
     private void onAck(Parsed p, boolean fresh) {
         if (Integer.compareUnsigned(p.ackNext - peerAckNext, 0x8000_0000) >= 0) return;     // stale or replayed
         if (p.ackNext != peerAckNext || fresh) peerWindow = p.window;
+        int prevAckNext = peerAckNext;
         peerAckNext = p.ackNext;
         long t = now();
         List<Integer> acked = new ArrayList<>();
+        boolean sampled = false;
+        long ackedBefore = maxAckedOrder;
+        boolean windowUsed = inflight.size() >= cwnd / 2;                // grows only while half of it is in use (RFC 7661)
         for (int s : inflight.keySet()) {
             int rel = s - p.ackNext;
             if (rel < 0) acked.add(s);
@@ -267,19 +338,67 @@ final class DirectStream {
         for (int s : acked) {
             Seg seg = inflight.remove(s);
             if (seg == null) continue;
-            if (seg.sends == 1) sample((t - seg.lastTx) / 1e9);
-            maxAckedOrder = Math.max(maxAckedOrder, seg.order);
-            cwnd += cwnd < ssthresh ? 1 : 1 / cwnd;
+            lost.remove(s);
+            if (seg.sends == 1) {
+                double r = (t - seg.lastTx) / 1e9;
+                sample(r); sampled = true;
+                if (cwnd < ssthresh) { hsCurMin = Math.min(hsCurMin, r); hsSamples++; }
+                // Acked after a later send: reordered. Only if the last ack could have reported it (within its 64 SACK
+                // bits): one further on was only waiting behind a hole.
+                if (seg.order < ackedBefore && Integer.compareUnsigned(s - prevAckNext, 64) <= 0) {
+                    if (!reorderSeen) { reorderSeen = true; reoDecayAt = t; }
+                    reoWnd = Math.min(Math.max(reoWnd, r - Math.max(minRtt, 0)), MAX_REORDER);
+                }
+            }
+            // A resent segment acked sooner than the minimum round trip after the resend (or before any is known) was
+            // acked for its first send (RFC 8985 6.2): as the Mac's.
+            boolean spurious = seg.sends > 1 && minRtt >= 0 && (t - seg.lastTx) / 1e9 < minRtt;
+            if (spurious) {
+                // The first send arrived after all: the path was only late. Widen the reordering window a step (a quarter
+                // of the min RTT, RFC 8985 6.2) and take back the cut this segment set off (Eifel, F-RTO), as the Mac's.
+                reoWnd = Math.min(reoWnd + minRtt / 4, MAX_REORDER);
+                if (seg.sends == 2) { sample((t - seg.firstTx) / 1e9); sampled = true; }   // acked for its first send: that round trip is known
+                if (hasUndo && undoSeg == s) { cwnd = Math.max(cwnd, undoCwnd); ssthresh = Math.max(ssthresh, undoSsthresh); hasUndo = false; }
+            }
+            boolean forResend = seg.sends == 1 || (minRtt >= 0 && !spurious);
+            maxAckedOrder = Math.max(maxAckedOrder, forResend ? seg.order : seg.firstOrder);
+            // Slow start grows by at most 50 segments a round trip past 100 (RFC 3742), as the Mac's.
+            if (windowUsed) cwnd += cwnd >= ssthresh ? 1 / cwnd : cwnd <= 100 ? 1 : 1.0 / (int) (cwnd / 50);
             cwnd = Math.min(cwnd, MAX_INFLIGHT);
         }
         if (!acked.isEmpty()) {
-            for (Map.Entry<Integer, Seg> e : new ArrayList<>(inflight.entrySet()))
-                if (e.getValue().order + 3 <= maxAckedOrder) { lossEvent(e.getValue().order); retransmit(e.getKey(), e.getValue()); }
+            if (sampled) backoff = 0;                  // only with a valid round trip (RFC 6298 5.7), as the Mac's
+            probes = 0; lastProgressAt = t;
+            // HyStart++ (RFC 9406, without its conservative phase), as the Mac's.
+            if (cwnd < ssthresh && maxAckedOrder >= hsRoundEnd) {
+                if (hsSamples >= 8 && hsLastMin < Double.MAX_VALUE && hsCurMin >= hsLastMin + Math.min(Math.max(hsLastMin / 8, 0.004), 0.016)) ssthresh = cwnd;
+                hsLastMin = hsCurMin; hsCurMin = Double.MAX_VALUE; hsSamples = 0; hsRoundEnd = order;
+            }
+            detectLosses(t);
         }
         notifyAll();                                    // writers waiting for room
     }
 
+    /** Lost: three later sends were acknowledged (until the path is seen to reorder), or a later send was and this one
+     *  is a round trip and a quarter late, or past the reordering seen. Run on every ack and every tick. */
+    private void detectLosses(long t) {
+        double rtt = srtt < 0 ? rto : srtt;
+        double late = Math.max(rtt * 1.25, Math.max(minRtt, 0) + Math.min(reoWnd, rtt)) + 0.002;   // the window at most srtt (RFC 8985)
+        for (Map.Entry<Integer, Seg> e : new ArrayList<>(inflight.entrySet())) {
+            Seg seg = e.getValue();
+            if (seg.order < maxAckedOrder && !lost.contains(e.getKey()) && ((!reorderSeen && seg.order + 3 <= maxAckedOrder) || (t - seg.lastTx) / 1e9 > late)) {
+                lossEvent(e.getKey(), seg.order); lost.add(e.getKey());
+            }
+        }
+    }
+
+    /** The retransmit timeout with its backoff (RFC 6298 5.5), at most 3 s. */
+    private double rtoNow() { return Math.min(rto * Math.pow(2, backoff), 3); }
+    /** The tail probe's timeout: two round trips (RFC 8985 7.2; at least one 10 ms tick), never past the RTO. */
+    private double probeTimeout() { return Math.min(Math.max(2 * (srtt < 0 ? rto : srtt), 0.01), rtoNow()); }
+
     private void sample(double r) {
+        minRtt = minRtt < 0 ? r : Math.min(minRtt, r);
         if (srtt < 0) { srtt = r; rttvar = r / 2; } else { rttvar = 0.75 * rttvar + 0.25 * Math.abs(srtt - r); srtt = 0.875 * srtt + 0.125 * r; }
         rto = Math.min(Math.max(srtt + 4 * rttvar, 0.2), 3);
     }
@@ -322,19 +441,35 @@ final class DirectStream {
         // Checked every tick, not only when a segment's timeout runs out (with the timeout at 3 s that came up to 3 s late).
         for (Seg seg : inflight.values())
             if (t - seg.firstTx > stuckMs * 1_000_000L) { fail("direct: data not acknowledged for " + stuckMs / 1000 + " s", true); return; }
+        if (reorderSeen && t - reoDecayAt > REORDER_HALF_LIFE_MS * 1_000_000L) {
+            reoDecayAt = t; reoWnd /= 2;
+            if (reoWnd < 0.001) { reoWnd = 0; reorderSeen = false; }
+        }
+        detectLosses(t);
+        // The retransmit timeout: a segment past it marks everything outstanding lost (resent as the window allows, in
+        // fill), and the timeout doubles once per period.
+        double limit = rtoNow();
         boolean timedOut = false;
-        // Lost: unacked past the timeout, or a later send was acked and this one is a round trip and a quarter late.
-        double late = (srtt < 0 ? rto : srtt) * 1.25 + 0.002;
         for (Map.Entry<Integer, Seg> e : new ArrayList<>(inflight.entrySet())) {
             Seg seg = e.getValue();
-            double age = (t - seg.lastTx) / 1e9;
-            if (age > rto) {
-                lossEvent(seg.order); retransmit(e.getKey(), seg); timedOut = true;
-            } else if (seg.order < maxAckedOrder && age > late) {
-                lossEvent(seg.order); retransmit(e.getKey(), seg);
-            }
+            if (!lost.contains(e.getKey()) && (t - seg.lastTx) / 1e9 > limit) { lossEvent(e.getKey(), seg.order); timedOut = true; break; }
         }
-        if (timedOut) rto = Math.min(rto * 2, 3);
+        if (timedOut) {
+            // After a timeout everything outstanding counts as lost (RFC 8985 6.3) and the window starts over (RFC 5681),
+            // as the Mac's.
+            lost.addAll(inflight.keySet());
+            cwnd = MIN_WINDOW;
+            if ((t - lastBackoffAt) / 1e9 >= limit) { backoff++; lastBackoffAt = t; }
+        }
+        // Tail probe: nothing acknowledged or sent for a probe timeout: resend the oldest unacknowledged segment (not a
+        // loss: no window cut, no backoff).
+        if (!timedOut && lost.isEmpty() && peer != null && probes < MAX_PROBES && !inflight.isEmpty()
+                && (t - Math.max(lastProgressAt, lastDataTx)) / 1e9 > probeTimeout()) {
+            int best = 0; Seg bs = null;
+            for (Map.Entry<Integer, Seg> e : inflight.entrySet())
+                if (bs == null || Integer.compareUnsigned(e.getKey() - peerAckNext, best - peerAckNext) < 0) { best = e.getKey(); bs = e.getValue(); }
+            probes++; retransmit(best, bs);
+        }
         if (ackPending > 0) transmit(ACK, 0, null);
         if (t - lastSent > KEEPALIVE_MS * 1_000_000L) transmit(PING, 0, null);
         else if (peerWindow == 0 && unsent.size() > 0 && t - lastSent > 200_000_000L) transmit(PING, 0, null);   // window probe

@@ -1588,6 +1588,9 @@ public class LinkService extends Service implements Link.Listener {
     String linkKind() { Link l = link; return l == null ? "wifi" : l.kind(); }
 
     private volatile boolean farStopPosted;
+    /** The current link (null between links): MirrorService's log reads the direct path's state from it. */
+    Link currentLink() { return link; }
+
     boolean sendVideo(int flags, long pts, byte[] data) {
         Link l = link;
         if (l == null || l.closed) return false;
@@ -1602,6 +1605,16 @@ public class LinkService extends Service implements Link.Listener {
             return true;
         }
         if (data.length > (2 << 20) - 64) { Log.w(TAG, "mirror: frame too big, skipped"); return true; }
+        DirectStream ds = l.direct;
+        if (ds != null && (flags & 4) == 0) {       // P3.5: over direct a frame that would queue is dropped (VideoGate)
+            int g = l.gate.decide(flags, ds.queueDelayMs(), android.os.SystemClock.elapsedRealtime());
+            if (g != VideoGate.SEND) {
+                MirrorService m = MirrorService.instance;
+                if (m != null && g == VideoGate.DROP_SLOW_DOWN) m.slowDown(ds.queueDelayMs());
+                else if (m != null && g == VideoGate.DROP_ASK_KEY) m.requestSyncFrame();
+                return true;
+            }
+        }
         try { l.sendVideo(flags, pts, data); return true; }
         catch (Exception e) { Log.w(TAG, "video send failed: " + e); l.close(); return false; }
     }

@@ -100,6 +100,7 @@ public class MirrorService extends Service {
     private volatile float fpsCap = 120;
     private int bitrate;
     private String bitrateKind = "";
+    private int gateEpisodes;             // VideoGate episodes seen at the last 10 s log
 
     /** Frames per second to aim for: the Mac's screen, the phone's own screen and the encoder at this size, whichever is lowest. */
     private int targetFps(Display d, MediaCodec c) {
@@ -221,6 +222,18 @@ public class MirrorService extends Service {
                 }
                 LinkService ls = LinkService.instance;
                 String kind = ls != null ? ls.linkKind() : bitrateKind;
+                Link dl = ls != null ? ls.currentLink() : null;
+                if (dl != null && dl.direct != null) {
+                    // P3.5: how the direct path did, and the bitrate back up (× 1.25 a quiet 10 s) after VideoGate's drops.
+                    int ep = dl.gate.episodes, full = clampBitrate(c, bitrateFor("direct"));
+                    FerryInput.log("mirror: direct: " + dl.direct.summary() + "; " + dl.gate.dropped + " frames dropped in " + ep + " queue episodes", false);
+                    if (ep == gateEpisodes && bitrate < full && "direct".equals(bitrateKind) && !dl.gate.dropping()) {
+                        int want = Math.min(full, (int) (bitrate * 1.25));
+                        Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
+                        try { c.setParameters(p); bitrate = want; FerryInput.log("mirror: direct path quiet: " + want / 1000 + " kbit/s"); } catch (Exception ignored) { }
+                    }
+                    gateEpisodes = ep;
+                }
                 if (!kind.equals(bitrateKind)) {
                     int want = clampBitrate(c, bitrateFor(kind));
                     Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
@@ -237,6 +250,32 @@ public class MirrorService extends Service {
         if (n == 0) return "no frames";
         long[] v = java.util.Arrays.copyOf(us, n); java.util.Arrays.sort(v);
         return v[n / 2] / 1000 + " ms median, " + v[Math.min(n - 1, n * 95 / 100)] / 1000 + " ms p95, " + v[n - 1] / 1000 + " ms worst";
+    }
+
+    /** Over a direct path the lowest bitrate VideoGate's drops take the encoder to. */
+    static final int MIN_DIRECT_BITRATE = 1_000_000;
+    private long slowedAt;
+
+    /** VideoGate: frames queued on the direct path for {@code queuedMs}: × 0.7 the bitrate (at most once a second, not
+     *  under 1 Mbit/s). Runs on the drain thread (sendVideo's caller). The 10 s log raises it again while no drops come. */
+    void slowDown(long queuedMs) {
+        MediaCodec c = codec;
+        long t = android.os.SystemClock.elapsedRealtime();
+        if (c == null || t - slowedAt < 1000) return;
+        slowedAt = t;
+        int want = Math.max(MIN_DIRECT_BITRATE, (int) (bitrate * 0.7));
+        if (want >= bitrate) return;
+        Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
+        try { c.setParameters(p); bitrate = want; FerryInput.log("mirror: frames queued " + queuedMs + " ms on the direct path: dropping to a keyframe, " + want / 1000 + " kbit/s"); }
+        catch (Exception ignored) { }
+    }
+
+    /** VideoGate: the queue is short again: a keyframe, so the picture resumes (the header is still the Mac's). */
+    void requestSyncFrame() {
+        MediaCodec m = codec;
+        if (m == null) return;
+        Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+        try { m.setParameters(p); } catch (Exception ignored) { }
     }
 
     /** The Mac lost or dropped frames: send the stream header again and force a keyframe. */
