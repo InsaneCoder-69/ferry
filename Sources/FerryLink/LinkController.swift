@@ -822,7 +822,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
         }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
-            guard let self, self.session === s else { return }
+            guard let self, self.session === s else {
+                if s?.transportKind == "direct" { linkLog("direct: closed session was not the current one (\(self?.session?.transportKind ?? "none") is)") }
+                return
+            }
             self.privnet.closed(s)
             self.universal.stop()
             // A copy sent just before the link died (12-12: one sent on a dead relay socket was lost): the next link sends it again.
