@@ -2429,6 +2429,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c.hasPrefix("mirrorsnap:") { mirror?.snapshotPath = String(c.dropFirst(11)); session?.send(["t": "mirror_key"]) }
             else if c == "usbreset" { if Self.macLocked { linkLog("usb: test reset refused: Mac is locked") } else { hid.stopNow(); DispatchQueue.global().async { UsbAoa.leaveAccessoryMode() } } }
             else if c == "lockstate" { linkLog("test: mac locked \(Self.macLocked)") }
+            else if c.hasPrefix("wakesend") {         // fix 7 on a device: wakesend (signed) | wakesend:bad | wakesend:bare
+                guard let host = UserDefaults.standard.string(forKey: "phoneHost") else { return linkLog("test: no phone address") }
+                var msg = wakeMessage()
+                if c == "wakesend:bad" { msg = String(msg.dropLast(4)) + "0000" }
+                if c == "wakesend:bare" { msg = "ferry-wake" }
+                linkLog("test: sending a \(c == "wakesend" ? "signed" : String(c.dropFirst(9))) wake to the phone")
+                let u = NWConnection(host: NWEndpoint.Host(host), port: 47131, using: .udp)
+                u.start(queue: .global()); u.send(content: msg.data(using: .utf8), completion: .contentProcessed { _ in u.cancel() })
+            }
             else if c == "linkclose" { linkLog("test: closing the \(session?.transportKind ?? "no") session"); session?.close("test") }
             else if c == "usbclose" { linkLog("usb: test: closing the cable session"); if overUsb { session?.close("test") } }
             else if c == "usbdrop" {     // like the port dropping the phone: close, and don't reopen the cable for 20 s
