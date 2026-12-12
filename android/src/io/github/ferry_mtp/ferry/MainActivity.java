@@ -275,6 +275,7 @@ public class MainActivity extends Activity {
         }
         if (setup == null) return;
         if (LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) pairBox.setVisibility(View.GONE);
+        if (LinkService.isPaired(this) && code.length() > 0) code.setText("");     // a used one-time code is no use left on screen
         if (!LinkService.isPaired(this)) {
             // Unpaired while open (removed from the devices, or "Forget every Mac"): the way back comes first, under the
             // status card, and an offer meant for a paired Mac goes away.
