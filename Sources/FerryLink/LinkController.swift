@@ -596,6 +596,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         registerHotKey()
         rebuildMenu()
         linkLog("Ferry link started; paired phones: \(store.pairs.count)")
+        StallWatch.start()
     }
 
     // MARK: session
