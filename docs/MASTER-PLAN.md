@@ -251,7 +251,7 @@ grouped break. P3 may start as soon as D1 is decided and P1.1–P1.3 have result
 - Test: release APK installs fresh on an emulator; debug→release update is refused and the Mac shows the reinstall text.
 - If it fails: keep the debug key until the first public release, but never publish two keys.
 
-**P0.3 Precise battery reading** — 🟡 built in phone 0.4.138 (`uah`/`ua` in `battery`, hook `battread`, `kit/batthour.sh`
+**P0.3 Precise battery reading** — 🟡 12-12 06:55 realme 0.4.155: `battread` gives 5002.0 mAh (charging, current 0); the drain pair needs the phone unplugged. Built in phone 0.4.138 (`uah`/`ua` in `battery`, hook `battread`, `kit/batthour.sh`
   prints mAh/h); not deployed: night 1 runs on 0.4.137.
 - Before: battery was reported in whole percent; the 1 h idle test (C2.13) read 96 → 95 % and proved nothing.
 - How: phone reports `BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER` (µAh) and `CURRENT_NOW` with the battery line it
