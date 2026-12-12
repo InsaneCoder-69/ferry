@@ -804,12 +804,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if lockWhenAway { startPresence(s) }
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
         if let t = clipWaiting, NSPasteboard.general.string(forType: .string) == t {
-            clipWaiting = nil; lastSentHash = t.hashValue; s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
+            clipWaiting = nil; lastSentHash = t.hashValue; clipUnconfirmed = t; clipUnconfirmedAt = Date()
+            s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
         }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
             guard let self, self.session === s else { return }
             self.privnet.closed(s)
             self.universal.stop()
+            // A copy sent just before the link died (12-12: one sent on a dead relay socket was lost): the next link sends it again.
+            if let t = self.clipUnconfirmed, -self.clipUnconfirmedAt.timeIntervalSinceNow < 60, self.clipWaiting == nil {
+                self.clipWaiting = t; self.lastSentHash = 0
+                self.macBeacon.bleSend(["t": "clip", "text": t])          // and over Bluetooth if that is up first
+                linkLog("clip to phone: not confirmed before the link closed; sending it again on the next link")
+            }
+            self.clipUnconfirmed = nil
             if s?.transportKind == "usb", let t = self.updateOverUsbAt, -t.timeIntervalSinceNow < 180 {
                 self.updateOverUsbAt = nil
                 self.replugInSoftware("the phone app restarted after its update")     // was ~40 s of failed tries first
@@ -1149,6 +1157,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                  body: ok ? "Your phone joins it by itself when it's in range." : "Nothing was changed on the phone (\(m["why"] as? String ?? "cancelled")).")
         case "clip_ok":
             let ok = m["ok"] as? Bool ?? false
+            clipUnconfirmed = nil
             linkLog("clip to phone: \(ok ? "on the phone's clipboard" : "the phone refused it") (\(m["n"] as? Int ?? 0) chars)")
             if ok { if isViewLoadedHub { hub.note("Clipboard sent to \(phoneName)") } }
             else { post(id: "clip", title: "\(phoneName) didn't take the clipboard", body: "Try again; if it keeps failing, open Ferry on the phone once.") }
@@ -1350,6 +1359,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// A copy made on the Mac while the phone was away (like Universal Clipboard, the latest one wins).
     private var clipWaiting: String?
+    /// The last copy sent over the link that the phone hasn't confirmed yet (its clip_ok clears it).
+    private var clipUnconfirmed: String?
+    private var clipUnconfirmedAt = Date.distantPast
     private var incomingClip = Set<UInt32>()
 
     /// The phone copied a picture or a file: a picture goes on the clipboard as itself (pastes into any app), anything else as a file (pastes in Finder).
@@ -1397,6 +1409,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         clipWaiting = nil
         lastSentHash = text.hashValue
+        clipUnconfirmed = text; clipUnconfirmedAt = Date()
         s.send(["t": "clip", "text": text])
         linkLog("clip to phone: \(text.utf8.count) bytes")
     }
