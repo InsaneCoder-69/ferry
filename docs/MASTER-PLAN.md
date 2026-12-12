@@ -403,6 +403,16 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Needs: second phone. Run the FEATURES-ON-SCREEN list both ways, Wi-Fi and Bluetooth, the private network (note: before
   Android 16 the system picks a 2.4 GHz band), the one switch with the restricted-settings detour.
 - Test: each row pass/fail with the device named; any maker-specific fix goes behind an AOSP-first path.
+- 12-12 midday, CMF Phone (Nothing A015, Android 16), installed as a new user would (APK link in Chrome; Play
+  Protect blocked it until the owner turned it off), ~15 min. ✅ pairing with the Mac's code (the first 3 tries were
+  refused by the battery-hour test door, not a Ferry fault); ✅ link over Wi-Fi, battery reading, push target; ✅ file
+  Mac→phone 3 MB in 0.58 s; ✅ Bluetooth after the companion pairing; ✅ Phone Screen 14–39 fps, 30 ms frame age, but
+  two Mac-side stalls of 3.7 s (felt as "super laggy": to fix); ✅ control over the cable (USB mouse/keyboard), faster
+  than the realme's. ❌ phone→Mac clipboard with the control switch off (Android allows no background clipboard read).
+  New-user UX findings (owner: "feels like a scam app"), for P5: Play Protect warning; notification access greyed out
+  until "Allow restricted settings" (Ferry must explain before Android blocks it); with the control switch off the
+  screen-share prompt came only as a notification and the Mac said nothing; owner's rule is no share prompt at all:
+  only possible with the control switch on (it presses Start), so first-run setup must ask for the switch up front.
 
 **P1.12 Calls and texts, both ways, between the owner's two phones**
 - Needs: owner names both numbers; the owner places and answers on the second phone.
