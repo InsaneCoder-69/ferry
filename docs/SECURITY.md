@@ -152,7 +152,15 @@ Wire details are in [LINK-PROTOCOL.md](LINK-PROTOCOL.md).
 
 1. **High: permission auto-Allow (`FerryInput.permAllow`).** — 🟡 fixed 12-11 night (phone 0.4.138, not tested on a device): armed for 20 s by `FerryInput.expectPermission()`, which every Ferry permission request calls first (`MainActivity.askPermissions`, `NotifAskActivity`); 3 s more after each answer for chained boxes. Originally: Arm it only for a few seconds after Ferry itself calls `requestPermissions`. Also require the dialog text to name Ferry as a whole word ("Allow Ferry to"), not a substring.
 2. **Med: install auto-press (`FerryInput.pressInstall`).** — 🟡 fixed 12-11 night (untested): still inside `Updater`'s window, and now only when a node's whole text is exactly "Ferry"; a screen that merely mentions Ferry is logged and left alone. Originally: Press only inside the confirm activity that `Updater` itself launched, matched by its PackageInstaller session id. Also require the app label to be exactly "Ferry".
-3. **Med: secrets in plain files.** Move `pairs.json` secrets and the keyring private key into the Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, ACL limited to Ferry's signature). `PairStore` is already a protocol.
+3. **Med: secrets in plain files.** — 🟡 built 12-12 night (Mac only, harness-tested with a fake Keychain, not yet run on the owner's Mac).
+   - The code-pairing secrets from `pairs.json` and the keyring identity key from `keyring.json` move to the login keychain as generic passwords (service "Ferry link secrets"; accounts `pair:<id>` and `keyring-identity`; default ACL, so the Ferry build that made them may read them). Ferry is signed with the stable "Ferry Self-Signed" certificate (`scripts/bundle.sh`), so updates keep access.
+   - The Keychain is read once at launch on a background queue (`SecretVault`, `KeychainStore`). After that, every secret comes from memory, so nothing on the link path, a timer or the main thread calls `SecItem*`.
+   - A secret leaves its file only after it is written and read back byte for byte. The file keeps the non-secret fields and `"inKeychain": "1"`.
+   - If the Keychain is denied or locked, or gives no answer within 60 s, the files stay as they are, one line is logged, and the move is tried again at the next launch. A moved item that has gone missing is logged, and that device pairs again.
+   - New pairings and new keys go to the file first, then to the Keychain on a background queue.
+   - Test hook: `keychain`. Harness: SecretVaultTests.
+   - Not done: an ACL limited to Ferry's signature beyond the default, and the data-protection keychain (it needs a paid team id).
+   - Originally: Move `pairs.json` secrets and the keyring private key into the Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, ACL limited to Ferry's signature).
 4. **Med: names in plaintext.** — 🟡 fixed 12-12 (0.4.146, not tested on a device).
    - Between a new phone and a new Mac, names go only sealed with the handshake's keys. See LINK-PROTOCOL "Names"; checked by the harness's NamesTests and the phone's NamesTest.
    - The Mac advertises Bonjour as `Ferry-xxxx`. The phone finds its Mac by TXT `id`.

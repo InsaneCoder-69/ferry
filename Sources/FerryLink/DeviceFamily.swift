@@ -1,6 +1,7 @@
 import AppKit
 import UserNotifications
 import LinkCore
+import CryptoKit
 
 /// The Mac side of the device keyring (ecosystem plan step 3): the list of devices that trust each other, the
 /// "Add <device> to your Ferry devices?" confirm, "Your Ferry Devices" in the menu (remove one: it is locked out
@@ -13,13 +14,20 @@ final class DeviceFamily: NSObject {
     /// Join requests waiting for the person, by notification id.
     private var pending: [String: JoinRequest] = [:]
 
+    static var keyringURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FerryLink", isDirectory: true).appendingPathComponent("keyring.json")
+    }
+
     init(link: LinkController) {
         self.link = link
         let d = UserDefaults.standard
         if d.string(forKey: "macId") == nil { d.set(UUID().uuidString, forKey: "macId") }
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FerryLink", isDirectory: true)
+        // SECURITY fix 3: the key from the Keychain if it was moved there; nil url when the Keychain didn't answer this
+        // run (the file, which only has the marker, stays as it is for the next launch).
+        let id = link.vaultIdentity.flatMap { try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: $0) }
         keyring = Keyring(selfId: d.string(forKey: "macId")!, selfName: Host.current().localizedName ?? "Mac", kind: "mac",
-                          url: dir.appendingPathComponent("keyring.json"), legacy: link.store)
+                          url: link.keyringFileUnsafe ? nil : DeviceFamily.keyringURL, legacy: link.store, identity: id)
         sync = KeyringSync(keyring: keyring)
         super.init()
     }

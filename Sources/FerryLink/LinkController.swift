@@ -10,29 +10,73 @@ import LinkCore
 import Network
 import ServiceManagement
 
-// MARK: - Pairing store (file, 0600). TODO: move to the Keychain once the app has a stable signature.
+// MARK: - Pairing store (file, 0600; secrets in the Keychain once moved: SECURITY fix 3, SecretVault)
 
 final class FileStore: LegacyPairStore {
     let url: URL
     /// Saved on the link's network queue (pairing), read and changed on the main thread: every access holds `lock`.
     private let lock = NSLock()
-    private var _pairs: [String: [String: String]] = [:]   // phoneId -> {name, secret(b64)}
-    /// A copy, safe to read from any thread.
+    /// phoneId -> {name, secret(b64)}; once the secret is in the Keychain: {name, inKeychain: "1"} (no secret).
+    private var _pairs: [String: [String: String]] = [:]
+    /// Set at launch, once the Keychain was read (until then, secrets come only from the file).
+    private var vault: SecretVault?
+    static let keychainQueue = DispatchQueue(label: "ferry.keychain", qos: .utility)
+    /// A copy, safe to read from any thread (no secrets are added to it).
     var pairs: [String: [String: String]] { lock.withLock { _pairs } }
-    init() {
+    init(url: URL? = nil) {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("FerryLink", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        url = dir.appendingPathComponent("pairs.json")
-        if let d = try? Data(contentsOf: url), let p = try? JSONDecoder().decode([String: [String: String]].self, from: d) { _pairs = p }
+        self.url = url ?? dir.appendingPathComponent("pairs.json")
+        if let d = try? Data(contentsOf: self.url), let p = try? JSONDecoder().decode([String: [String: String]].self, from: d) { _pairs = p }
     }
-    func secret(for phoneId: String) -> Data? { lock.withLock { _pairs[phoneId]?["secret"] }.flatMap { Data(base64Encoded: $0) } }
+    func secret(for phoneId: String) -> Data? {
+        let e = lock.withLock { _pairs[phoneId] }
+        if let s = e?["secret"] { return Data(base64Encoded: s) }
+        return e?["inKeychain"] == "1" ? vault?.value(SecretVault.pairPrefix + phoneId) : nil
+    }
     func name(for phoneId: String) -> String? { lock.withLock { _pairs[phoneId]?["name"] } }
     func save(phoneId: String, name: String, secret: Data) {
-        lock.withLock { _pairs[phoneId] = ["name": name, "secret": secret.base64EncodedString()]; write() }
+        lock.withLock { _pairs[phoneId] = ["name": name, "secret": secret.base64EncodedString()]; write() }   // the file first, as before
+        guard let v = vault else { return }
+        v.store(SecretVault.pairPrefix + phoneId, secret, queue: Self.keychainQueue) { [weak self] ok in
+            guard ok, let self else { return }
+            self.lock.withLock {      // only if it is still this secret (a newer pairing may have come meanwhile)
+                guard self._pairs[phoneId]?["secret"] == secret.base64EncodedString() else { return }
+                self._pairs[phoneId] = ["name": name, "inKeychain": "1"]; self.write()
+            }
+        }
     }
     /// Forget a phone (test emulators); the phone must pair again.
-    func remove(phoneId: String) { lock.withLock { _pairs[phoneId] = nil; write() } }
+    func remove(phoneId: String) {
+        lock.withLock { _pairs[phoneId] = nil; write() }
+        vault?.forget(SecretVault.pairPrefix + phoneId, queue: Self.keychainQueue)
+    }
+
+    /// The launch entries for SecretVault.load (file contents only).
+    func vaultEntries() -> [String: SecretVault.Entry] {
+        lock.withLock {
+            var out: [String: SecretVault.Entry] = [:]
+            for (id, e) in _pairs {
+                out[SecretVault.pairPrefix + id] = .init(file: e["secret"].flatMap { Data(base64Encoded: $0) }, marked: e["inKeychain"] == "1")
+            }
+            return out
+        }
+    }
+    /// After the launch read: secrets now verified in the Keychain leave the file (the marker stays).
+    func applyLoad(_ vault: SecretVault, _ outcomes: [String: SecretVault.Outcome]?) {
+        lock.withLock {
+            self.vault = vault
+            guard let outcomes else { return }
+            var changed = false
+            for (a, o) in outcomes where a.hasPrefix(SecretVault.pairPrefix) {
+                let id = String(a.dropFirst(SecretVault.pairPrefix.count))
+                guard var e = _pairs[id], case .keychain(let d) = o, let s = e["secret"] else { continue }
+                if Data(base64Encoded: s) == d { e["secret"] = nil; e["inKeychain"] = "1"; _pairs[id] = e; changed = true }
+            }
+            if changed { write() }
+        }
+    }
     /// Caller holds `lock`, so two saves can't write the file out of order.
     private func write() {
         if let d = try? JSONEncoder().encode(_pairs) {
@@ -490,7 +534,77 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         return WakeTag.message(secret: lt, privnet: privnet)
     }
 
+    // MARK: SECURITY fix 3: secrets in the Keychain
+
+    /// The Keychain, read once at launch on `FileStore.keychainQueue`; afterwards secrets come only from memory.
+    let vault = SecretVault(keychain: KeychainStore())
+    /// The keyring key read from the Keychain at launch (nil: it is in the file, or couldn't be read).
+    var vaultIdentity: Data?
+    /// The keyring file says its key is in the Keychain, but this run couldn't read it: the keyring runs in memory and
+    /// leaves the file alone, so the next launch tries again. Safe by default until the launch read answers.
+    var keyringFileUnsafe = false
+
+    /// Reads the Keychain off the main thread, then starts the link. With nothing moved yet the link starts at once
+    /// (file values) and the move runs behind it; with moved items it waits for the read, at most 60 s.
     public func start() {
+        let kURL = DeviceFamily.keyringURL
+        let fileId = Keyring.fileIdentity(kURL)
+        var entries = store.vaultEntries()
+        entries[SecretVault.identityAccount] = .init(file: fileId.key, marked: fileId.inKeychain && fileId.key == nil)
+        let marked = entries.values.contains { $0.marked }
+        keyringFileUnsafe = fileId.inKeychain && fileId.key == nil
+        let vault = self.vault, store = self.store
+        let doneLock = NSLock(); var finished = false
+        let apply: ([String: SecretVault.Outcome]?) -> Void = { [weak self] out in
+            guard let self else { return }
+            store.applyLoad(vault, out)
+            switch out?[SecretVault.identityAccount] {
+            case .keychain(let d)?:
+                if marked { self.vaultIdentity = d; self.keyringFileUnsafe = false }
+                else { self.family.keyring.markIdentityInKeychain(d) }
+            case .missing?: self.keyringFileUnsafe = false      // gone: a new key, as after losing the file
+            default: break
+            }
+            let sum = vault.summary
+            linkLog("keychain: secrets in \(sum.place) (\(sum.keychainItems) items)" + (vault.lastError.map { "; last error: \($0)" } ?? ""))
+        }
+        FileStore.keychainQueue.async {
+            let out = vault.load(entries)
+            DispatchQueue.main.async {
+                guard doneLock.withLock({ () -> Bool in defer { finished = true }; return !finished }) else {
+                    linkLog("keychain: answered after the launch gave up; used next launch"); return
+                }
+                apply(out)
+                if marked { self.startLink() }
+            }
+        }
+        if marked {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+                guard doneLock.withLock({ () -> Bool in defer { finished = true }; return !finished }) else { return }
+                linkLog("keychain: no answer in 60 s; secrets from the files this run, the move is tried at the next launch")
+                vault.gaveUp(entries)
+                store.applyLoad(vault, nil)
+                self?.startLink()
+            }
+        } else {
+            startLink()
+        }
+    }
+
+    /// The `keychain` test hook: where secrets live and the last error, never the values.
+    func keychainHook() {
+        let sum = vault.summary
+        linkLog("keychain: secrets in \(sum.place); \(sum.keychainItems) Keychain items; usable \(vault.usable); keyring key "
+                + (keyringFileUnsafe ? "unread this run" : "ok") + "; last error: \(vault.lastError ?? "none")")
+    }
+
+    private func startLink() {
+        family.keyring.onNewIdentity = { [weak self] raw in
+            guard let self else { return }
+            self.vault.store(SecretVault.identityAccount, raw, queue: FileStore.keychainQueue) { [weak self] ok in
+                if ok { self?.family.keyring.markIdentityInKeychain(raw) }
+            }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in self?.stop() }
         removeLeftoverParts()
         privnet.resumeAfterLaunch()     // step 4: the last run left the Mac on the phone's network: go back
@@ -2295,6 +2409,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c == "clip" { sendClipboard() }
             else if c == "pair" { linkLog("pairing code: \(server.newPairingCode())") }
+            else if c == "keychain" { keychainHook() }
             else if c.hasPrefix("keyring") { family.hook(c) }
             else if c.hasPrefix("unpair:") {
                 let id = String(c.dropFirst(7)); let name = store.pairs[id]?["name"] ?? "?"

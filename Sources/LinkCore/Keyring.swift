@@ -135,6 +135,16 @@ public final class Keyring: PairStore {
     private var _list = KeyringList()
     /// After every change (on the thread that made it): the device ids that just lost access (may be empty).
     public var onChange: ((_ removedIds: [String]) -> Void)?
+    /// SECURITY fix 3: true once the identity key is verified in the Keychain; the file then keeps a marker, not the key.
+    private var identityInKeychain = false
+    /// After renew(), with the new raw key (the app moves it to the Keychain, then calls markIdentityInKeychain).
+    public var onNewIdentity: ((Data) -> Void)?
+
+    /// What the file holds for the identity key: the key, and whether it says the key is in the Keychain.
+    public static func fileIdentity(_ url: URL) -> (key: Data?, inKeychain: Bool) {
+        guard let d = try? Data(contentsOf: url), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: String] else { return (nil, false) }
+        return (o["identity"].flatMap { Data(base64Encoded: $0) }, o["inKeychain"] == "1")
+    }
 
     /// url: where the identity and list are kept (0600), nil to keep them in memory (tests).
     /// identity: a fixed key, for test vectors only.
@@ -146,6 +156,12 @@ public final class Keyring: PairStore {
            let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: String] {
             if let raw = o["identity"].flatMap({ Data(base64Encoded: $0) }) { key = try? .init(rawRepresentation: raw) }
             if key != nil, let t = o["list"], let l = KeyringList(text: t) { _list = l }
+        } else if let fixed, let url, let d = try? Data(contentsOf: url),
+                  let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: String], o["inKeychain"] == "1" {
+            // The key came from the Keychain (SECURITY fix 3): the list is still in the file; the file keeps the marker.
+            identityInKeychain = true
+            if let t = o["list"], let l = KeyringList(text: t) { _list = l }
+            _ = fixed
         }
         identity = key ?? Curve25519.KeyAgreement.PrivateKey()
         let me = KeyringMember(key: identity.publicKey.rawRepresentation, id: selfId, name: selfName, kind: kind)
@@ -161,10 +177,20 @@ public final class Keyring: PairStore {
     public func renew() {
         lock.withLock {
             identity = Curve25519.KeyAgreement.PrivateKey()
+            identityInKeychain = false        // the new key goes to the file first, then to the Keychain (onNewIdentity)
             _list.add(KeyringMember(key: identity.publicKey.rawRepresentation, id: selfId, name: selfName, kind: selfKind))
             write()
         }
         linkLog("keyring: this device made a new key (\(fingerprint.prefix(8))); its old one stays removed")
+        onNewIdentity?(lock.withLock { identity.rawRepresentation })
+    }
+
+    /// The key `raw` is verified in the Keychain: the file drops it and keeps a marker (only if it is still this key).
+    public func markIdentityInKeychain(_ raw: Data) {
+        lock.withLock {
+            guard identity.rawRepresentation == raw, !identityInKeychain else { return }
+            identityInKeychain = true; write()
+        }
     }
 
     // MARK: secrets (PairStore)
@@ -276,7 +302,8 @@ public final class Keyring: PairStore {
     /// Caller holds lock.
     private func write() {
         guard let url else { return }
-        let o = ["identity": identity.rawRepresentation.base64EncodedString(), "list": _list.text]   // caller holds lock
+        let o = identityInKeychain ? ["inKeychain": "1", "list": _list.text]       // caller holds lock
+            : ["identity": identity.rawRepresentation.base64EncodedString(), "list": _list.text]
         if let d = try? JSONSerialization.data(withJSONObject: o) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? d.write(to: url, options: .atomic)
