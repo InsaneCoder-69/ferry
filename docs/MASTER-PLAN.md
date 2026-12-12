@@ -400,6 +400,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   and touches worked but no picture (the phone's after-unlock share never ran on ColorOS); fixed both sides in 0.4.161.
   🐞 Minor, owner: "ship it with the next major fix": in the second before the phone reports unlocked, the Mac's box
   briefly says the PIN is wrong. 🟡 Fixed in f2867b6 (the box waits up to 6 s for the phone's answer); owner's look left.
+  12-12 23:33 owner: unlocked, "kind of slow"; log: first try found no keypad (3 swipes 0.8 s apart), the second
+  unlocked. 0.4.189: looks every 150 ms, swipes up to 5 times, answers on unlock → 23:43 ✅ first try, 11 s from
+  the window to unlocked including typing; owner: "faster, no issues". No wrong-PIN flash seen either time.
 
 **P1.8 Notification-access box on the real phone (step 5)** — ✅ done (R5: Android's box + one Allow on the realme).
 - Re-run only if the step changes, or on the second phone inside P1.9.
@@ -745,11 +748,14 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   there, the phone's left edge glows as the way back; no bounce back for 0.7 s; the USB mouse stays plugged 2 min so
   the next crossing starts where the pointer left (no flight from the phone's middle). **Owner on the realme: "so
   good".** Left: the 10/10 counts; the CMF on 0.4.168; Android's pointer acceleration still makes speed approximate.
+  12-12 23:25 realme 0.4.188, owner: "really good"; the log shows 2 round trips (each "on"/"off"), scrolling 115
+  and 98 events, all moved. Owner reported done after them, so the 10/10 count is 2/2 logged.
 
 **P4.2 Handoff Mac→phone** — 🟡 built 12-11 night: menu "Open <browser> Page on Phone" for the browser used last
   (Safari, Chrome, Brave, Edge, Vivaldi, Arc; AppleScript reads only the address, only on the click; macOS asks once
   per browser), `open_url` → phone opens it via the background-open path or a tap-to-open notification; addresses
   never logged; hook `openurl`. Left: the 10/10 test (realme tonight, second phone later).
+  12-12 23:28 realme 0.4.188: ✅ 10/10 (`openurl` × 10, 8 s apart): "open url: opened in the browser" 10 times.
 - Needs: P2. How: a menu and share item "Open on phone" for the frontmost browser page on the Mac
   (`NSWorkspace`/browser scripting, read only the URL); the phone posts a tap-to-open notification (Android blocks
   background activity starts) that opens `ACTION_VIEW`.
@@ -758,6 +764,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 **P4.3 Phone→Mac copy with fewer taps**
 - 12-12: the ongoing notification already carries "Send clipboard to Mac" whenever linked (LinkService notification
   builder); left is the owner's 10-copy timing on the realme.
+  12-12 23:27 realme, owner: "it works… it passes" (Mac log: the phone's copy pulled and received).
 - Needs: P2. How: keep the tile and share; add an action "Send copy to Mac" on Ferry's ongoing notification while
   Ferry is in front and a copy is detected (Android allows the read only then).
 - Test: 10/10 copies arrive ≤ 2 s. If it fails: the tile stays the path; document it.
@@ -770,6 +777,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   identical**, 0 decrypt lines (3 same-link cuts, 2 cable→Wi-Fi; handovers resume twice). Fixed on the way: the
   phone's orphan sweep ran on every cable retry and deleted halves and Wi-Fi downloads in progress; handover left the
   old stream open; `file_bad` replaces silent loss. Left: Wi-Fi→relay pair and phone→Mac direction on a device.
+  12-12 23:44 realme 0.4.189: 200 MB Mac→phone cut at 2 s by the door (cable+Wi-Fi refused): half kept on the phone
+  (30 MB), the send held on the relay (P3.4), sent when the door opened — ✅ identical, but 🐞 whole again (the held
+  send lost its resume id) → fixed in 2c0f91c. 23:58 phone→Mac (owner's share) cut at 13 MB: ✅ "resuming at
+  13369344", sha256 identical.
 - Needs: P3.4. How: extend the `.ferry-part-` scheme (3.24) to resume from the last confirmed offset instead of
   re-sending. Test: cut at 50 % on each link pair (cable→Wi-Fi, Wi-Fi→relay), resume, hash identical, 5/5.
 
