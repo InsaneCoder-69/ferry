@@ -1123,11 +1123,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "hotspot_creds":
             if let ssid = m["ssid"] as? String, let pw = m["pass"] as? String, !ssid.isEmpty { phoneHotspotCreds(ssid: ssid, password: pw) }
         case "privnet_state", "privnet_ready", "privnet_fail", "privnet_stopped": privnet.handle(m)     // step 4
-        case "hotspot_wait":                        // the phone is locked: its hotspot comes on after the unlock
+        case "hotspot_wait":                        // locked: on after the unlock; tap: control is off, the person taps the switch
             if hotspotWaitingCreds {
                 hotspotPhoneLocked = true
-                linkLog("hotspot: the phone is locked; waiting for the unlock \(hotspotSinceTap)")
-                post(id: "hotspot", title: "Unlock your phone", body: "Its hotspot turns on after you unlock it; this Mac then joins by itself.")
+                if m["why"] as? String == "tap" {
+                    hotspotWaitTap = true
+                    linkLog("hotspot: the phone's control switch is off; waiting for a tap on its Hotspot page \(hotspotSinceTap)")
+                    post(id: "hotspot", title: "Turn on Hotspot on your phone", body: "Ferry's control switch is off, so tap Hotspot on the page that opened on your phone. This Mac then joins by itself.")
+                } else {
+                    linkLog("hotspot: the phone is locked; waiting for the unlock \(hotspotSinceTap)")
+                    post(id: "hotspot", title: "Unlock your phone", body: "Its hotspot turns on after you unlock it; this Mac then joins by itself.")
+                }
             }
         case "hotspot_state":
             let on = m["on"] as? Bool ?? false
@@ -1893,7 +1899,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         session?.send(["t": "hotspot_prompt"])
         linkLog("hotspot: asked the phone \(hotspotSinceTap)")
         post(id: "hotspot", title: "Turning on your phone's hotspot", body: "This Mac joins it by itself in a few seconds.")
-        hotspotWaitingCreds = true; hotspotPhoneLocked = false
+        hotspotWaitingCreds = true; hotspotPhoneLocked = false; hotspotWaitTap = false
         // P1.4: the phone's own name and password usually arrive first; joining the saved pair at once as well made two
         // associations per tap. The saved pair is the fallback after 2 s without the phone's answer.
         if let (ssid, pw) = saved {
@@ -1908,6 +1914,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var unsignedWakeLogged = Date.distantPast
     var hotspotWaitingCreds = false
     var hotspotPhoneLocked = false
+    var hotspotWaitTap = false              // the phone can't switch its hotspot itself: waiting for the person's tap
     /// P1.4 timing: every hotspot hop is logged with the time since the tap.
     var hotspotTapAt: Date?
     var hotspotSinceTap: String { hotspotTapAt.map { String(format: "(%.1f s after the tap)", Date().timeIntervalSince($0)) } ?? "" }
@@ -1965,8 +1972,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 return DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.hotspotNoAnswer(tap: tap) }
             }
             hotspotWaitingCreds = false
-            linkLog("hotspot: the phone stayed locked; gave up \(hotspotSinceTap)")
-            return post(id: "hotspot", title: "Phone hotspot not turned on", body: "Your phone stayed locked. Unlock it and choose Hotspot again.")
+            linkLog("hotspot: \(hotspotWaitTap ? "no tap on the phone's Hotspot switch" : "the phone stayed locked"); gave up \(hotspotSinceTap)")
+            return post(id: "hotspot", title: "Phone hotspot not turned on", body: hotspotWaitTap
+                        ? "Hotspot wasn't turned on on your phone. Turn it on there, or turn Ferry's control switch back on so Ferry can do it."
+                        : "Your phone stayed locked. Unlock it and choose Hotspot again.")
         }
         hotspotWaitingCreds = false
         askHotspotAgain(wrong: nil)
