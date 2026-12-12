@@ -83,6 +83,73 @@ public class LinkService extends Service implements Link.Listener {
     private int failedTries;
     private long downAtElapsed, downAtUptime;
     private boolean linkDown() { Link l = link; return l == null || l.closed; }
+
+    // ---- Night standby hint (MASTER-PLAN P1.1 "If it fails", 3.25 c): see NightCut. State kept in prefs ("nc*").
+    private final NightCut nightCut = new NightCut();
+    /** elapsedRealtime when the screen went off, 0 while it is on. */
+    private volatile long screenOffAt;
+    private void nightLoad() {
+        SharedPreferences p = prefs(this);
+        nightCut.startedAt = p.getLong("ncStart", 0); nightCut.startDoze = p.getBoolean("ncStartDoze", false);
+        nightCut.reportAt = p.getLong("ncAt", 0); nightCut.reportMin = p.getInt("ncMin", 0); nightCut.reportDoze = p.getBoolean("ncDoze", false);
+    }
+    private void nightSave() {
+        prefs(this).edit().putLong("ncStart", nightCut.startedAt).putBoolean("ncStartDoze", nightCut.startDoze)
+                .putLong("ncAt", nightCut.reportAt).putInt("ncMin", nightCut.reportMin).putBoolean("ncDoze", nightCut.reportDoze).apply();
+    }
+    private synchronized void nightLost() {
+        long off = screenOffAt == 0 ? -1 : SystemClock.elapsedRealtime() - screenOffAt;
+        boolean doze = false;
+        try { doze = getSystemService(android.os.PowerManager.class).isDeviceIdleMode(); } catch (Exception ignored) { }
+        long before = nightCut.startedAt;
+        nightCut.lost(System.currentTimeMillis(), java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY), off, doze);
+        if (nightCut.startedAt != before) nightSave();
+    }
+    /** The network is back or a link came up: a cut of 10 min or more becomes the report (and the phone's line). */
+    private synchronized void nightEnded(String how) {
+        if (nightCut.startedAt == 0) return;
+        if (nightCut.ended(System.currentTimeMillis())) {
+            FerryInput.log("night cut: the network was off at night for " + nightCut.reportMin + " min with the screen off"
+                    + (nightCut.reportDoze ? " (in Doze)" : "") + ", until " + how + "; the Mac is told on the next link", true);
+            prefs(this).edit().putLong("nightHintAt", nightCut.reportAt).putInt("nightHintMin", nightCut.reportMin).apply();
+            main.post(MainActivity::refreshIfVisible);
+        }
+        nightSave();
+    }
+    /** On every link: a waiting cut goes to the Mac once; a day after a night without one clears the Mac's line. */
+    private synchronized void nightSend() {
+        long[] r = nightCut.take();
+        SharedPreferences p = prefs(this);
+        String setting = NightCut.setting(android.os.Build.MANUFACTURER);
+        if (r != null) {
+            nightSave();
+            p.edit().putLong("ncLastCut", r[0]).apply();
+            send(json("night_cut").put2("at", r[0]).put2("min", (int) r[1]).put2("doze", r[2] == 1).put2("setting", setting));
+            return;
+        }
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        if (NightCut.night(c.get(java.util.Calendar.HOUR_OF_DAY))) return;
+        c.set(java.util.Calendar.HOUR_OF_DAY, 8); c.set(java.util.Calendar.MINUTE, 0); c.set(java.util.Calendar.SECOND, 0);
+        long morning = c.getTimeInMillis(), nightStart = morning - 10 * 3_600_000L;
+        if (p.getLong("ncLastCut", 0) < nightStart && p.getLong("ncOkSent", 0) < morning) {
+            p.edit().putLong("ncOkSent", System.currentTimeMillis()).apply();
+            send(json("night_ok"));
+        }
+    }
+    /** The best screen for the night setting: the maker's page if this phone has it, else the battery page, else Settings. */
+    static Intent nightSettingsIntent(Context c) {
+        android.content.pm.PackageManager pm = c.getPackageManager();
+        for (String comp : NightCut.components(android.os.Build.MANUFACTURER)) {
+            Intent i = new Intent().setComponent(android.content.ComponentName.unflattenFromString(comp));
+            try {
+                android.content.pm.ActivityInfo ai = i.resolveActivityInfo(pm, 0);
+                if (ai != null && ai.exported) return i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            } catch (Exception ignored) { }
+        }
+        Intent b = new Intent(Intent.ACTION_POWER_USAGE_SUMMARY);
+        try { if (b.resolveActivity(pm) != null) return b.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); } catch (Exception ignored) { }
+        return new Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
     private android.os.PowerManager.WakeLock tryWake;
     private int alarmTries;
     private boolean blockedNow;
@@ -254,6 +321,8 @@ public class LinkService extends Service implements Link.Listener {
                 FerryInput.log("usb state: " + (now.isEmpty() ? "unplugged" : now));
             }
         }, new IntentFilter("android.hardware.usb.action.USB_STATE"));
+        nightLoad();
+        if (!getSystemService(android.os.PowerManager.class).isInteractive()) screenOffAt = SystemClock.elapsedRealtime();
         IntentFilter sf = new IntentFilter(Intent.ACTION_SCREEN_ON);
         sf.addAction(Intent.ACTION_SCREEN_OFF); sf.addAction(Intent.ACTION_USER_PRESENT);
         registerReceiver(screen, sf, RECEIVER_NOT_EXPORTED);
@@ -264,17 +333,20 @@ public class LinkService extends Service implements Link.Listener {
             @Override public void onAvailable(android.net.Network n) {
                 Log.i(TAG, "network available");
                 if (linkDown() && downAtElapsed != 0) FerryInput.log("network: back", true);
+                nightEnded("the network came back");
                 if (link == null || link.closed) { backoff = 1000; macQuit = false; lastDiscovery = 0; worker.removeCallbacksAndMessages(null); worker.post(LinkService.this::connectLoop); }
             }
             @Override public void onBlockedStatusChanged(android.net.Network n, boolean blocked) {
                 if (blocked == blockedNow) return;
                 blockedNow = blocked;
                 FerryInput.log("network: Android " + (blocked ? "blocked" : "unblocked") + " Ferry's network", true);
+                if (blocked) nightLost(); else nightEnded("Android unblocked it");
                 if (!blocked) reconnectNow("network unblocked", true);
             }
             @Override public void onLost(android.net.Network n) {
                 Log.i(TAG, "network lost");
                 FerryInput.log("network: lost" + (linkDown() ? "" : " (the link was up)"), true);
+                nightLost();
                 Link l = link; if (l != null) l.close();
             }
         });
@@ -856,6 +928,7 @@ public class LinkService extends Service implements Link.Listener {
         setStatus(FarGuard.connectedLine(l.macName, l.kind(), prefs(this).getBoolean(FarGuard.PREF, false)));
         sendInfo();
         sendBatteryMode();
+        nightEnded("a link came up"); nightSend();
         pushTokenChanged(this);                 // P3.3: every session, so a token that came while no Mac was linked isn't lost
         Companion.ensureObserving(this);
         // The person's File transfer pick: the link it was first sent on often dies in the same instant (that pick is
@@ -1245,6 +1318,11 @@ public class LinkService extends Service implements Link.Listener {
             case "tether": { boolean on = m.optBoolean("on", true); main.post(() -> FerryInput.usbTether(this, on)); break; }
             case "input_setup": main.post(this::openInputSetup); break;
             case "battery_setup": main.post(this::openBatterySetup); break;
+            case "night_setup": main.post(() -> {        // the Mac's "Show on Phone" for the night standby line
+                Intent go = nightSettingsIntent(this);
+                FerryInput.log("night cut: opening " + (go.getComponent() != null ? go.getComponent().flattenToShortString() : go.getAction()));
+                openFromBackground(go, 0);
+            }); break;
             case "direct_switch": {                     // P3.5 test switch, from the Mac's test hook
                 boolean on = m.optBoolean("on", false);
                 prefs(this).edit().putBoolean("directPath", on).apply();
@@ -1660,6 +1738,8 @@ public class LinkService extends Service implements Link.Listener {
             // The keyguard reports "locked" for a moment after unlocking starts: tell the Mac again once it has gone.
             main.postDelayed(LinkService.this::sendLock, 600);
             main.postDelayed(LinkService.this::sendLock, 1800);
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) screenOffAt = SystemClock.elapsedRealtime();
+            else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) screenOffAt = 0;
             if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) { MirrorService ms = MirrorService.instance; if (ms != null) ms.screenWentOff(); BleChannel.screen(false); }
             else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) BleChannel.screen(true);
             boolean unlocked = Intent.ACTION_USER_PRESENT.equals(i.getAction()) || (Intent.ACTION_SCREEN_ON.equals(i.getAction())

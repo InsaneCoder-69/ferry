@@ -320,6 +320,20 @@ public class MainActivity extends Activity {
         View.OnClickListener settingsWay = restricted && !listener ? unblock(openListener) : v -> openListener.run();
         // Android's own box works even while Android 13 greys the switch, so its step skips the restricted walk text.
         boolean box = !listener && notifBoxReady();
+        // Night standby hint (P1.1): only after the phone really cut its network at night; dismissable.
+        long nightAt = LinkService.prefs(this).getLong("nightHintAt", 0);
+        if (nightAt != 0) {
+            java.util.Calendar nc = java.util.Calendar.getInstance(); nc.setTimeInMillis(nightAt);
+            String line = NightCut.phoneLine(android.os.Build.MANUFACTURER, nc.get(java.util.Calendar.HOUR_OF_DAY),
+                    nc.get(java.util.Calendar.MINUTE), LinkService.prefs(this).getInt("nightHintMin", 0));
+            into.addView(button("⚠️  " + line + "\nShow me", v -> {
+                try { startActivity(LinkService.nightSettingsIntent(this)); }
+                catch (Exception e) {
+                    try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (Exception ignored) { }
+                }
+            }));
+            into.addView(button("Hide this", v -> { LinkService.prefs(this).edit().remove("nightHintAt").remove("nightHintMin").apply(); refresh(); }));
+        }
         step(listener, "Mirror notifications to the Mac" + (listener || box ? "" : r), box ? v -> notifBox(settingsWay) : settingsWay);
         // Owner's trust rule: no trips into Settings for normal use. Staying alive in the background is Android's own
         // one-tap pop-up, asked once by itself after pairing, not a to-do item.

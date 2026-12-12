@@ -445,6 +445,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if session != nil && phoneNeedsReinstall {
             a.append(("Ferry on the phone can't be updated in place (it was signed with another key). Uninstall it on the phone, then install it again from this Mac, once.", nil, nil))
         }
+        if let n = nightCut {
+            a.append((n.line(), session != nil ? "Show on Phone" : nil, session != nil ? #selector(askPhoneNight) : nil))
+        }
         if session != nil && phoneBatteryFlipped {
             a.append(("Android switched Ferry on the phone back to “optimised” battery use (some phones do this after updates), so the Mac can lose the phone while it sleeps. Allow it again.", "Show on Phone", #selector(askPhoneBattery)))
         }
@@ -460,6 +463,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     @objc func askPhoneInput() { session?.send(["t": "input_setup"]) }
     /// P0.2: set when the phone refused an update for a key mismatch; no more update tries until the next launch.
     var phoneNeedsReinstall = false { didSet { if oldValue != phoneNeedsReinstall { rebuildMenu() } } }
+    /// P1.1: the phone's latest night cut, kept across launches until a night without one or the person acts on it.
+    var nightCut: NightCutNote? = {
+        UserDefaults.standard.data(forKey: "nightCut").flatMap { try? JSONDecoder().decode(NightCutNote.self, from: $0) }
+    }() {
+        didSet {
+            if let n = nightCut, let d = try? JSONEncoder().encode(n) { UserDefaults.standard.set(d, forKey: "nightCut") }
+            else { UserDefaults.standard.removeObject(forKey: "nightCut") }
+            if oldValue != nightCut { rebuildMenu() }
+        }
+    }
+    /// Opens the setting on the phone; the line counts as dealt with (it comes back after another cut).
+    @objc func askPhoneNight() { session?.send(["t": "night_setup"]); nightCut = nil }
     @objc func askPhoneBattery() { session?.send(["t": "battery_setup"]) }
     /// P1.6: the phone was allowed to run in the background once and is "optimised" now.
     var phoneBatteryFlipped = false { didSet { if oldValue != phoneBatteryFlipped { rebuildMenu() } } }
@@ -1199,6 +1214,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         case "file_have":
             if let rid = m["rid"] as? String { haveWaiters.removeValue(forKey: rid)?((m["have"] as? NSNumber)?.int64Value ?? 0) }
+        case "night_cut":
+            if let n = NightCutNote(message: m) {
+                linkLog("night cut: the phone's network was off at night for \(n.minutes) min" + (n.doze ? " (Doze)" : "") + "; shown under Needs you")
+                nightCut = n
+                hub.note("The phone needs you: night standby")
+            }
+        case "night_ok":
+            if nightCut != nil { linkLog("night cut: last night had none; the line is cleared"); nightCut = nil }
         case "battery_mode":
             let flipped = m["flipped"] as? Bool ?? false
             if flipped != phoneBatteryFlipped {
