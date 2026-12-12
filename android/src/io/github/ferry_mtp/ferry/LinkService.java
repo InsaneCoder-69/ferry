@@ -615,7 +615,7 @@ public class LinkService extends Service implements Link.Listener {
     // ---------------------------------------------------------------- P3.4: far apart through the relay
     /** Next relay try (elapsedRealtime) and the wait after it: 30 s doubling to 30 min while the Mac stays away (it
      *  may just be asleep: every try costs a TLS connection and relay quota, review 12-11 #2); a push wake resets it. */
-    private long relayNextTry, relayWait = 30_000;
+    private long relayNextTry, relayWait = 30_000, relayEndedAt;
     /** When a push woke the phone: the Mac opens its room every 20 s, so a woken try waits up to 25 s for it. */
     private long pushWokeAt;
     private volatile boolean probing;
@@ -650,7 +650,9 @@ public class LinkService extends Service implements Link.Listener {
         try {
             l.keyring = keyring(this);
             // 12-12: woken 7 s before the Mac's room opened, an 8 s wait gave up just as the Mac came (45 s to link).
-            boolean woken = pushWokeAt != 0 && now - pushWokeAt < 60_000;
+            // 12-12 live: right after a relay session ended the Mac opens a new room within seconds; an 8 s wait gave
+            // up 1 s before it (the relay held our hello for it), then waited 30 s more. Wait as long as when woken.
+            boolean woken = (pushWokeAt != 0 && now - pushWokeAt < 60_000) || (relayEndedAt != 0 && now - relayEndedAt < 60_000);
             RelaySocket rs = RelaySocket.connect(u, lt, "phone", 8000);
             l.openRelay(rs, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, lt, woken ? 25_000 : 8000);
             { final Link rl = l; rs.onNote = note -> directOffer(rl, rs, note); }      // P3.5: directOffer checks the switch, so turning it on mid-link works
@@ -671,7 +673,7 @@ public class LinkService extends Service implements Link.Listener {
             // 12-12 live: the next try was booked when this one started (30 s or more), so a session that ended sooner
             // (a cut, or the Mac saying this session is over) waited out the rest: 25–62 s to relink. The Mac was there
             // a moment ago: the next relay try may go at once (one try; if the Mac is gone, the back-off starts again).
-            relayNextTry = 0; relayWait = 30_000;
+            relayNextTry = 0; relayWait = 30_000; relayEndedAt = SystemClock.elapsedRealtime();
             if (link == null) { backoff = 1000; worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop); }
         }, "ferry-relay").start();
         return true;

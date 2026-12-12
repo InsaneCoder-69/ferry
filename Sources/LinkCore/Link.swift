@@ -244,13 +244,24 @@ public final class Session {
 
     init(transport: LinkTransport, server: LinkServer) { self.conn = transport; self.server = server }
 
+    /// 12-12 live: on the relay the 10 s ran from the phone's leftover frame, not its hello. When a leftover was skipped
+    /// (its old session was still open; the stale frame ends it and the phone comes back), wait 15 s more, once.
+    private func handshakeDeadline(_ after: Double, extended: Bool) {
+        server.queue.asyncAfter(deadline: .now() + after) { [weak self] in
+            guard let self, self.tx == nil, !self.closed else { return }
+            if self.conn.kind == "relay", self.staleSkipped > 0, !extended {
+                linkLog("relay: waiting longer for the phone's new hello (its old session was still open)")
+                return self.handshakeDeadline(15, extended: true)
+            }
+            self.close("handshake timeout")
+        }
+    }
+
     func start() {
         retainSelf = self
         conn.start(queue: server.queue) { [weak self] why in self?.close(why) }
         // A peer that has not finished the handshake within 10 s is dropped.
-        server.queue.asyncAfter(deadline: .now() + 10) { [weak self] in
-            if let self, self.tx == nil { self.close("handshake timeout") }
-        }
+        handshakeDeadline(10, extended: false)
         // On the cable the phone sends its hello the moment it opens. Silence means its old session is still stuck
         // reading half a frame (the cable was cut mid-transfer): clear it now instead of waiting out the timeouts.
         if conn.kind == "usb" {

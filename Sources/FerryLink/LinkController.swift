@@ -850,6 +850,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             // Held for this whole block: `self.session = nil` below drops the last strong hold, and the weak `s` was
             // nil by the time the P3.5 fallback ran (12-12, realme: the Mac never went back to the parked relay).
             let ended = s
+            // 12-12 live: the next relay room waited for the 20 s timer (19 s after a cut): look again in 1 s.
+            if self.relayBase != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.relayTick() } }
             self.privnet.closed(s)
             self.universal.stop()
             // A copy sent just before the link died (12-12: one sent on a dead relay socket was lost): the next link sends it again.
