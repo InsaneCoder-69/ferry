@@ -14,7 +14,8 @@ public func linkLog(_ s: String) {
 enum OwnLog {
     private static let q = DispatchQueue(label: "ferry.ownlog")
     private static let handle: FileHandle? = {
-        guard ProcessInfo.processInfo.environment["FERRY_QUIET"] == nil else { return nil }
+        // Only the app itself: test runs (swift test, CI) wrote into the user's log and cut it off (12-12).
+        guard ProcessInfo.processInfo.environment["FERRY_QUIET"] == nil, Bundle.main.bundlePath.hasSuffix(".app") else { return nil }
         let fm = FileManager.default
         let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Ferry")
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)

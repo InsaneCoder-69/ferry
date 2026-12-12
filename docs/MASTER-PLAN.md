@@ -532,6 +532,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   notice and slower wakes.
 - Test: phone in deep Doze (screen off 30+ min, unplugged), on mobile data: wake → relay link ≤ 10 s, 10/10.
 
+- 12-12, realme 0.4.163 + relay redeploy (Cloudflare, Firebase FCM): Wi-Fi and cable refused, relay wake sent 07:15:54,
+  phone "push: wake (fcm)" ~1 s later, relay session 07:16:00 (6 s; was 45 s before the fix: a stale hello held by the
+  relay broke the handshake, "phone auth failed", and the woken phone gave up after 8 s). ✅ wake → link in 6 s.
 **P3.4 Ladder integration** (8 h) — 🟡 built 12-11 night and run on the realme through a LAN stand-in relay
   (`FERRY_STUBRELAY`, hook `relay:<url>`, `door:180`): door closed → relay session in 8 s; a request/answer over it;
   door open → the cable replaced the relay at once. Relay sessions ping every 5 min (frame quota); phone relay tries
