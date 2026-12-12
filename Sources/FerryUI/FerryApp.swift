@@ -158,8 +158,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 combined.linkPhone = { [weak l] in
                     guard let l, l.fs.isAlive, l.phoneFiles != nil else { return nil }
                     return PhoneDescriptor(id: 0xF3A7, name: l.linkPhoneName, owner: nil, open: {
-                        LinkPhone(fs: l.fs, name: l.linkPhoneName, onNeedsPermission: {
-                            DispatchQueue.main.async { if Date().timeIntervalSince(askedAt) > 600 { askedAt = Date(); l.askFilesPermission() } }
+                        LinkPhone(fs: l.fs, name: l.linkPhoneName, onNeedsPermission: { [weak self] in
+                            // Only when needed (owner, 12-12): the browser reads the phone in the background on every
+                            // link; the phone is asked for "All files access" only while the person has Phone Files open.
+                            DispatchQueue.main.async {
+                                guard self?.wc.window?.isVisible == true else { return }
+                                if Date().timeIntervalSince(askedAt) > 600 { askedAt = Date(); l.askFilesPermission() }
+                            }
                         })
                     }, isPresent: { l.fs.isAlive })
                 }
