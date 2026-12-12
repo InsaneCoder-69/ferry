@@ -531,6 +531,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   reminder is re-posted at the next unlock when an app update dropped it (emulator: update → 0 reminders, unlock → 1),
   and the phone and Mac both name the one-gesture way (Android's Accessibility shortcut set to Ferry: hold both
   volume keys).
+- 12-12 19:27 (owner out, Mac asleep, 0.4.184): ✅ third real payment pause, logged and reported to the Mac at the next
+  link.
 - Now: 🔴 owner, 12-11: UPI apps block payments while Ferry's control switch is on, so people switch it off and lose
   control features. How: (1) audit every `FerryInput` use and give each core feature a path without it; (2) payment
   pause in `FerryInput` (known UPI and bank apps → `disableSelf()`, Mac told, one phone notification "Turn control back
@@ -656,6 +658,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   relay session" and its next hello (30 s backoff? auth failure on a held old reply?); the 6–8 s from close to room
   open; whether a pre-0.4.180 phone (CMF 0.4.171) fails on {"stale":1}. Next: read the phone's lines per round on an
   emulator over the real relay; target < 10 s or revert the series to the baseline.
+  Found (round 2 phone lines): the phone's next relay try is booked when a try STARTS (relayWait, 30 s+), so after a
+  short session it sat out the rest; 0.4.186: a relay session that was up ending → next relay try at once.
+- 12-12 evening: Mac asleep 19:11–21:51 with the phone away: the phone's relay tries (every 10–35 min) found no room,
+  as designed (a sleeping Mac links nothing); it relinked on Wi-Fi the moment the Mac woke.
   Left: more networks and carriers (success rate per network); the decisions in
   docs/P3.5-DIRECT.md (keep the relay parked, retry rule, timeouts, big files and Phone Screen over direct).
 
