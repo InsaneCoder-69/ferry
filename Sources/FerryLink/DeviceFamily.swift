@@ -228,7 +228,7 @@ final class DeviceFamily: NSObject {
                         keyring.renew(); join(ask: ask, retry: false); return
                     case .failed(let why):
                         linkLog("keyring: join failed: \(why)")
-                        if ask && !cancelled { link.post(id: "joined", title: "This Mac didn't join \(pick.name)'s devices", body: why) }
+                        if ask && !cancelled { link.post(id: "joined", title: "This Mac didn't join \(pick.name)'s devices", body: "\(why). Try again with both Macs awake and on the same Wi-Fi.") }
                     }
                     sync.kick(); link.rebuildMenu()
                 } }

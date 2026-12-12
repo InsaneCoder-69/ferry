@@ -2149,7 +2149,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         center.removeDeliveredNotifications(withIdentifiers: ["qs:" + id])
         if let error, files.isEmpty, text == nil {
             linkLog("quick share: failed (\(error))")
-            if error != "cancelled by the sender" { post(id: "qsdone", title: "Quick Share didn't finish", body: "Send it again from the other device, with this Mac awake and nearby (\(error)).") }
+            if error != "cancelled by the sender" { post(id: "qsdone", title: "Quick Share didn't finish", body: "Send it again from the other device, with this Mac awake and nearby.") }
             return
         }
         if let text {
