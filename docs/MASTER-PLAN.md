@@ -390,6 +390,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   unlock or session). 0.4.181: while flipped, the phone looks again every 30 s for 15 min and logs the real gap, so
   the Mac's line clears as soon as Android restores it. Left: the gap numbers; whether Ferry can shorten it (it can't
   set the mode itself, only ask).
+- 12-12 22:38 (0.4.188 update): flipped again; the 30 s re-check logged "allowed again after 540 s or less" and the
+  Mac's line cleared by itself. First measured gap: ~9 min.
 **P1.7 Phone Screen on a locked phone, PIN typed on the Mac (1.3)** — ✅ 12-12 (one minor bug open, below)
 - Needs: owner break A; the owner types their own PIN on the Mac.
 - Test: unlock works, the phone's screen stays dark, relocks when the window closes.
@@ -609,6 +611,12 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   and go when a local link comes; copied files and the phone's shares are refused with what to do); over direct only
   with the new menu opt-in "Phone Screen and Big Files over Mobile Data" (off; cost shown). Tested: the decision
   table both sides; wiring compile-only until the live check. Not guarded yet: Phone Files, big Recent Photos videos.
+  12-12 22:20–22:45 owner check on the realme over the real relay (door: cable and Wi-Fi refused): ✅ clipboard both
+  ways (Mac→phone 2 s), a notification, a small file, Messages window, Ring (ringing in 1 s) — owner: "all worked";
+  ✅ Mac and phone status lines clear (owner). Found and fixed: the hold note was covered by the 0.6 s start note
+  (0.4.188), the phone's tile toast cut to 2 lines (now a box), USB control switched on for a held window and the relay
+  session dropped 6 s later (now off while held; the next two held windows kept the relay up), the note named a menu
+  setting the owner couldn't find (now a button that also turns the direct path on), its text centring lost on a click.
 - How: `LinkController` gains a relay session kind beside usb/wifi; it is used only when no local link exists; a local
   link replaces it at once (the way Wi-Fi replaces a stale cable session today). Phone Screen and files > 20 MB stay on
   local links by default; far apart they may use a direct path (P3.5) only if the person turns on "Phone Screen and
