@@ -397,7 +397,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   backlight, picture 2 s after the unlock, relocked when the window closed. First try (0.4.160) found a bug: unlocked
   and touches worked but no picture (the phone's after-unlock share never ran on ColorOS); fixed both sides in 0.4.161.
   🐞 Minor, owner: "ship it with the next major fix": in the second before the phone reports unlocked, the Mac's box
-  briefly says the PIN is wrong.
+  briefly says the PIN is wrong. 🟡 Fixed in f2867b6 (the box waits up to 6 s for the phone's answer); owner's look left.
 
 **P1.8 Notification-access box on the real phone (step 5)** — ✅ done (R5: Android's box + one Allow on the realme).
 - Re-run only if the step changes, or on the second phone inside P1.9.
