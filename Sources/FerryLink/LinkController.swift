@@ -1274,6 +1274,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 return
             }
             if !clip, let rid, let old = partials.removeValue(forKey: rid) { try? FileManager.default.removeItem(at: old.url) }
+            if !clip { linkLog("file: receiving \(final) (\(size) bytes) over \(session?.transportKind ?? "?")") }   // the start, not only the end
             let url = clip ? clipDir(out: false).appendingPathComponent(final) : Self.partURL(id: id, name: final)
             if !clip { incomingName[id] = final; if let rid { incomingRid[id] = rid } }
             if clip { incomingClip.insert(id) }
