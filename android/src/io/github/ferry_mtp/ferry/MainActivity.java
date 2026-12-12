@@ -55,11 +55,16 @@ public class MainActivity extends Activity {
                     Manifest.permission.READ_CONTACTS}, 7);
     }
 
+    private boolean notifAsked;
+    private boolean needsNotifAsk() {
+        return android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0;
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         askPhotosIfAsked(getIntent());
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0)
-            askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        // A new person is asked after pairing, when the pair section has said why (P1.9: the box came first, unexplained).
+        if (needsNotifAsk() && LinkService.isPaired(this)) { notifAsked = true; askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1); }
         startForegroundService(new Intent(this, LinkService.class));
 
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
@@ -104,7 +109,8 @@ public class MainActivity extends Activity {
                         new View(this)));
 
         pairBox = new LinearLayout(this); pairBox.setOrientation(LinearLayout.VERTICAL);
-        pairBox.addView(label("On the Mac: Ferry → Pair a Phone. Then tap the Mac here and type the 6-digit code."));
+        pairBox.addView(label("On the Mac: Ferry → Pair a Phone. Then tap the Mac here and type the 6-digit code."
+                + (needsNotifAsk() ? " Once paired, Android asks to let Ferry show notifications: that's how the link's status and what the Mac sends reach you." : "")));
         macs = new LinearLayout(this); macs.setOrientation(LinearLayout.VERTICAL); pairBox.addView(macs);
         host = new EditText(this); host.setHint("Or type the Mac's IP address"); host.setInputType(InputType.TYPE_CLASS_PHONE); pairBox.addView(host);
         code = new EditText(this); code.setHint("6-digit code"); code.setInputType(InputType.TYPE_CLASS_NUMBER); pairBox.addView(code);
@@ -321,7 +327,10 @@ public class MainActivity extends Activity {
         // Order: pairing, then the one switch (which may need the restricted-settings walk), then this offer, then
         // notifications: with the association they are Android's one-tap box instead of the Settings page (step 5).
         // D10: the control switch is optional now, so the offer no longer waits for it.
-        if (Companion.shouldOffer(this)) offerCompanion();
+        // Just paired: Android's notification box first (the pair section said it comes), the companion offer on the
+        // next refresh, after the box closes, so two boxes never stack.
+        if (!notifAsked && needsNotifAsk() && LinkService.isPaired(this)) { notifAsked = true; askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1); }
+        else if (Companion.shouldOffer(this)) offerCompanion();
         boolean battery = pm.isIgnoringBatteryOptimizations(getPackageName());
         if (!battery && !Companion.busy && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
             LinkService.prefs(this).edit().putBoolean("batteryAsked", true).apply();
