@@ -8,7 +8,11 @@ final class Flavor {
     private Flavor() {}
     static final String NAME = "github";
 
-    static boolean startFcm(Context c) { return playServices(c) && FcmStart.start(c); }
+    static boolean startFcm(Context c) {
+        boolean ps = playServices(c);
+        if (!ps) FerryInput.log("push: no Google Play services on this phone; Firebase push is off");
+        return ps && FcmStart.start(c);
+    }
 
     /** Needs the <queries> entry for com.google.android.gms (fcm-manifest-top.xml) on Android 11+. */
     static boolean playServices(Context c) {

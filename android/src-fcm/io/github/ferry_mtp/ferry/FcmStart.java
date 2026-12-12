@@ -27,6 +27,7 @@ final class FcmStart {
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "firebase init failed: " + t);
+            FerryInput.log("push: Firebase didn't start (" + t.getClass().getSimpleName() + ": " + t.getMessage() + ")");
             return false;
         }
     }
@@ -40,14 +41,16 @@ final class FcmStart {
             }
             return false;
         }
+        FerryInput.log("push: asking Firebase for a token");
         try {
             FirebaseMessaging.getInstance().getToken().addOnCompleteListener(t -> {
                 if (t.isSuccessful() && t.getResult() != null) FerryPush.tokenIs(c, t.getResult());
-                else Log.i(TAG, "no FCM token yet: " + t.getException());
+                else { Log.i(TAG, "no FCM token yet: " + t.getException()); FerryInput.log("push: no FCM token (" + t.getException() + ")"); }
             });
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "fcm token request failed: " + t);
+            FerryInput.log("push: FCM token request failed (" + t + ")");
             return false;
         }
     }
