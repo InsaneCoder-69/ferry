@@ -146,7 +146,7 @@ enum NetHelper {
     static let label = "dev.ferrylink.netd"
     static let installedPath = "/Library/PrivilegedHelperTools/dev.ferrylink.netd"
     static let plistPath = "/Library/LaunchDaemons/dev.ferrylink.netd.plist"
-    static let wantVersion = "1"
+    static let wantVersion = "2"           // 2: SECURITY fix 8 (serves only Ferry-signed apps); a bump reinstalls it
 
     static var installed: Bool {
         guard let c = try? Conn() else { return false }

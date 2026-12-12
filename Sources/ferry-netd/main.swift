@@ -13,7 +13,7 @@ import Security
 import SystemConfiguration
 import CryptoKit
 
-let version = "1"
+let version = "2"     // must match NetHelper.wantVersion; 2 = SECURITY fix 8
 let socketPath = "/var/run/dev.ferrylink.netd.sock"
 let serviceID = "dev.ferrylink.wired"
 
