@@ -479,6 +479,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - 3.4: cable overnight. 3.13: 8 cable mid-read cuts, relink ≤ 2 s. 3.26: File transfer picked during the cable link →
   Phone Files falls back to the link. Fast lane: 1 GB to the phone, hash identical. 3.9: cut loop for an hour, no decrypt error.
 - If drops continue on the new cable, it is no longer "the cable": open a Ferry bug with the port logs.
+- 12-12 17:59 (old cable, after the close-handler fix 9877f1a that re-enabled the Wi-Fi wake on a cable drop):
+  `usbdrop` → the realme on Wi-Fi in 3 s, back on the cable when the 20 s hold ended; 1/1, no decrypt error.
 
 **P1.15 Control switch heals itself (CONTINUITY 0.9)**
 - Now: 🟡 the phone reports its switch state and why the app last ended; the Mac reinstalls the same phone app once
