@@ -301,6 +301,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   shows no Ferry channel). Rerun below.
 - 05:42–06:05 on 0.4.151: **8/8 delivered, 6/8 ≤ 3 s** (2.32–2.9; 3.75, 4.32), median 2.6 s; phone connects ~1–2 s after
   the ask. The rest is the want scan's low-power duty cycle: 0.4.152 makes it balanced. Rerun below.
+- 06:10–06:33 on 0.4.152 (balanced): 8/8 delivered, 5/8 ≤ 3 s, median 2.61 s: no gain, so 0.4.153 goes back to low
+  power. **Status: 🟡 delivery fixed (16/16 since 0.4.151), speed 11/16 ≤ 3 s, worst 4.3 s.** Left: the Mac side's ask
+  latency (macOS advertising interval) and the realme battery exemption (P1.6), then rerun 10 with the phone unplugged.
 - Now: all earlier runs were held with the screen on.
 - Needs: night or the phone face down, unplugged, 30 min idle.
 - How: 10 Mac→phone copies 3 min apart with the Wi-Fi door closed (`door:<s>`), phone receipts counted.
