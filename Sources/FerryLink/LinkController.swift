@@ -468,7 +468,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     func wakeMessage(privnet: Bool = false) -> String {
         let id = session?.peerId ?? UserDefaults.standard.string(forKey: "phoneHostId")
             ?? UserDefaults.standard.string(forKey: "beaconPhoneId") ?? ""
-        guard let lt = store.secret(for: id) else { return privnet ? "ferry-wake privnet" : "ferry-wake" }
+        guard let lt = store.secret(for: id) else {
+            if Date().timeIntervalSince(unsignedWakeLogged) > 600 {
+                unsignedWakeLogged = Date(); linkLog("wake: no pairing secret for the phone \(id.prefix(8)); sending it unsigned")
+            }
+            return privnet ? "ferry-wake privnet" : "ferry-wake"
+        }
         return WakeTag.message(secret: lt, privnet: privnet)
     }
 
@@ -1900,6 +1905,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in self?.hotspotNoAnswer(tap: self?.hotspotTapAt) }
     }
+    private var unsignedWakeLogged = Date.distantPast
     var hotspotWaitingCreds = false
     var hotspotPhoneLocked = false
     /// P1.4 timing: every hotspot hop is logged with the time since the tap.

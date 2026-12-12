@@ -362,9 +362,10 @@ public class LinkService extends Service implements Link.Listener {
             seenWakeNonces.put(w.nonceHex, now);
         }
         if (!p.getBoolean("wakeTag2Seen", false)) p.edit().putBoolean("wakeTag2Seen", true).apply();
+        if (now - acceptedWakeLogged > 600_000) { acceptedWakeLogged = now; FerryInput.log("wake: signed " + (w.privnet ? "privnet " : "") + "wake verified"); }
         return true;
     }
-    private long refusedWakeLogged;
+    private long refusedWakeLogged, acceptedWakeLogged;
     private void logRefusedWake(String why) {
         long now = SystemClock.elapsedRealtime();
         if (now - refusedWakeLogged > 600_000) { refusedWakeLogged = now; FerryInput.log("wake: ignored one (" + why + ")"); }
