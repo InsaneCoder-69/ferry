@@ -403,6 +403,15 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - How: install from the GitHub APK like a stranger; pair; follow only what the screens say. Count taps, prompts, minutes,
   dead ends. Screens recorded by `ferry-shots` on the Mac only.
 - Test: every feature works in ≤ 5 min, 0 dead ends, every prompt explained before it appears.
+- 12-12 16:30–16:35 🟡 on an Android 16 virtual phone, 0.4.175, app data wiped, following only the screens (the Mac was
+  not fresh; the APK went in by adb, not a browser download, so Android's restricted-settings block did not apply):
+  open → Android's notification box (not explained first) → typed the Mac's address (the emulator can't see the Mac
+  on the network) and the code → linked. Then the "reconnects by itself" box (explained) → Android's device search,
+  which on the emulator ends in "turn Bluetooth on" → Cancel → Android's "run in background" box (dismissed; stays
+  reachable under Extras). Notifications: 3 taps. Control switch: 4 taps. Setup about 4 minutes, 0 dead ends.
+  Still to do: the browser download (restricted settings), every feature once (P1.11), a fresh Mac.
+  - Side finding: the control service is unhooked briefly by uiautomator's screen dump (test tooling only). Made the
+    service's cleanup clear only its own copy, so a new copy bound before the old one is gone can't be lost.
 
 **P1.10 Emulators: Android 13 and 14 (step 5 timer, step 3 keyring join and removal)**
 - Needs: Mac load allowed; AVDs booted with `-wipe-data`; afterwards `unpair:` and `keyring:remove:` for the emulator ids.

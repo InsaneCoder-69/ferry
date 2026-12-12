@@ -119,6 +119,9 @@ public class FerryInput extends AccessibilityService {
     }
 
     @Override public boolean onUnbind(android.content.Intent i) {
+        // Only this copy: Android may bind a new copy before the old one is unbound or destroyed, and clearing it then
+        // left Ferry thinking the switch was off while Android had it on (seen 12-12, Android 16, first switch-on).
+        if (instance != null && instance != this) { log("control service: an older copy was unbound; the new one stays"); return super.onUnbind(i); }
         instance = null;
         log("control service: Android unbound it; switch in Settings " + (switchedOn(this) ? "still on" : "off"));
         LinkService s = LinkService.instance;
@@ -128,7 +131,7 @@ public class FerryInput extends AccessibilityService {
         return super.onUnbind(i);
     }
 
-    @Override public void onDestroy() { instance = null; super.onDestroy(); }
+    @Override public void onDestroy() { if (instance == this) instance = null; super.onDestroy(); }
 
     // ------------------------------------------------------------------ Android's own panels on Phone Screen
 
