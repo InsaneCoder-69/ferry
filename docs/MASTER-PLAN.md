@@ -353,6 +353,15 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   "up" message instead of immediately (`HotspotJoin.swift` join loop).
 - Test: 6 rounds with the phone's Wi-Fi off and 6 with it on but not joined to home; median join ≤ 8 s, worst ≤ 15 s.
 - If it fails: record which case misses and leave the scan timing as it is.
+- 12-12 morning, owner present, realme 0.4.157 (cable out, hold 20 s, Phone Screen each round, home by itself each time):
+  🟡 12/12 joined on the first look, link up and Phone Screen over it every round. Phone Wi-Fi off: 7.8 / 8.2 / 7.7 / 8.0
+  / 8.2 / 8.2 s (median 8.1); Wi-Fi on, not joined: 7.9 / 10.4 / 7.9 / 8.2 / 8.1 / 7.9 s (median 8.0). All 12: median
+  8.05 s (bar ≤ 8 s: misses by 0.05 s), worst 10.4 s (bar ≤ 15 s ✅). About 3 s of each join is the deliberate wait
+  before the first look (`privnetFirstLook`); it was never needed today, so an A/B with a shorter wait is the next step.
+  Found on the way (first set): after the owner picked home Wi-Fi mid-round, the Mac's stop went out on the dead
+  session, the phone kept its network, and the next round's re-ask reused it with stale "Mac left" state (stopped 1 s
+  in). Fixed in 0.4.157: stop over link + Bluetooth with the round's `rd`, phone ignores stops for other rounds and
+  resets session state on a re-ask (PrivNetRulesTest +4). The second set ran on the fix with no stray stop.
 
 **P1.6 Battery mode flipped to "optimised" after updates (item 10)**
 - 12-11 night: 🟡 built (`battery_mode` at session start, unlock and Ferry's screen; Mac Needs-you line with Show on Phone →
