@@ -299,6 +299,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - 05:15–05:38 rerun on 0.4.150: **8/8 delivered** (was 5 lost), 4.3–6.7 s, still over 3 s: the scan failed (code 2) every
   time and the fallback to the asking device opened in ~2 s. 0.4.151 goes straight to that device (scan only if it ever
   shows no Ferry channel). Rerun below.
+- 05:42–06:05 on 0.4.151: **8/8 delivered, 6/8 ≤ 3 s** (2.32–2.9; 3.75, 4.32), median 2.6 s; phone connects ~1–2 s after
+  the ask. The rest is the want scan's low-power duty cycle: 0.4.152 makes it balanced. Rerun below.
 - Now: all earlier runs were held with the screen on.
 - Needs: night or the phone face down, unplugged, 30 min idle.
 - How: 10 Mac→phone copies 3 min apart with the Wi-Fi door closed (`door:<s>`), phone receipts counted.

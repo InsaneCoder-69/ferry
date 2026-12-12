@@ -471,9 +471,11 @@ final class BleChannel {
         try { sc.stopScan(pi); } catch (Throwable ignored) { }
         if (!on) { if (wantOn) { wantOn = false; FerryInput.log("ble: stopped listening for the Mac"); } return; }
         try {
-            int r = sc.startScan(filters(true), new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER).build(), pi);
+            // Balanced, not low power (P1.2: low power hears the Mac's ask up to ~5 s late; this scan runs only while the
+            // link is down and the Mac is near, and it is hardware-filtered).
+            int r = sc.startScan(filters(true), new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build(), pi);
             if (r != 0) { FerryInput.log("ble: want scan failed " + r); wantOn = false; return; }
-            if (!wantOn) { wantOn = true; FerryInput.log("ble: listening for the Mac (low-power filtered scan)"); }
+            if (!wantOn) { wantOn = true; FerryInput.log("ble: listening for the Mac (balanced filtered scan)"); }
         } catch (Throwable e) { FerryInput.log("ble: can't start the want scan: " + e); wantOn = false; }
     }
 
