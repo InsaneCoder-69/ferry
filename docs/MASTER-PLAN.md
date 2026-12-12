@@ -333,6 +333,14 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   double association (11:50:00Z and 11:50:04Z: saved pair and phone pair both start a join): start the saved-pair join only
   if the phone has not answered within 2 s.
 - Test: tap → phone answer ≤ 2 s; one association per round; 3 rounds on the realme.
+- 12-12 morning, owner present, realme 0.4.156, Mac 3ae2334: ✅ 3 rounds pass (one association each, internet through
+  the phone, link over the hotspot after unplug, Phone Screen over it, home ≤ 12 s after leaving). Phone answer 2.5 s /
+  0.0 s (already on; name 2.2 s) / 1.6 s; tap → associated 14 s / 7 s / 20 s; unplug → link 3 s / 2 s / 8 s.
+  Found on the way: (a) with control off (payment pause at 07:54) the phone only opens its Hotspot page and the Mac gave
+  up silently: now `hotspot_wait {why:"tap"}` and a 2 min wait with a notice (0.4.156); (b) the realme's 2.4 GHz hotspot
+  never answers the Mac's name probe and the scan cache never refreshed: a round failed after 120 s while the menu bar
+  listed it; the live scan slot now alternates name probe / full scan (3ae2334; round 3 found it on the full scan).
+  Left: join time is set by the 10 s live-scan rule (20 s worst); trying the full scan first would cut ~10 s.
 
 **P1.5 The phone's private network sometimes invisible for a few seconds (item 11)**
 - 12-11 night: 🟡 built (phone sends the requested channels with `privnet_ready`; the Mac's first look waits until 3 s after
