@@ -6,6 +6,26 @@ public func linkLog(_ s: String) {
     let line = "\(ISO8601DateFormatter().string(from: Date())) \(s)\n"
     FileHandle.standardError.write(Data(line.utf8))
     LogRing.add(line)
+    OwnLog.write(line)
+}
+
+/// Started at login (no test kit to catch stderr), Ferry keeps its own log: ~/Library/Logs/Ferry/ferry.log,
+/// moved to ferry.old.log once it passes 5 MB (P1.17 12-12: a login start left nothing to read).
+enum OwnLog {
+    private static let q = DispatchQueue(label: "ferry.ownlog")
+    private static let handle: FileHandle? = {
+        guard ProcessInfo.processInfo.environment["FERRY_QUIET"] == nil else { return nil }
+        let fm = FileManager.default
+        let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Ferry")
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = dir.appendingPathComponent("ferry.log"), old = dir.appendingPathComponent("ferry.old.log")
+        if let size = (try? fm.attributesOfItem(atPath: f.path))?[.size] as? Int, size > 5_000_000 {
+            try? fm.removeItem(at: old); try? fm.moveItem(at: f, to: old)
+        }
+        if !fm.fileExists(atPath: f.path) { fm.createFile(atPath: f.path, contents: nil) }
+        let h = try? FileHandle(forWritingTo: f); h?.seekToEndOfFile(); return h
+    }()
+    static func write(_ line: String) { q.async { handle?.write(Data(line.utf8)) } }
 }
 
 /// Where long-term pairing secrets live. Kept behind a protocol so it can move to the Keychain.
