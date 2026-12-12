@@ -315,7 +315,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - How: `kit/batthour.sh` with µAh, no probes inside the hour; one hour Wi-Fi link held, one hour Bluetooth only.
 - Test: ≤ 1 %/h of the phone's capacity in each mode; report mAh/h.
 
-**P1.4 Hotspot tile: the unexplained 10 s (R23)**
+**P1.4 Hotspot tile: the unexplained 10 s (R23)** — ✅ 12-12 morning: 3 rounds pass on the realme (details below)
 - 12-12 night: rounds blocked by a macOS Keychain password prompt: a new Ferry build can't read the saved hotspot
   password without the Mac's password (likely part of the 10 s). Fixed (0.4.146): with the phone connected, the tap asks the phone first
   and reads the Keychain only after 2 s without an answer; the phone's pair is compared by a hash in defaults, not a
@@ -342,7 +342,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   listed it; the live scan slot now alternates name probe / full scan (3ae2334; round 3 found it on the full scan).
   Left: join time is set by the 10 s live-scan rule (20 s worst); trying the full scan first would cut ~10 s.
 
-**P1.5 The phone's private network sometimes invisible for a few seconds (item 11)**
+**P1.5 The phone's private network sometimes invisible for a few seconds (item 11)** — 🟡 12-12 morning: 12/12 joined, median 8.05 s (bar 8), worst 10.4 s
 - 12-11 night: 🟡 built (phone sends the requested channels with `privnet_ready`; the Mac's first look waits until 3 s after
   "up"; defaults key `privnetFirstLook` sets it for A/B rounds, 0 = old behaviour). Needs the 12 rounds.
 - Before: one join took 21.3 s because the first live scan missed it (R22).
