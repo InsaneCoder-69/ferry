@@ -31,7 +31,12 @@ extension LinkController {
         }
         far.mirrorHeld = true
         let n = FarGuard.screenNote(w)
-        m.holdNote(n.title, detail: n.detail)
+        // The setting the words name, one click away; it also lets the direct path be tried (off until then).
+        if bigOverData { m.holdNote(n.title, detail: n.detail) }
+        else {
+            let run: () -> Void = { [weak self] in self?.toggleBigOverData() }
+            m.holdNote(n.title, detail: n.detail, action: (title: "Use Mobile Data for Phone Screen", run: run))
+        }
         return false
     }
 
@@ -86,7 +91,11 @@ extension LinkController {
     @objc func toggleBigOverData() {
         UserDefaults.standard.set(!bigOverData, forKey: FarGuard.defaultsKey)
         linkLog("far apart: Phone Screen and big files over a direct path \(bigOverData ? "allowed" : "not allowed")")
+        // On: a direct path must be tried at all for this to mean anything (its switch was off by default).
+        let directWasOff = bigOverData && !UserDefaults.standard.bool(forKey: "directPath")
+        if directWasOff { UserDefaults.standard.set(true, forKey: "directPath"); linkLog("direct: switch on (with the mobile-data setting)") }
         if let s = session, !s.isClosed {
+            if directWasOff { s.send(["t": "direct_switch", "on": true]) }
             s.send(relayMessage())
             if let m = mirror {
                 if far.mirrorHeld, farScreen(s) == .allow {
@@ -94,6 +103,7 @@ extension LinkController {
                     linkLog("mirror: the held stream starts (\(s.transportKind))")
                     s.send(MirrorWindowController.startMessage()); s.matchClocks()
                 } else if !far.mirrorHeld { _ = farMirrorMayStart(m, on: s, stopIfLive: true) }
+                else { far.mirrorHeld = false; _ = farMirrorMayStart(m, on: s, stopIfLive: false) }     // new words (and no button)
             }
             farSendHeld()
         }

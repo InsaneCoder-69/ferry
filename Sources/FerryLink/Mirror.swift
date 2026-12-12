@@ -152,6 +152,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         p.translatesAutoresizingMaskIntoConstraints = false
         let spin = NSProgressIndicator(); spin.style = .spinning; spin.controlSize = .small; spin.startAnimation(nil)
         let label = NSTextField(wrappingLabelWithString: "")
+        label.isSelectable = false                  // 12-12 owner: a click selected it and dropped the centring
         label.attributedStringValue = Self.noteText(title, detail)
         let st = NSStackView(views: [spin, label])
         st.orientation = .vertical; st.spacing = 10; st.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
@@ -162,18 +163,31 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
                                      label.widthAnchor.constraint(equalToConstant: 230)])
         view.addSubview(p)
         NSLayoutConstraint.activate([p.centerXAnchor.constraint(equalTo: view.centerXAnchor), p.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
-        startPanel = p; startLabel = label
+        startPanel = p; startLabel = label; startSpin = spin; startStack = st
     }
+    private var startSpin: NSProgressIndicator?, startStack: NSStackView?, holdButton: NSButton?, holdAction: (() -> Void)?
+    @objc private func holdButtonClicked() { holdAction?() }
     /// P3.4: the stream is held while far apart: the last picture goes and the window says why (the next frame, on a
     /// link that allows it, removes the note).
     /// Far apart (P3.4): the window says why it waits; no other start note may cover that.
     private var holding = false
-    func holdNote(_ title: String, detail: String) {
+    /// action: a button under the words that does what they say (12-12 owner: "where is the option?").
+    func holdNote(_ title: String, detail: String, action: (title: String, run: () -> Void)? = nil) {
         phoneState(["state": "off", "reason": "waits until you're near"])
         waitsForTap = false; holding = true
         startNote(title, detail: detail, force: true)
+        startSpin?.isHidden = true                  // nothing is loading: it waits for a link
+        holdButton?.removeFromSuperview(); holdButton = nil; holdAction = nil
+        if let a = action, let st = startStack {
+            let b = NSButton(title: a.title, target: self, action: #selector(holdButtonClicked))
+            b.bezelStyle = .rounded; b.keyEquivalent = "\r"
+            st.addArrangedSubview(b); holdButton = b; holdAction = a.run
+        }
     }
-    private func endStartNote() { startPanel?.removeFromSuperview(); startPanel = nil; startLabel = nil; holding = false }
+    private func endStartNote() {
+        startPanel?.removeFromSuperview(); startPanel = nil; startLabel = nil; holding = false
+        startSpin = nil; startStack = nil; holdButton = nil; holdAction = nil
+    }
     private static func noteText(_ title: String, _ detail: String) -> NSAttributedString {
         let c = NSMutableParagraphStyle(); c.alignment = .center
         let t = NSMutableAttributedString(string: title + "\n", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: c])
