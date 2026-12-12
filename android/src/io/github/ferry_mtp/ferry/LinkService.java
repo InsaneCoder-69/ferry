@@ -1712,7 +1712,16 @@ public class LinkService extends Service implements Link.Listener {
             FerryInput.log("battery: background run " + (allowed ? "allowed again" : "changed from allowed to optimised (not by Ferry)"), true);
         lastBatteryAllowed = allowed;
         send(json("battery_mode").put2("allowed", allowed).put2("flipped", flipped));
+        // While flipped, look again every 30 s for 15 min (P1.6: the realme puts it back by itself 10 s to 13 min after an
+        // update, but a check only at unlock hid when): the Mac's line goes as soon as it is allowed again.
+        if (flipped && batteryRechecks < 30) { batteryRechecks++; main.removeCallbacks(batteryRecheck); main.postDelayed(batteryRecheck, 30_000); }
+        else if (!flipped) {
+            if (batteryRechecks > 0) FerryInput.log("battery: allowed again after " + (batteryRechecks * 30) + " s or less of checks");
+            batteryRechecks = 0; main.removeCallbacks(batteryRecheck);
+        }
     }
+    private int batteryRechecks;
+    private final Runnable batteryRecheck = this::sendBatteryMode;
     /** Pure rule, host-tested: a flip is "was allowed at some point, optimised now". */
     static boolean batteryFlipped(boolean seenAllowed, boolean allowedNow) { return seenAllowed && !allowedNow; }
     static final int OPEN_URL = 113;
