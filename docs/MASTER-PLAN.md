@@ -379,7 +379,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   button that opens `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (already declared); never repeated within 24 h.
 - Test: flip the setting on an emulator → one Mac line within 10 s; flip back → the line goes.
 
-- 12-12: "unrestricted" reported before and after the 0.4.162, 0.4.163 and 0.4.164 updates (no flip seen on the realme).
+- 12-12 correction (re-check of the day's log): the realme DID flip to "optimised" after each update (04:43, 07:15,
+  07:37, 07:45); Ferry put it back by itself at the next unlock, 2–4 min later ("background run allowed again"). In that
+  window push wakes were slow (relay rounds at 07:46/07:47: 32 s and 60 s). 🟡 heals, but each update opens a gap.
 **P1.7 Phone Screen on a locked phone, PIN typed on the Mac (1.3)** — ✅ 12-12 (one minor bug open, below)
 - Needs: owner break A; the owner types their own PIN on the Mac.
 - Test: unlock works, the phone's screen stays dark, relocks when the window closes.
@@ -543,6 +545,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - 12-12, realme 0.4.163 + relay redeploy (Cloudflare, Firebase FCM): Wi-Fi and cable refused, relay wake sent 07:15:54,
   phone "push: wake (fcm)" ~1 s later, relay session 07:16:00 (6 s; was 45 s before the fix: a stale hello held by the
   relay broke the handshake, "phone auth failed", and the woken phone gave up after 8 s). ✅ wake → link in 6 s.
+  Re-check: that 6 s pass was luck (the Mac's room opened 4 s after the wake); the phone's 25 s wait only covered the
+  relay's opening reply, not the handshake. Fixed in 0.4.165 (c53e333). Then 3/3 with Wi-Fi and cable refused, battery
+  allowed: wake → link 9 s (room 7 s after the wake), 6 s, 13 s (room 11 s after the wake: this morning's failing case).
 **P3.4 Ladder integration** (8 h) — 🟡 built 12-11 night and run on the realme through a LAN stand-in relay
   (`FERRY_STUBRELAY`, hook `relay:<url>`, `door:180`): door closed → relay session in 8 s; a request/answer over it;
   door open → the cable replaced the relay at once. Relay sessions ping every 5 min (frame quota); phone relay tries
