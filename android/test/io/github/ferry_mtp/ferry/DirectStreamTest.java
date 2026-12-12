@@ -109,13 +109,32 @@ public class DirectStreamTest {
         check(p[0].maxDatagram <= 1200 && p[1].maxDatagram <= 1200, "no datagram over 1,200 bytes (" + p[0].maxDatagram + ")");
         check(p[0].rejected == 0 && p[1].rejected == 0, "nothing failed to open");
         System.out.println(String.format("     DirectStreamTest: 6 MB with 15 %% loss in %.1f s", (System.nanoTime() - t0) / 1e9));
-        // The close goes out three times, never repeated: with the test's loss shim on, all three can be lost (or, delayed,
-        // cut off when the closed side's socket shuts 50 ms later on a loaded machine), and then the other side would
-        // only notice after 45 s. Loss was already exercised above; the close itself is checked on a clean path.
+        // A clean close on a clean path here; the close under loss (acked and resent) is checked just below.
         p[0].setShim(null);
         p[0].close();
         check(waitFor(5000, p[1]::isDead) && "direct: closed by the other side".equals(p[1].deadWhy()), "clean close reaches the other side: " + p[1].deadWhy());
         check(p[1].socket().getInputStream().read() == -1, "a read after the end: -1");
+
+        // The close is acknowledged (twin of the Mac's test): 300 closes at 10 % loss, every one heard, no hang.
+        int hangs = 0, acked = 0;
+        for (int i = 0; i < 300; i++) {
+            DirectStream[] c = pair(new DirectStream.Shim(0.1, 0, 0, 1000 + i));
+            c[0].close();
+            if (!waitFor(3000, c[1]::isDead)) hangs++;
+            waitFor(2000, () -> !c[0].closeState().equals("waiting"));
+            if (c[0].closeState().equals("acked")) acked++;
+            c[1].close();
+        }
+        check(hangs == 0, "every close heard by the other side (" + hangs + " hangs of 300)");
+        check(acked >= 297, "the closer saw the ack " + acked + " times of 300");
+        // An older peer that never acks: the closer gives up quietly after about 1.5 s.
+        DirectStream[] old = pair(null);
+        old[1].setShim(new DirectStream.Shim(1, 0, 0, 5));
+        long tc = System.nanoTime();
+        old[0].close();
+        check(waitFor(3000, old[1]::isDead), "the older peer still hears the close");
+        check(waitFor(3000, () -> old[0].closeState().equals("gave up")) && System.nanoTime() - tc < 2_500_000_000L, "the closer stops after about 1.5 s: " + old[0].closeState());
+        check("closed".equals(old[0].deadWhy()), "its own end is the plain close: " + old[0].deadWhy());
 
         // Socket face: Link's framing (writeInt, write, flush), read timeout, null address; 8 MB at 1 % loss.
         DirectStream[] q = pair(new DirectStream.Shim(0.01, 0, 0, 4242));

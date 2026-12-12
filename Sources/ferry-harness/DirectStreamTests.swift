@@ -288,6 +288,36 @@ func directStreamTests() {
         check(accepted.value == .some(nil) && late.value == .some("cancelled"), "the send before the close is accepted, one after it refused")
     }
 
+    test("direct stream: the close is acknowledged: 300 closes at 10 % loss, every one heard, no hang") {
+        var hangs = 0, acked = 0
+        for i in 0..<300 {
+            let (m, p) = try pair(DirectTransport.Shim(drop: 0.1, delay: 0, maxDelay: 0, seed: UInt64(1000 + i)))
+            let q = DispatchQueue(label: "direct-close-\(i)")
+            let endP = Box<String?>(nil)
+            m.start(queue: q) { _ in }; p.start(queue: q) { endP.value = $0 }
+            m.cancel()
+            if !wait(3, { endP.value != nil }) { hangs += 1 }
+            if wait(2, { m.closeState != "waiting" }) && m.closeState == "acked" { acked += 1 }
+            p.cancel()
+        }
+        check(hangs == 0, "every close heard by the other side (\(hangs) hangs of 300)")
+        check(acked >= 297, "the closer saw the ack \(acked) times of 300 (its 15 resends can all drop only very rarely)")
+    }
+
+    test("direct stream: a close to an older peer that never acks gives up quietly within 2 s") {
+        let (m, p) = try pair(nil)
+        let q = DispatchQueue(label: "direct-close-old")
+        let endM = Box<String?>(nil), endP = Box<String?>(nil)
+        m.start(queue: q) { endM.value = $0 }; p.start(queue: q) { endP.value = $0 }
+        p.shim = DirectTransport.Shim(drop: 1, delay: 0, maxDelay: 0, seed: 5)     // nothing comes back, as from a peer without close acks
+        let t0 = Date()
+        m.cancel()
+        check(wait(3) { endP.value != nil }, "the peer still hears the close")
+        check(wait(3) { m.closeState == "gave up" } && Date().timeIntervalSince(t0) < 2.5, "the closer stops resending after about 1.5 s: \(m.closeState)")
+        check(endM.value == "cancelled", "and its own end is the plain cancel: \(endM.value ?? "-")")
+        check(p.closeState == "done" || p.closeState == "waiting", "the other side keeps its socket a moment to ack resent closes")
+    }
+
     test("direct stream: a peer that vanishes mid-transfer is reported dead within the stuck limit, not up to 3 s later") {
         let (m, p) = try pair(nil)
         m.setLimits(silent: 10, stuck: 2)

@@ -12,7 +12,7 @@ import CryptoKit
 ///     1  packet number (u64): new for every datagram sent, never reused (the nonce)
 ///     9  AES-256-GCM(key, nonce = 4 zero bytes ‖ packet number, aad = bytes 0..<9, plain) ‖ tag (16)
 ///
-///     plain = kind (1: data, 2: ack, 3: ping, 4: close) ‖ ackNext (u32: the next segment this side still needs)
+///     plain = kind (1: data, 2: ack, 3: ping, 4: close, 5: close ack) ‖ ackNext (u32: the next segment this side still needs)
 ///             ‖ sack (u64: bit i = segment ackNext + 1 + i is here) ‖ window (u16: segments it can still take)
 ///             [data only: ‖ segment (u32) ‖ payload (≤ 1,150 bytes)]
 ///
@@ -21,7 +21,7 @@ import CryptoKit
 public enum DirectDatagram {
     public static let magic: UInt8 = 0xFE
     public static let maxPayload = 1150, maxSize = 1200, headerSize = 9, plainHeader = 15, tagSize = 16
-    public enum Kind: UInt8 { case data = 1, ack = 2, ping = 3, close = 4 }
+    public enum Kind: UInt8 { case data = 1, ack = 2, ping = 3, close = 4, closeAck = 5 }
 
     public struct Parsed: Equatable {
         public let kind: Kind, pn: UInt64, ackNext: UInt32, sack: UInt64, window: UInt16, segment: UInt32, payload: Data
@@ -310,7 +310,7 @@ public final class DirectTransport: LinkTransport {
     // MARK: receiving
 
     private func handle(_ d: Data, from: DirectAddress) {
-        guard deadWhy == nil else { return }
+        if deadWhy != nil { return afterEnd(d, from: from) }
         guard let p = DirectDatagram.open(d, key: rx) else { statsV.rejected += 1; return }
         statsV.received += 1
         // The newest authenticated datagram leads. An older packet number is a late or replayed copy: its acks still
@@ -323,8 +323,10 @@ public final class DirectTransport: LinkTransport {
             if let f = onFirstData { onFirstData = nil; DispatchQueue.global().async(execute: f) }
             onData(p.segment, p.payload)
         case .ping: sendAck()
-        case .close: return fail("direct: closed by the other side", tellPeer: false)
-        case .ack: break
+        case .close:
+            transmit(.closeAck)
+            return fail("direct: closed by the other side", tellPeer: false)
+        case .ack, .closeAck: break
         }
         fill()
     }
@@ -523,12 +525,49 @@ public final class DirectTransport: LinkTransport {
         guard deadWhy == nil else { return }
         if tellPeer, peer != nil { for _ in 0..<3 { transmit(.close) } }
         deadWhy = why
+        closeWait = tellPeer && peer != nil ? .closer : .acker
         timer?.cancel(); timer = nil
         let f = onFail; onFail = nil
         for (_, done) in pendingSends { deliver { done(why) } }
         pendingSends = []
         pump()
         if let q2 = deliverQ, let f { q2.async { f(why) } }
+        if closeWait == .closer { resendClose(left: Int(Self.closeAckWait / Self.closeResend)) }
+        else { q.asyncAfter(deadline: .now() + Self.closeAckWait) { [self] in endPath() } }   // answer resent closes meanwhile
+    }
+
+    // Close acknowledgement: the closer resends its close every `closeResend` until the peer's close ack, for at most
+    // `closeAckWait` (an older peer never acks: then it just stops). The other side keeps its socket that long and acks
+    // every close it hears, so a close lost three times over still arrives.
+    public static let closeAckWait: TimeInterval = 1.5, closeResend: TimeInterval = 0.1
+    private enum CloseWait { case closer, acker }
+    private var closeWait: CloseWait?
+    private var pathClosed = false, closeAckedV = false
+    /// Test only: how this side's close ended: "open", "waiting", "acked" or "gave up" (the closer), "done" (the other side).
+    public var closeState: String {
+        q.sync {
+            guard let w = closeWait else { return "open" }
+            if w == .acker { return pathClosed ? "done" : "waiting" }
+            return closeAckedV ? "acked" : pathClosed ? "gave up" : "waiting"
+        }
+    }
+    /// After the end: only close and close-ack datagrams matter.
+    private func afterEnd(_ d: Data, from: DirectAddress) {
+        guard !pathClosed, let w = closeWait, let p = DirectDatagram.open(d, key: rx) else { return }
+        if w == .closer, p.kind == .closeAck { statsV.received += 1; closeAckedV = true; endPath() }
+        else if w == .acker, p.kind == .close { peer = from; transmit(.closeAck) }
+    }
+    private func resendClose(left: Int) {
+        guard !pathClosed else { return }
+        guard left > 0 else { return endPath() }                 // no ack (an older peer, or gone): give up quietly
+        q.asyncAfter(deadline: .now() + Self.closeResend) { [self] in
+            guard !pathClosed else { return }
+            transmit(.close); resendClose(left: left - 1)
+        }
+    }
+    private func endPath() {
+        guard !pathClosed else { return }
+        pathClosed = true
         let p = path
         q.asyncAfter(deadline: .now() + 0.05) { p.close() }       // let delayed test datagrams go first
     }

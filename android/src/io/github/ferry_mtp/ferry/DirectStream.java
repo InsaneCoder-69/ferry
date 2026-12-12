@@ -24,14 +24,14 @@ import javax.crypto.spec.SecretKeySpec;
  * P3.5 part 2: a reliable, ordered, sealed byte stream over the punched {@link DirectPath} socket, byte-compatible with
  * Sources/LinkCore/DirectStream.swift (docs/P3.5-DIRECT.md, "DirectStream"). Datagram: 0xFE ‖ packet number (u64,
  * never reused) ‖ AES-256-GCM(key, nonce = 4 zero bytes ‖ packet number, aad = first 9 bytes, plain) ‖ tag; plain =
- * kind (1 data, 2 ack, 3 ping, 4 close) ‖ ackNext (u32) ‖ sack (u64) ‖ window (u16) [‖ segment (u32) ‖ payload ≤ 1,150].
+ * kind (1 data, 2 ack, 3 ping, 4 close, 5 close ack) ‖ ackNext (u32) ‖ sack (u64) ‖ window (u16) [‖ segment (u32) ‖ payload ≤ 1,150].
  * Keys HKDF(punch secret, "ferry-direct-data-m2p" / "-p2m"). Selective acks, retransmission (3 later sends acked, a
  * later one acked and this one late, a tail probe, or the timeout), AIMD window (× 0.7 once per loss round, at least 4),
  * the receiver's window, a ping after 15 s without sending, a clean close. Plain java.* only.
  * {@link #socket()} gives the Socket that {@link Link#openDirect} runs the usual handshake over.
  */
 final class DirectStream {
-    static final byte MAGIC = (byte) 0xFE, DATA = 1, ACK = 2, PING = 3, CLOSE = 4;
+    static final byte MAGIC = (byte) 0xFE, DATA = 1, ACK = 2, PING = 3, CLOSE = 4, CLOSE_ACK = 5;
     static final int MAX_PAYLOAD = 1150, MAX_SIZE = 1200, HEADER = 9, PLAIN_HEADER = 15, TAG = 16;
     static final int SEND_CAP = 1 << 20, RCV_CAP = 2048, MAX_INFLIGHT = 1024;
     static final long KEEPALIVE_MS = 15_000, SILENT_MS = 45_000, STUCK_MS = 20_000;
@@ -75,7 +75,7 @@ final class DirectStream {
             p = c.doFinal(d, HEADER, n - HEADER);
         } catch (Exception e) { return null; }
         byte kind = p[0];
-        if (kind < DATA || kind > CLOSE) return null;
+        if (kind < DATA || kind > CLOSE_ACK) return null;
         if (kind == DATA ? p.length < PLAIN_HEADER + 4 : p.length != PLAIN_HEADER) return null;
         ByteBuffer b = ByteBuffer.wrap(p, 1, p.length - 1);
         int ackNext = b.getInt(); long sack = b.getLong(); int window = b.getShort() & 0xffff;
@@ -302,7 +302,7 @@ final class DirectStream {
 
     // ---- receiving
     private synchronized void handle(byte[] d, InetSocketAddress from) {
-        if (deadWhy != null) return;
+        if (deadWhy != null) { afterEnd(d, from); return; }
         Parsed p = open(d, d.length, rx);
         if (p == null) { rejected++; return; }
         received++;
@@ -314,7 +314,7 @@ final class DirectStream {
         switch (p.kind) {
             case DATA: onData(p.segment, p.payload); break;
             case PING: transmit(ACK, 0, null); break;
-            case CLOSE: fail("direct: closed by the other side", false); return;
+            case CLOSE: transmit(CLOSE_ACK, 0, null); fail("direct: closed by the other side", false); return;
             default: break;
         }
         fill();
@@ -482,13 +482,51 @@ final class DirectStream {
         if (deadWhy != null) return;
         if (tellPeer && peer != null) for (int i = 0; i < 3; i++) transmit(CLOSE, 0, null);
         deadWhy = why;
+        closeWait = tellPeer && peer != null ? CLOSER : ACKER;
         notifyAll();
+        new Thread(() -> {
+            // The closer resends every CLOSE_RESEND_MS until the ack; the other side keeps its socket that long to ack.
+            for (int i = 0; i < CLOSE_ACK_WAIT_MS / CLOSE_RESEND_MS; i++) {
+                try { Thread.sleep(CLOSE_RESEND_MS); } catch (InterruptedException ignored) { }
+                synchronized (this) { if (pathClosed) return; if (closeWait == CLOSER) transmit(CLOSE, 0, null); }
+            }
+            endPath();                    // no ack (an older peer, or gone): give up quietly
+        }, "ferry-direct-close").start();
+    }
+
+    // Close acknowledgement (twin of the Mac's): the closer resends its close every CLOSE_RESEND_MS until the peer's close
+    // ack, for at most CLOSE_ACK_WAIT_MS (an older peer never acks: then it just stops). The other side keeps its socket
+    // that long and acks every close it hears, so a close lost three times over still arrives.
+    static final long CLOSE_ACK_WAIT_MS = 1500, CLOSE_RESEND_MS = 100;
+    private static final int CLOSER = 1, ACKER = 2;
+    private int closeWait;
+    private boolean pathClosed, closeAcked;
+
+    /** After the end: only close and close-ack datagrams matter. */
+    private void afterEnd(byte[] d, InetSocketAddress from) {
+        if (pathClosed || closeWait == 0) return;
+        Parsed p = open(d, d.length, rx);
+        if (p == null) return;
+        if (closeWait == CLOSER && p.kind == CLOSE_ACK) { received++; closeAcked = true; endPath(); }
+        else if (closeWait == ACKER && p.kind == CLOSE) { peer = from; transmit(CLOSE_ACK, 0, null); }
+    }
+
+    private synchronized void endPath() {
+        if (pathClosed) return;
+        pathClosed = true;
         ScheduledExecutorService dl = delayer;
         new Thread(() -> {
             try { Thread.sleep(50); } catch (InterruptedException ignored) { }   // let delayed test datagrams go first
             if (dl != null) dl.shutdownNow();
             path.close();
-        }, "ferry-direct-close").start();
+        }, "ferry-direct-close-path").start();
+    }
+
+    /** Test only: "open", "waiting", "acked" or "gave up" (the closer), "done" (the other side). */
+    synchronized String closeState() {
+        if (closeWait == 0) return "open";
+        if (closeWait == ACKER) return pathClosed ? "done" : "waiting";
+        return closeAcked ? "acked" : pathClosed ? "gave up" : "waiting";
     }
 
     private static long now() { return System.nanoTime(); }
