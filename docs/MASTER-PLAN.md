@@ -649,8 +649,13 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   reconnecting side). Affects plain relay relinks too (P3.4), not only direct.
   🟡 Fixed in 4cb12f4 (Mac) + 85db45b/4d28d6f (phone, 0.4.180–181): both sides skip frames before the other's handshake
   frame (≤ 1000, logged once), on the relay and the cable; a handshake frame on the phone's old relay session ends it
-  as "the Mac started a new relay session". Harness and host tests fail without the fix. Left: see it live (a `door:`
-  cut while on the relay → "skipping a leftover frame", relink time).
+  as "the Mac started a new relay session". Harness and host tests fail without the fix.
+  🐞 STILL OPEN, live 12-12 evening: relinks are SLOWER than the 13–20 s baseline. 0.4.180: hung (old phone session
+  never ended). 0.4.183 (stale frame on first skip): 34/29/62 s. 0.4.184 (stale at room open, handshaking room kept):
+  25/62/32 s, with "handshake timeout" after a skipped leftover. Unexplained: what the phone does between "ended this
+  relay session" and its next hello (30 s backoff? auth failure on a held old reply?); the 6–8 s from close to room
+  open; whether a pre-0.4.180 phone (CMF 0.4.171) fails on {"stale":1}. Next: read the phone's lines per round on an
+  emulator over the real relay; target < 10 s or revert the series to the baseline.
   Left: more networks and carriers (success rate per network); the decisions in
   docs/P3.5-DIRECT.md (keep the relay parked, retry rule, timeouts, big files and Phone Screen over direct).
 
