@@ -1281,8 +1281,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
               FileManager.default.fileExists(atPath: apk.path) else { return }
         linkLog("phone app: version \(version), this Mac carries \(bundled)")
         phoneVersionNow = version; bundledPhoneVersion = bundled
-        guard version < bundled, updateSentFor != version, !phoneNeedsReinstall else { return }
-        updateSentFor = version
+        // 12-12: the phone asked for "install apps" first; once allowed (Android restarts Ferry), the next session must
+        // send again: one send per version per 2 minutes, not per launch.
+        guard version < bundled, updateSentFor != version || Date().timeIntervalSince(updateSentAt) > 120, !phoneNeedsReinstall else { return }
+        updateSentFor = version; updateSentAt = Date()
         sendUpdateWhenSettled(apk, tries: 0)
     }
 
@@ -1308,6 +1310,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// has stayed the same for 10 s.
     private var updateWaitNoted = false
     private var updateRetries = 0
+    private var updateSentAt = Date.distantPast
     private var phoneVersionNow = 0, bundledPhoneVersion = 0
     /// The phone's installer refused the update (realme's verifier does this now and then, e.g. right after a big file
     /// arrived): try again in a minute, up to 3 times per launch.
