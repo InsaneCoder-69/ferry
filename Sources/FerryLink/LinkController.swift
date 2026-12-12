@@ -802,7 +802,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         }
         privnet.attached(s)
-        if mirror != nil { s.send(MirrorWindowController.startMessage()) }       // the window stayed open across a reconnect
+        if let m = mirror {                         // the window stayed open across a reconnect
+            // Only for the phone it was opened for: a different phone's screen is never shared without its own ask
+            // (P1.10: a test phone's window carried over and asked the owner's phone to share).
+            if let p = mirrorPhone, !p.isEmpty, !s.peerId.isEmpty, p != s.peerId {
+                linkLog("mirror: the window was for another phone; closed instead of asking \(s.peerName) to share")
+                m.close()
+            } else { s.send(MirrorWindowController.startMessage()) }
+        }
         if lockWhenAway { startPresence(s) }
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
         // A copy sent on a link that was then replaced (cable ↔ Wi-Fi) closes without onClose's resend: send it again here.
@@ -1587,12 +1594,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     @objc func openFiles() { openFerryWindow() }
 
+    /// The phone the Phone Screen window was opened for (its id).
+    private var mirrorPhone: String?
+
     @objc func openMirror() {
         if let m = mirror { m.show(); return }
         let m = MirrorWindowController(phoneName: phoneName.isEmpty ? "Phone" : phoneName, hid: hid,
                                        send: { [weak self] msg in self?.session?.send(msg) },
                                        onClosed: { [weak self] in self?.mirror = nil })
         mirror = m
+        mirrorPhone = session?.peerId
         m.usbHidAllowed = { [weak self] in guard let self else { return false }; return self.usbLinkOn && !self.phoneInput }
         m.viaCable = { [weak self] in self?.overUsb ?? false }
         m.airControl = phoneInput
