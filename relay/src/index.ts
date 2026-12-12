@@ -31,7 +31,7 @@ import {
   BUSY_CODE, BUSY_REASON, CLASS_MAILBOX, CLASS_WAKE, CLASS_NAMES, CONNECT_UNITS, SAVE_EVERY,
   LEVEL_TTL_MS, accountEstimate, decide, freshCounters, meterEstimate, roll, seeLevel, shouldReport, utcDay,
 } from "./policy.js";
-import { holdKey, onConnect } from "./hold.js";
+import { holdKey, onConnect, otherSide } from "./hold.js";
 import { WAKE_MIN_GAP_MS, parsePushTarget, parseServiceAccount, sendWake, tokenCache } from "./push.js";
 
 export interface Env {
@@ -283,6 +283,14 @@ export class Room {
 
   async webSocketClose(ws: WebSocket, code: number, _reason: string, _clean: boolean): Promise<void> {
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, "bye"); } catch { /* already closed */ }
+    // 12-12: a side that left with frames still held for the other (its hello to a room nobody had opened) must not
+    // have them delivered later: fed ahead of its next hello they broke the handshake ("phone auth failed"). Sealed
+    // with that ended session's keys, they are useless anyway. Skip if a newer socket of this side is open (it may
+    // already have held its own fresh frames).
+    const side = this.ctx.getTags(ws)[0] as Side | undefined;
+    if (!side || this.ctx.getWebSockets(side).some((o) => o !== ws && o.readyState === WebSocket.OPEN)) return;
+    const stale = [...(await this.ctx.storage.list({ prefix: `q:${otherSide(side)}:` })).keys()];
+    if (stale.length) { await this.ctx.storage.delete(stale); console.log(`relay: ${stale.length} held frame(s) of a closed ${side} socket dropped`); }
   }
 
   async webSocketError(ws: WebSocket, _err: unknown): Promise<void> {

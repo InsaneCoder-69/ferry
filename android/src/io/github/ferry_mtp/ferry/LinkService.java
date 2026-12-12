@@ -615,6 +615,8 @@ public class LinkService extends Service implements Link.Listener {
     /** Next relay try (elapsedRealtime) and the wait after it: 30 s doubling to 30 min while the Mac stays away (it
      *  may just be asleep: every try costs a TLS connection and relay quota, review 12-11 #2); a push wake resets it. */
     private long relayNextTry, relayWait = 30_000;
+    /** When a push woke the phone: the Mac opens its room every 20 s, so a woken try waits up to 25 s for it. */
+    private long pushWokeAt;
     private volatile boolean probing;
     /** Every hand-over between links (cable, Wi-Fi, relay, nearby probe) goes through this lock (review 12-11 #3). */
     final Object linkLock = new Object();
@@ -646,7 +648,9 @@ public class LinkService extends Service implements Link.Listener {
         Link l = new Link();
         try {
             l.keyring = keyring(this);
-            RelaySocket rs = RelaySocket.connect(u, lt, "phone", 8000);
+            // 12-12: woken 7 s before the Mac's room opened, an 8 s wait gave up just as the Mac came (45 s to link).
+            boolean woken = pushWokeAt != 0 && now - pushWokeAt < 60_000;
+            RelaySocket rs = RelaySocket.connect(u, lt, "phone", woken ? 25_000 : 8000);
             l.openRelay(rs, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, lt);
         } catch (Exception e) {
             FerryInput.log("relay: no link (" + e.getMessage() + ")");
@@ -700,7 +704,7 @@ public class LinkService extends Service implements Link.Listener {
     static void wakeFromPush(Context c, String via) {
         FerryInput.log("push: wake (" + via + ")");
         LinkService s0 = instance;
-        if (s0 != null) { s0.relayNextTry = 0; s0.relayWait = 30_000; }      // the Mac asked: the relay is worth a try now
+        if (s0 != null) { s0.relayNextTry = 0; s0.relayWait = 30_000; s0.pushWokeAt = SystemClock.elapsedRealtime(); }      // the Mac asked: the relay is worth a try now
         reconnect(c, "push " + via);
     }
 
