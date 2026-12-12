@@ -1340,11 +1340,29 @@ public class FerryInput extends AccessibilityService {
         android.app.KeyguardManager km = getSystemService(android.app.KeyguardManager.class);
         if (!km.isKeyguardLocked()) { sendUnlock(true, ""); return; }
         // A dark screen has no keypad: wake it first, at the lowest brightness so it barely lights up.
-        long wait = wakeDim() ? 600 : 0;
-        h.postDelayed(() -> {
-            if (keypad() == null) { swipeUp(); h.postDelayed(() -> enterCode(code, 1), 700); }
-            else enterCode(code, 1);
-        }, wait);
+        // 12-12 owner: "kind of slow", and once "no keypad" after 3 swipes 800 ms apart. Now it looks every 150 ms and
+        // swipes again every 1.2 s, up to 5 times: faster when the pad comes quickly, more patient when it doesn't.
+        long wait = wakeDim() ? 250 : 0;
+        h.postDelayed(() -> findPad(code, 0, 0), wait);
+    }
+
+    private void findPad(String code, int swipes, int polls) {
+        if (keypad() != null) { enterCode(code, 3); return; }
+        if (polls == 0 || polls >= 8) {
+            if (swipes >= 5) { enterCode(code, 3); return; }      // logs what the screen shows and tells the Mac
+            swipeUp();
+            h.postDelayed(() -> findPad(code, swipes + 1, 1), 300);
+            return;
+        }
+        h.postDelayed(() -> findPad(code, swipes, polls + 1), 150);
+    }
+
+    /** Answers as soon as Android says unlocked (it waited a fixed 1.35 s); presses Enter once for PINs that need it. */
+    private void waitUnlocked(AccessibilityNodeInfo pad, int polls) {
+        boolean locked = getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
+        if (!locked || polls >= 16) { checkUnlocked(); return; }
+        if (polls == 3 && pad != null) pressEnter(pad);
+        h.postDelayed(() -> waitUnlocked(pad, polls + 1), 150);
     }
 
     /** Turns the screen on (dimmed) if it is off. True if it had to. */
@@ -1426,7 +1444,7 @@ public class FerryInput extends AccessibilityService {
             pw.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
             pw.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
             if (!pw.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) pressEnter(root);
-            h.postDelayed(this::checkUnlocked, 1200);
+            h.postDelayed(() -> waitUnlocked(null, 0), 150);
             return;
         }
         final AccessibilityNodeInfo pad = root;
@@ -1438,14 +1456,7 @@ public class FerryInput extends AccessibilityService {
     }
 
     private void typeKeys(AccessibilityNodeInfo pad, String code, int i) {
-        if (i == code.length()) {
-            h.postDelayed(() -> {
-                android.app.KeyguardManager km = getSystemService(android.app.KeyguardManager.class);
-                if (km.isKeyguardLocked()) pressEnter(pad);       // PINs that don't confirm by themselves
-                h.postDelayed(this::checkUnlocked, 1000);
-            }, 350);
-            return;
-        }
+        if (i == code.length()) { h.postDelayed(() -> waitUnlocked(pad, 0), 150); return; }   // Enter at ~0.6 s if still locked
         AccessibilityNodeInfo k = key(pad, String.valueOf(code.charAt(i)));
         if (k != null) selfClick(k);
         h.postDelayed(() -> typeKeys(pad, code, i + 1), 70);
