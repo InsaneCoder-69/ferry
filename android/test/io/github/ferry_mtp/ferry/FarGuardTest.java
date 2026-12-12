@@ -40,6 +40,14 @@ public final class FarGuardTest {
         // A Recent Photos pick is a file to the Mac: the same decision.
         check(FarGuard.file("relay", false, 85_300_000L) == FarGuard.RELAY && FarGuard.file("wifi", false, 85_300_000L) == FarGuard.ALLOW, "a big video pick: refused far apart, sent near");
 
+        // P5.3: status lines start with "Connected" (Ferry's screen keys on it) and say what waits far apart.
+        for (String k : new String[]{"usb", "wifi", "relay", "direct"})
+            check(FarGuard.connectedLine("Mac", k, false).startsWith("Connected to Mac"), "connected line for " + k);
+        check(FarGuard.connectedLine("Mac", "wifi", false).equals("Connected to Mac"), "near: just connected");
+        check(FarGuard.connectedLine("Mac", "relay", true).contains("wait until you're near"), "relay: what waits");
+        check(FarGuard.connectedLine("Mac", "direct", false).contains("Mobile Data") && FarGuard.connectedLine("Mac", "direct", true).contains("use mobile data"), "direct: the setting, or its cost");
+        check(FarGuard.notConnectedDetail(true).contains("Bluetooth") && !FarGuard.notConnectedDetail(false).contains("Bluetooth"), "Bluetooth named only with the association");
+
         if (failed > 0) { System.out.println("FarGuardTest: " + failed + " of " + n + " failed"); System.exit(1); }
         System.out.println("FarGuardTest: " + n + " checks passed (same table as the Mac's)");
     }

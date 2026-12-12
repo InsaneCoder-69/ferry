@@ -278,7 +278,7 @@ public class MainActivity extends Activity {
             status.setText((on ? "🟢  " : "⚪️  ") + LinkService.status);
             status.setContentDescription(LinkService.status);            // TalkBack: the words, not the dot's colour name
             statusDetail.setText(on ? "Notifications, clipboard and files sync by themselves."
-                    : LinkService.isPaired(this) ? "Reconnects on its own when the Mac is on the same Wi-Fi." : "Not paired yet: pair with your Mac just below.");
+                    : LinkService.isPaired(this) ? FarGuard.notConnectedDetail(Companion.mine(this) != null) : "Not paired yet: pair with your Mac just below.");
         }
         if (setup == null) return;
         if (LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) pairBox.setVisibility(View.GONE);

@@ -853,7 +853,7 @@ public class LinkService extends Service implements Link.Listener {
         statusRedraws = 0;
         stopDiscovery();
         BleChannel.link(true);                  // the link carries everything now: Bluetooth closes
-        setStatus("Connected to " + l.macName);
+        setStatus(FarGuard.connectedLine(l.macName, l.kind(), prefs(this).getBoolean(FarGuard.PREF, false)));
         sendInfo();
         sendBatteryMode();
         pushTokenChanged(this);                 // P3.3: every session, so a token that came while no Mac was linked isn't lost
@@ -887,7 +887,7 @@ public class LinkService extends Service implements Link.Listener {
             if (sb != null) {               // the Mac reset its side when the direct session closed: reset here, say hello again
                 FerryInput.log("direct: path ended; back on the relay link");
                 macWantsMirror = false; dropPartialFiles(); fs.reset();
-                setStatus("Connected to " + sb.macName);
+                setStatus(FarGuard.connectedLine(sb.macName, sb.kind(), prefs(this).getBoolean(FarGuard.PREF, false)));
                 sendInfo(); sendBatteryMode();
                 return;
             }
@@ -1282,6 +1282,7 @@ public class LinkService extends Service implements Link.Listener {
                 String u = m.optString("url");
                 prefs(this).edit().putString("relayURL", relayAllowed(u) ? u : "")
                         .putBoolean(FarGuard.PREF, m.optBoolean("bigOverData", false)).apply();     // P3.4: the Mac's opt-in
+                { Link cur = link; if (cur != null && !cur.closed && status.startsWith("Connected")) setStatus(FarGuard.connectedLine(cur.macName, cur.kind(), m.optBoolean("bigOverData", false))); }
                 break;
             }
             case "open_url": {                          // P4.2: a page from the Mac's browser (web addresses only)

@@ -1,4 +1,5 @@
 import AppKit
+import LinkCore
 
 /// A card-style button: icon, title and a one-line explanation. Highlights on hover, dims when unavailable.
 final class HubTile: NSControl {
@@ -317,10 +318,8 @@ final class HubWindowController: NSWindowController {
         pageButton.isEnabled = on && link.lastBrowserName != nil
         loginButton.state = link.loginItemOn ? .on : .off
         statusLine.stringValue = on ? how + (link.battery.isEmpty ? "" : " · battery \(link.battery)")
-            : (!link.hasPairedPhone ? "Click Pair a Phone, then open Ferry on your Android phone and type the code."
-               // P5.3: with no link the Mac still reaches the phone over Bluetooth for Ring and Clipboard: say so.
-               : link.macBeacon.state == "advertising" ? "Not linked right now. Over Bluetooth, Ring and Clipboard still work; the rest comes back when the phone is on the same Wi-Fi or the cable."
-               : "Open Ferry on the phone, on the same Wi-Fi as this Mac.")
+            // P5.3: with no link the Mac still reaches the phone over Bluetooth for Ring and Clipboard: say so.
+            : LinkStatus.notLinked(paired: link.hasPairedPhone, bluetooth: link.macBeacon.state == "advertising")
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if on { chips.addArrangedSubview(chip("● Connected", .systemGreen)) }
         if link.hid.available { chips.addArrangedSubview(chip("USB control", .systemBlue)) }

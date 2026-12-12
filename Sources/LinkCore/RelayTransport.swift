@@ -116,6 +116,14 @@ public final class RelayTransport: LinkTransport {
     /// (too short to be sealed: "short frame"; 0.4.183 names it), so it ends and the phone sends a fresh hello; a phone
     /// in a fresh handshake skips it (not a reply). Plain JSON, no secret in it.
     public static let staleFrame = Data(#"{"stale":1}"#.utf8)
+    /// At a room open: send the stale frame only when the phone may still hold a relay session the Mac has ended: the
+    /// last session was a relay one, it ended under 10 minutes ago, and nothing came after it. Otherwise say nothing:
+    /// a phone app older than 0.4.180 takes the frame as the Mac's reply and fails that relay try.
+    public static func staleAtRoomOpen(lastEndedKind: String?, endedAt: Date?, now: Date) -> Bool {
+        guard lastEndedKind == "relay", let t = endedAt else { return false }
+        return now.timeIntervalSince(t) < 600
+    }
+
     public func endStalePeer() {
         var len = UInt32(Self.staleFrame.count).bigEndian
         send(Data(bytes: &len, count: 4) + Self.staleFrame) { _ in }

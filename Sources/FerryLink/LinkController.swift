@@ -690,8 +690,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         })
         // 12-12 live: the Mac has no session here, so any relay session the phone still holds is over. Tell it now
         // (it waited ~19 s for the phone to say something first); a phone in a fresh handshake skips this frame.
-        t.endStalePeer()
+        // Only when a relay session may still be open on the phone: an app older than 0.4.180 fails on the frame.
+        if RelayTransport.staleAtRoomOpen(lastEndedKind: lastEnded?.kind, endedAt: lastEnded?.at, now: Date()) { t.endStalePeer() }
     }
+    /// The session that ended last, if no other came after it (for the room-open stale frame).
+    private var lastEnded: (kind: String, at: Date)?
     private weak var relayShaking: RelayTransport?
     private var relayShakingAt = Date.distantPast
     private var relayWokeAt = Date.distantPast
@@ -811,6 +814,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Phone link")
         }
         fs.session = s
+        lastEnded = nil                         // a session came after the last one that ended
         if !s.peerId.isEmpty { universal.phoneKey = s.peerId }      // the pointer speed-up learned for this phone
         let fsc = fs
         s.onMessage = { [weak self] m in
@@ -871,6 +875,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.usbTick() }
                 self.cableAfterUpdateCheck(after: wait, waitedOnce: false)
             }
+            if let k = ended?.transportKind { self.lastEnded = (k, Date()) }
             self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
             self.macBeacon.setLinkUp(false)
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
@@ -2795,14 +2800,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// P5.3: how the phone is linked, in words, with what is limited on that link (Ferry window status line).
     var linkDescription: String {
         guard let s = session else { return "Not connected" }
-        switch s.transportKind {
-        case "usb": return "Connected by cable"
-        case "relay": return "Connected far apart, through the relay (Phone Screen and big files wait until you're near)"
-        case "direct": return bigOverData ? "Connected far apart, directly (Phone Screen and big files use the phone's mobile data)"
-                                          : "Connected far apart, directly (Phone Screen and big files wait until you're near)"
-        default: return privnet.isPrivate(s.peerHost) ? "Connected over the phone's own network (this Mac's Wi-Fi is set aside while it lasts)"
-                                                      : "Connected over Wi-Fi"
-        }
+        return LinkStatus.linked(kind: s.transportKind, privateNet: privnet.isPrivate(s.peerHost), overData: bigOverData)
     }
     var loginItemOn: Bool { SMAppService.mainApp.status == .enabled }
     /// The browser "Open … Page on Phone" would read, if any (Ferry window button).

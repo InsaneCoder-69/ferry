@@ -56,6 +56,20 @@ final class FarGuard {
         return s;
     }
 
+    /** P5.3: the phone's status line once linked (starts with "Connected": MainActivity keys on it). */
+    static String connectedLine(String mac, String kind, boolean overData) {
+        if ("relay".equals(kind)) return "Connected to " + mac + " far apart. Phone Screen and big files wait until you're near (same Wi-Fi or the cable).";
+        if ("direct".equals(kind)) return overData ? "Connected to " + mac + " far apart, directly. Phone Screen and big files use mobile data."
+                : "Connected to " + mac + " far apart, directly. Phone Screen and big files wait until you're near, or turn on \u201cPhone Screen and Big Files over Mobile Data\u201d on the Mac.";
+        return "Connected to " + mac;
+    }
+
+    /** P5.3: the line under "Not connected" on Ferry's screen (paired). */
+    static String notConnectedDetail(boolean bluetooth) {
+        return "Reconnects on its own when the Mac is on the same Wi-Fi or the cable is plugged in."
+                + (bluetooth ? " Meanwhile Ring and Clipboard can still go over Bluetooth." : "");
+    }
+
     /** The reason sent with mirror_state off when the phone itself holds Phone Screen. */
     static final String SCREEN_REASON = "waits until you're near";
 }
