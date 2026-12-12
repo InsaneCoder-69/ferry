@@ -237,7 +237,7 @@ public class MainActivity extends Activity {
                                 + "1. Tap the grey Ferry switch. Android says \"Restricted setting\": close that box.\n"
                                 + "2. Come back here and tap this step again: Ferry opens App info. Tap ⋮ (top right) → "
                                 + "Allow restricted settings.\n3. Turn the switch on.\n\n"
-                                + "Ferry only talks to your own Mac, on your Wi-Fi, cable or Bluetooth. Nothing goes to a server.")
+                                + "Ferry only talks to your own Mac, and everything it sends is encrypted end to end.")
                         .setPositiveButton("Continue", (d, w) -> {
                             LinkService.prefs(this).edit().putBoolean("restrictedExplained", true).apply();
                             FerryInput.log("setup: restricted settings explained before the first try");
