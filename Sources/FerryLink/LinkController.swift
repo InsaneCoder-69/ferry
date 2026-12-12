@@ -27,6 +27,7 @@ final class FileStore: LegacyPairStore {
         if let d = try? Data(contentsOf: url), let p = try? JSONDecoder().decode([String: [String: String]].self, from: d) { _pairs = p }
     }
     func secret(for phoneId: String) -> Data? { lock.withLock { _pairs[phoneId]?["secret"] }.flatMap { Data(base64Encoded: $0) } }
+    func name(for phoneId: String) -> String? { lock.withLock { _pairs[phoneId]?["name"] } }
     func save(phoneId: String, name: String, secret: Data) {
         lock.withLock { _pairs[phoneId] = ["name": name, "secret": secret.base64EncodedString()]; write() }
     }

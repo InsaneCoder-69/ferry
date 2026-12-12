@@ -306,7 +306,10 @@ final class HubWindowController: NSWindowController {
         pageButton.isEnabled = on && link.lastBrowserName != nil
         loginButton.state = link.loginItemOn ? .on : .off
         statusLine.stringValue = on ? how + (link.battery.isEmpty ? "" : " · battery \(link.battery)")
-            : (link.hasPairedPhone ? "Open Ferry on the phone, on the same Wi-Fi as this Mac." : "Click Pair a Phone, then open Ferry on your Android phone and type the code.")
+            : (!link.hasPairedPhone ? "Click Pair a Phone, then open Ferry on your Android phone and type the code."
+               // P5.3: with no link the Mac still reaches the phone over Bluetooth for Ring and Clipboard: say so.
+               : link.macBeacon.state == "advertising" ? "Not linked right now. Over Bluetooth, Ring and Clipboard still work; the rest comes back when the phone is on the same Wi-Fi or the cable."
+               : "Open Ferry on the phone, on the same Wi-Fi as this Mac.")
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if on { chips.addArrangedSubview(chip("● Connected", .systemGreen)) }
         if link.hid.available { chips.addArrangedSubview(chip("USB control", .systemBlue)) }

@@ -33,7 +33,10 @@ enum OwnLog {
 public protocol PairStore: AnyObject {
     func secret(for phoneId: String) -> Data?
     func save(phoneId: String, name: String, secret: Data)
+    /// The name saved with the pairing (nil: this store doesn't keep names).
+    func name(for phoneId: String) -> String?
 }
+public extension PairStore { func name(for phoneId: String) -> String? { nil } }
 
 /// Accepts phone connections (Mac listens, phone connects; see PROTOCOL.md).
 /// A byte pipe a session runs over: the Wi-Fi TCP connection or the USB cable. Callbacks arrive on the server queue.
@@ -406,6 +409,11 @@ public final class Session {
             if let lt {
                 self.server.store.save(phoneId: id, name: self.peerName, secret: lt)
                 self.server.onPaired?(self.peerName)
+            } else if self.peerKind == "phone", let saved = self.server.store.name(for: id), saved != self.peerName,
+                      self.peerName != LinkNames.phonePlaceholder, let s = self.server.store.secret(for: id) {
+                // Review 3 #10: paired while the Mac sealed no names, the phone was saved as "Android"; keep the real one.
+                self.server.store.save(phoneId: id, name: self.peerName, secret: s)
+                linkLog("pairs: the phone's saved name updated")
             }
             if self.peerKind == "phone", self.server.sealsNames { self.server.sawPhone(id: id, sealed: askedSealed) }
             linkLog("session open: \(self.peerName) (\(mode), \(self.conn.kind))")
