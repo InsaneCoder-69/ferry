@@ -372,9 +372,14 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   button that opens `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (already declared); never repeated within 24 h.
 - Test: flip the setting on an emulator → one Mac line within 10 s; flip back → the line goes.
 
-**P1.7 Phone Screen on a locked phone, PIN typed on the Mac (1.3)**
+**P1.7 Phone Screen on a locked phone, PIN typed on the Mac (1.3)** — ✅ 12-12 (one minor bug open, below)
 - Needs: owner break A; the owner types their own PIN on the Mac.
 - Test: unlock works, the phone's screen stays dark, relocks when the window closes.
+- 12-12 morning, realme 0.4.161, owner typed the PIN in the Mac's box: ✅ unlocked, screen stayed at its lowest
+  backlight, picture 2 s after the unlock, relocked when the window closed. First try (0.4.160) found a bug: unlocked
+  and touches worked but no picture (the phone's after-unlock share never ran on ColorOS); fixed both sides in 0.4.161.
+  🐞 Minor, owner: "ship it with the next major fix": in the second before the phone reports unlocked, the Mac's box
+  briefly says the PIN is wrong.
 
 **P1.8 Notification-access box on the real phone (step 5)** — ✅ done (R5: Android's box + one Allow on the realme).
 - Re-run only if the step changes, or on the second phone inside P1.9.
