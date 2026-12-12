@@ -430,12 +430,19 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   20 s second look and the reinstall; the phone's service must come back without a tap.
 - Test: service running again ≤ 60 s, 3/3; if the restricted-settings screen appears, record it (sideload only).
 - If it fails: the Mac's "Needs you" line must say exactly what to tap (P5.4), never fail silently.
+- 12-12, realme Android 16, owner force-stopped Ferry: the app was back in 2 s, but Android turned the Accessibility
+  switch itself off (setup line: "its switch in Settings is off"), so no app can heal it: the "service down, switch on"
+  case this item heals does not happen on this phone. The fallback holds: Phone Screen and the PIN box said "Turn on
+  Ferry: use from Mac on the phone first". 🟡 heal unproven (other makers may keep the switch on: CMF, P1.11).
 
 **P1.16 Clipboard leftovers (CONTINUITY 1.5)**
 - Now: 🟡 a Mac picture pasted inside a phone app, and a file copied on the phone reaching the Mac, never seen.
 - Needs: owner's hand on the phone (≈ 2 min), with a test picture and test file the agent created (no personal content).
 - Test: picture pastes intact in the phone's notes app; a file copied in the phone's Files app arrives on the Mac via
   the tile, hash identical. Delete both test files by exact name after.
+- 12-12, realme 0.4.161, owner's hand: ✅ the Mac's test picture (64 KB) reached the phone clipboard in < 1 s and
+  pasted in a note; the Files app's "Copy" is a folder copy (not the clipboard) on ColorOS, as on most file managers,
+  so the route for a file is Share → Ferry: arrived on the Mac with an identical SHA-256. Test files deleted both sides.
 
 **P1.17 Ferry running after a Mac restart (D9)**
 - Now: 🟡 built 12-11 night (D9 yes): `SMAppService.mainApp` registered once on the first launch from /Applications
@@ -449,6 +456,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   pause verified on the Android 14 emulator with a test bank app (pauses ≈ 0.6 s after it opens, quiet notification,
   back on → "back on after a payment pause", notification gone); the Mac is told "paused" (also after a reconnect);
   updates already ask Android for no user action. Left: the owner sees it once with a real UPI app on the realme.
+- 12-12: ✅ payment pause fired for real on the realme (owner opened a UPI app, 07:54); ✅ with the switch off, a phone
+  update (0.4.162) installed by itself in 12 s, no tap; back on from the notification after the payment.
 - Now: 🔴 owner, 12-11: UPI apps block payments while Ferry's control switch is on, so people switch it off and lose
   control features. How: (1) audit every `FerryInput` use and give each core feature a path without it; (2) payment
   pause in `FerryInput` (known UPI and bank apps → `disableSelf()`, Mac told, one phone notification "Turn control back
