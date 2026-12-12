@@ -622,7 +622,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   Live on the realme (0.4.176, home network, nearby link closed by `door:`; relay = the real Worker): direct path up in
   1.1–2.0 s after the relay link, 3/3; round trips 13–115 ms (relay: 0.7–1.8 s). Fallback when the direct path ends:
   first try the phone went back to the relay and the Mac didn't (its close handler lost the session, also breaking the
-  cable-drop Wi-Fi wake since who knows when); fixed (9877f1a), then both sides back on the relay in < 1 s.
+  cable-drop Wi-Fi wake , which never fired); fixed (9877f1a), then both sides back on the relay in < 1 s.
   Left: the real-network test (phone on mobile data, Mac at home), success rate per network; the decisions in
   docs/P3.5-DIRECT.md (keep the relay parked, retry rule, timeouts, big files and Phone Screen over direct).
 

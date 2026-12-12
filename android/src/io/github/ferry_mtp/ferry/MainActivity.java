@@ -110,7 +110,8 @@ public class MainActivity extends Activity {
 
         pairBox = new LinearLayout(this); pairBox.setOrientation(LinearLayout.VERTICAL);
         pairBox.addView(label("On the Mac: Ferry → Pair a Phone. Then tap the Mac here and type the 6-digit code."
-                + (needsNotifAsk() ? " Once paired, Android asks to let Ferry show notifications: that's how the link's status and what the Mac sends reach you." : "")));
+                + " Once paired, Android asks " + (needsNotifAsk() ? "to let Ferry show notifications (the link's status and what the Mac sends), then " : "")
+                + "to let it run in the background, so it stays connected while the phone sleeps."));
         macs = new LinearLayout(this); macs.setOrientation(LinearLayout.VERTICAL); pairBox.addView(macs);
         host = new EditText(this); host.setHint("Or type the Mac's IP address"); host.setInputType(InputType.TYPE_CLASS_PHONE); pairBox.addView(host);
         code = new EditText(this); code.setHint("6-digit code"); code.setInputType(InputType.TYPE_CLASS_NUMBER); pairBox.addView(code);
@@ -329,10 +330,11 @@ public class MainActivity extends Activity {
         // D10: the control switch is optional now, so the offer no longer waits for it.
         // Just paired: Android's notification box first (the pair section said it comes), the companion offer on the
         // next refresh, after the box closes, so two boxes never stack.
-        if (!notifAsked && needsNotifAsk() && LinkService.isPaired(this)) { notifAsked = true; askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1); }
+        boolean boxUp = false;              // one Android box per refresh: the next comes when this one closes
+        if (!notifAsked && needsNotifAsk() && LinkService.isPaired(this)) { notifAsked = true; boxUp = true; askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1); }
         else if (Companion.shouldOffer(this)) offerCompanion();
         boolean battery = pm.isIgnoringBatteryOptimizations(getPackageName());
-        if (!battery && !Companion.busy && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
+        if (!boxUp && !battery && !Companion.busy && LinkService.isPaired(this) && !LinkService.prefs(this).getBoolean("batteryAsked", false)) {
             LinkService.prefs(this).edit().putBoolean("batteryAsked", true).apply();
             FerryInput.expectBatteryUntil = android.os.SystemClock.uptimeMillis() + 15_000;
             try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); }
