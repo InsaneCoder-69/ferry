@@ -414,9 +414,18 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   after 6 s; Camera's box came while no Ferry request was armed, so a foreign box during an armed Ferry ask is untested); Phone Screen with the control switch on: Start pressed, 60 fps target, Modify system settings switched on
   by Ferry and the screen dimmed (today's universal dim works beyond the realme); log export opens with version and
   Android header (its hidden names checked by the shared tests only, not read from the export). Fixed: removed/forgot phone showed no Pair/Join section (21d3857), used code left in the box
-  (2d46d22), Phone Screen window carried over to a different phone and asked it to share (7ce86ac). Noted for P5: a new
-  phone linking while the Mac's phone-files bridge polls opens "All files access" by itself (control switch on).
-  Not run: fix 2 (install auto-press) needs an update flow on the emulator.
+  (2d46d22), Phone Screen window carried over to a different phone and asked it to share (7ce86ac).
+  12-12 16:00–16:15, Android 14 on 0.4.172→0.4.173:
+  - "All files access" opened by itself on link (seen on 13 and 14). Fixed (f47cb26, owner: "Only when needed"): the
+    Mac asks only while its Phone Files window is visible. Check: 0 asks on link; opening Phone files on the phone
+    asked at once.
+  - Updates were held while the realme's cable answer was pending, which a solo test never clears (why the CMF missed
+    0.4.172). Fixed (bfab2f5): a pending cable answer holds an update for 12 s at most. Check: the test phone was sent
+    the update 10 s after linking with the realme on the cable; it asked for "Install unknown apps" (one switch), then
+    installed and restarted in 1 s. No confirm box came up, so fix 2's auto-press was not exercised (Android 14 lets
+    an app update itself silently once allowed).
+  - Log export read from the share preview: Mac and Wi-Fi names, addresses and ids hidden, but received file names on
+    "file saved:" lines were not. Fixed in 0.4.174 (51e3218), same rule and vector on both sides.
 
 **P1.11 Second maker and Android version: every feature once**
 - Needs: second phone. Run the FEATURES-ON-SCREEN list both ways, Wi-Fi and Bluetooth, the private network (note: before
