@@ -227,6 +227,26 @@ public class MainActivity extends Activity {
     /** One tap of a greyed-out setup step: try the switch (Android then shows its block), then App info, then the switch. */
     private View.OnClickListener unblock(Runnable open) {
         return v -> {
+            // CMF 12-12 (owner, as a new user): Android's "restricted setting" box with no warning first "feels like a
+            // scam app". Say once, before Android does, why it appears and that it is expected.
+            if (!LinkService.prefs(this).getBoolean("restrictedExplained", false)) {
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("Android will show a warning. That's expected.")
+                        .setMessage("Ferry was installed from a file, not from the Play Store. For such apps Android locks the "
+                                + "switches that read notifications or control the phone, until you unlock them once.\n\n"
+                                + "1. Tap the grey Ferry switch. Android says \"Restricted setting\": close that box.\n"
+                                + "2. Come back here and tap this step again: Ferry opens App info. Tap ⋮ (top right) → "
+                                + "Allow restricted settings.\n3. Turn the switch on.\n\n"
+                                + "Ferry only talks to your own Mac, on your Wi-Fi, cable or Bluetooth. Nothing goes to a server.")
+                        .setPositiveButton("Continue", (d, w) -> {
+                            LinkService.prefs(this).edit().putBoolean("restrictedExplained", true).apply();
+                            FerryInput.log("setup: restricted settings explained before the first try");
+                            v.performClick();
+                        })
+                        .setNegativeButton("Later", null)
+                        .show();
+                return;
+            }
             int st = LinkService.prefs(this).getInt("restrictedStage", 0);
             LinkService.prefs(this).edit().putInt("restrictedStage", Math.min(2, st + 1)).apply();
             FerryInput.log("setup: restricted step tapped at stage " + st);
@@ -294,12 +314,14 @@ public class MainActivity extends Activity {
             try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); }
             catch (Exception ignored) {}
         }
-        into = extras;
-        // D10 (owner, 12-11): optional. Payment apps won't pay while it is on, so Ferry pauses it by itself then.
-        step(FerryInput.on(), (FerryInput.pausedForPayment(this) ? "Paused for a payment: turn it back on. " : "")
-                + "Control this phone from the Mac: mouse, keyboard, hotspot, no prompts (Accessibility → Ferry: use from Mac). "
-                + "Pauses itself while you pay" + (FerryInput.on() ? "" : r),
+        // D10 (owner, 12-11): payment apps won't pay while it is on, so Ferry pauses it by itself then. 12-12 (owner,
+        // CMF as a new user): Phone Screen must not ask "Start recording?" every time, and only this switch lets Ferry
+        // press Start, so it is a main step again (recommended), not an extra.
+        step(FerryInput.on(), (FerryInput.pausedForPayment(this) ? "Paused for a payment: turn it back on. " : "Recommended: ")
+                + "control this phone from the Mac. Phone Screen starts with no prompts; mouse, keyboard and hotspot work "
+                + "(Accessibility → Ferry: use from Mac). Pauses itself while you pay" + (FerryInput.on() ? "" : r),
                 restricted && !FerryInput.on() ? unblock(this::openInputSwitch) : v -> openInputSwitch());
+        into = extras;
         step(battery, "Stay connected in the background", v ->
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
         if (oemKiller() != null) step(LinkService.prefs(this).getBoolean("oemAutostartDone", false),
