@@ -103,6 +103,8 @@ java -cp "$T" io.github.ferry_mtp.ferry.DirectPathTest
 java -cp "$T" io.github.ferry_mtp.ferry.DirectStreamTest
 # SECURITY fix 4: names sealed the same way as the Mac (NamesTests vector), Bonjour Macs told apart by TXT id.
 java -cp "$T" io.github.ferry_mtp.ferry.NamesTest
+# Relay leftovers before the Mac's reply are skipped (12-12 "short frame").
+java -cp "$T" io.github.ferry_mtp.ferry.LeftoverFrameTest
 if [ "$USE_FCM" = 1 ]; then
   # R8 with the libraries' consumer rules (proguard.txt), as Gradle's minify would. Ferry's own code is kept whole and
   # unoptimized: R8 can't scope -dontoptimize to one package, so it is global (~+140 KB; quality over size).

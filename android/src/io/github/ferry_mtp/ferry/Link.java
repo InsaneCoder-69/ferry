@@ -123,18 +123,26 @@ final class Link {
                 .put("ek", Base64.encodeToString(code != null ? LinkCrypto.mask(ekPhone, code, "pw-p2m") : ekPhone, Base64.NO_WRAP))
                 .toString().getBytes(StandardCharsets.UTF_8);
         byte[] first;
-        int restarts = 0;
+        int restarts = 0, skipped = 0;
         long sentAt = 0;
+        boolean resend = true;
         while (true) {
             // A burst of zero frames (the Mac clearing a stale session) is one reopen: re-send at most every 300 ms.
             long now = android.os.SystemClock.elapsedRealtime();
-            if (now - sentAt >= 300) {
+            if (resend && now - sentAt >= 300) {
                 if (++restarts > 8) throw new IOException("the Mac keeps reopening the cable");
-                writeFrame(helloBytes); sentAt = now;
+                writeFrame(helloBytes); sentAt = now; resend = false;
             }
             if (sock != null) sock.setSoTimeout(helloWaitMs);
             first = readFrame();
-            if (first != REOPENED) break;
+            if (first == REOPENED) { resend = true; continue; }
+            // Over the relay, frames the Mac sent on our old session were held for our next socket and come first
+            // (12-12: "short frame", 13–20 s to relink, 4 times). They can't be the reply: skip them, at most 1000.
+            if (viaRelay && skipLeftover(first, skipped)) {
+                if (skipped++ == 0) FerryInput.log("relay: skipping a leftover frame before the Mac's reply");
+                continue;
+            }
+            break;
         }
         JSONObject r = new JSONObject(new String(first, StandardCharsets.UTF_8));
         if (r.has("err")) throw new Exception(r.getString("err"));
@@ -234,6 +242,9 @@ final class Link {
         while (!closed) {
             byte[] f = readFrame();
             if (f == REOPENED) throw new IOException("the Mac reopened the cable");
+            // Over the relay a plain handshake frame here means the Mac started a new session (its answer to a newer
+            // hello, or its refusal): this one is over. Say so instead of a cipher error ("short frame").
+            if (viaRelay && looksLikeReply(f)) throw new IOException("the Mac started a new relay session");
             byte[] p = rx.open(f);
             if (p.length == 0) continue;
             if (p[0] == 1) {
@@ -279,6 +290,21 @@ final class Link {
 
     /** A zero-length frame on the cable: the Mac reopened it (a reader from before must stop; a new one skips it). */
     static final byte[] REOPENED = new byte[0];
+
+    /**
+     * Before the handshake: true when frame f cannot be the Mac's answer to our hello (a plain JSON object holding
+     * "err", or "ek" and "auth") and fewer than 1000 frames were skipped already. Sealed frames start with a
+     * counter nonce (zero bytes), never '{'.
+     */
+    static boolean skipLeftover(byte[] f, int skippedSoFar) {
+        return skippedSoFar < 1000 && !looksLikeReply(f);
+    }
+
+    static boolean looksLikeReply(byte[] f) {
+        if (f == null || f.length < 2 || f[0] != '{' || f[f.length - 1] != '}') return false;
+        String s = new String(f, StandardCharsets.UTF_8);
+        return s.contains("\"err\"") || (s.contains("\"ek\"") && s.contains("\"auth\""));
+    }
 
     private byte[] readFrame() throws IOException {
         int n = in.readInt();

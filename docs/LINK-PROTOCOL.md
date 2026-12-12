@@ -14,6 +14,12 @@ Every frame is `[u32 length][body]`, where `length` counts the body only. Maximu
 
 The Mac drops any connection that has not finished the handshake within 10 seconds.
 
+**Leftover frames before the hello.** After a cut, the tail of the old session can arrive ahead of the new handshake (on the cable it was in flight; on the relay it was held for the next socket, see Relay frames below). Each side skips such frames instead of failing, at most 1,000 per handshake and never after it:
+
+- **Mac, cable and relay:** a frame that is not a hello is skipped and logged once (`<kind>: skipping a leftover frame before the phone's hello`). On the cable the Mac also looks for the hello's shape byte by byte when the length is impossible.
+- **Phone, relay only:** a frame that is not a plain JSON object with `err`, or with `ek` and `auth`, is skipped and logged once (`relay: skipping a leftover frame before the Mac's reply`). Sealed frames start with a counter nonce, never `{`. The phone's cable and Wi-Fi paths are unchanged.
+- **Phone, on its old relay session:** a plain handshake frame there (the Mac's answer to a newer hello, or its refusal) ends that session with "the Mac started a new relay session", not a cipher error.
+
 **Masked keys in pair mode.** The `ek` fields carry X25519 ephemeral public keys. In resume mode they are sent as they are. In pair mode each side masks its key with a pad derived from the code, as in EKE:
 
 - `wire = (ek with bit 255 set at random) XOR HKDF(code, label)`. The label is `"pw-p2m"` for the phone's key and `"pw-m2p"` for the Mac's.
@@ -106,9 +112,19 @@ The plaintext's first byte is its type:
 | `mac_beacon` | phone→Mac | the phone is about to make an Android companion association: start the Mac beacon now (may ask for Bluetooth on the Mac) |
 | `mac_beacon_state` | Mac→phone | `state`: `advertising`, `starting`, `off`, `poweredOff`, `unauthorized`, `unsupported` or `failed`; sent on `mac_beacon` and on every change |
 
-`info` also carries `companion`: `on`, `off` or `unsupported` (the phone's Android companion association with this Mac).
+`info` also carries `companion`: `on`, `off` or `unsupported` (the phone's Android companion association with this Mac), and `"direct":1` when the phone's direct-path switch is on (P3.5; absent otherwise). The Mac tries a direct path only for a phone that sent it.
+
+`direct_switch` (Mac→phone, test only): `{"t":"direct_switch","on":bool}`, sent by the Mac's `direct:on` / `direct:off` test hook, which sets the Mac's own switch too. The phone stores its switch and sends `info` again.
 
 Unknown `t` values are ignored, never treated as an error.
+
+## Direct sessions (P3.5, off by default)
+
+When both switches are on and the current session is the relay one, the Mac sends an offer note, the phone answers, and both punch UDP for 2 s (`DirectAttempt`). On a win the phone runs the normal resume handshake over the punched path, and the session's `kind` is `"direct"` (no host address, so it is never saved as the Mac's address).
+
+- **Datagrams.** `0xFE ‖ packet number (u64) ‖ AES-256-GCM(...)`, at most 1,200 bytes, keys from the attempt's punch secret. Authenticated by the seal only; the peer address follows the newest authenticated datagram.
+- **Reliability** (`DirectStream`). Selective repeat with a 64-segment SACK bitmap, RACK-style loss detection and an RFC 6298 RTO, AIMD congestion control, a 1 MB send buffer, a ping after 15 s idle, dead after 45 s silent or 20 s with data unacked. A clean close sends a close datagram three times.
+- **Fallback.** The relay session is parked, not closed (`direct.standby` on the Mac, `relayStandby` on the phone). When the direct session ends, both go back to the parked relay session if it is still open. A failed attempt (no answer in 5 s, no win, no data 3 s after the punch) closes only its socket. A nearby link (Wi-Fi, cable) replaces direct and closes the parked relay session.
 
 ## Mac beacon (Bluetooth LE, not on the link)
 
@@ -199,6 +215,8 @@ This section covers how the Mac and the phone authenticate to the relay when the
 
   Any other value closes the socket with 1003. A message shorter than 2 bytes or longer than 64 KB is refused.
 - **The class byte is cleartext and not authenticated.** Only the two members of a pair can send into their room, so mislabelling only spends their own quota. The receiver should still reject a frame whose sealed message type doesn't match its class (P3.4).
+- **Class 1: direct-path notes (P3.5, `DirectNote.swift` / `.java`).** One offer (Mac → phone) or answer (phone → Mac), at most 2,048 bytes: `version 1 ‖ kind (1 offer, 2 answer) ‖ 12-byte nonce ‖ AES-256-GCM(JSON)`, aad = the first 14 bytes. Keys are `HKDF(session ikm, "direct-note-m2p")` and `"direct-note-p2m"`, so they are bound to the relay session that carried the handshake; an offer from another session does not open. Notes are sealed outside the session's frame counter and never enter the link byte stream. The JSON holds candidates `"c"`, a nonce `"n"` and, in the answer, `"re"` (the offer's `n`). Details in `docs/P3.5-DIRECT.md`.
+- **`busy:address`.** When the relay sheds a class-1 message it answers with the text `busy:address`. Only that direct attempt is lost; the relay link carries on.
 - **Holding.** A class 0 or class 2 frame for an absent side is held for up to 60 s. A class 1 frame is dropped, because an address is only useful live.
   - When a side opens a new socket, the frames it sent on its old one that are still held are dropped: they are the tail of an ended session and would break the next handshake.
   - Frames held for that side (such as the other side's hello) are delivered, oldest first (`relay/src/hold.js`, checked by `node relay/test/held.mjs`).
