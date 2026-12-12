@@ -399,7 +399,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // D10 (owner, 12-11): phone control is optional (payment apps refuse to pay while it is on), so it is only
         // asked for after something needed it, or to say it is paused for a payment.
         if session != nil && !phoneInput && phonePaused {
-            a.append(("Phone control is paused while a payment app is open on the phone. When you're done paying, tap “Mac control paused” on the phone to turn it back on.", nil, nil))
+            a.append(("Phone control paused itself so a payment app can pay. Android lets only you turn it back on: tap “Mac control paused” on the phone, or hold both volume keys if Ferry is the phone's Accessibility shortcut.", nil, nil))
         } else if session != nil && !phoneInput && controlWanted {
             a.append(("Mouse, keyboard and hotspot on the phone need “Ferry: use from Mac” turned on there (optional; it pauses itself while you pay).", "Show on Phone", #selector(askPhoneInput)))
         }

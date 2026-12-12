@@ -1583,6 +1583,7 @@ public class LinkService extends Service implements Link.Listener {
                     && !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked());
             if (Intent.ACTION_SCREEN_ON.equals(i.getAction()) || unlocked) reconnectNow("screen on", true);
             if (unlocked) { sendBatteryMode(); main.postDelayed(LinkService.this::regainNotifications, 1500); }   // P1.6, P1.13 (b)
+            if (unlocked) FerryInput.remindIfPaused(LinkService.this);         // D10: the reminder survives app updates
             if (unlocked) {
                 MirrorService ms = MirrorService.instance;
                 if (ms != null) ms.requestKeyframe();

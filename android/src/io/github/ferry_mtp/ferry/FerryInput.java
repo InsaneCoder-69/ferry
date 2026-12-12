@@ -184,27 +184,46 @@ public class FerryInput extends AccessibilityService {
     /** Switched off for a payment app and not switched back on since. */
     static boolean pausedForPayment(android.content.Context c) { return instance == null && LinkService.prefs(c).getLong("payPausedAt", 0) != 0; }
 
+    /** The "paused for a payment" reminder. Android lets only the person turn an Accessibility service back on (that
+     *  is why payment apps trust it), so this is the way back: one tap here, or one gesture with Android's
+     *  Accessibility shortcut set to Ferry (hold both volume keys). Also re-posted after an app update dropped it. */
+    static void showPaused(android.content.Context c) {
+        android.app.PendingIntent pi = android.app.PendingIntent.getActivity(c, 14, LinkService.accessibilityPage(c),
+                android.app.PendingIntent.FLAG_IMMUTABLE);
+        android.app.NotificationManager nm = c.getSystemService(android.app.NotificationManager.class);
+        // Its own quiet channel: no sound or buzz each time a bank app opens, but visible in the shade.
+        nm.createNotificationChannel(new android.app.NotificationChannel("pay", "Paused for payments",
+                android.app.NotificationManager.IMPORTANCE_LOW));
+        nm.notify(PAY_PAUSED,
+                new android.app.Notification.Builder(c, "pay")
+                        .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                        .setContentTitle("Mac control paused so you can pay")
+                        .setContentText("Done paying? Tap to turn “Ferry: use from Mac” back on")
+                        .setStyle(new android.app.Notification.BigTextStyle().bigText("Payment apps won't pay while any app "
+                                + "can control the screen, so Ferry switched its Mac control off. Clipboard, notifications, "
+                                + "files, texts and calls keep working. Android lets only you turn it back on: tap here, or "
+                                + "set Ferry as Android's Accessibility shortcut once and then just hold both volume keys."))
+                        .setContentIntent(pi).setAutoCancel(true).build());
+    }
+
+    /** After an app update (which can drop the reminder) a still-paused switch gets its reminder back, once per run. */
+    private static boolean pausedShownThisRun;
+    static void remindIfPaused(android.content.Context c) {
+        if (pausedShownThisRun || !pausedForPayment(c)) return;
+        pausedShownThisRun = true;
+        for (android.service.notification.StatusBarNotification n : c.getSystemService(android.app.NotificationManager.class).getActiveNotifications())
+            if (n.getId() == PAY_PAUSED) return;
+        log("control: still paused after a payment; the reminder is back");
+        showPaused(c);
+    }
+
     private void pauseForPayment(String pkg) {
         pausedAt = SystemClock.uptimeMillis();
         log("control: paused itself so a payment app can pay");   // which app stays private
         LinkService.prefs(this).edit().putLong("payPausedAt", System.currentTimeMillis()).apply();
         pointer(0, 0, 0);
-        android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 14, LinkService.accessibilityPage(this),
-                android.app.PendingIntent.FLAG_IMMUTABLE);
-        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
-        // Its own quiet channel: no sound or buzz each time a bank app opens, but visible in the shade.
-        nm.createNotificationChannel(new android.app.NotificationChannel("pay", "Paused for payments",
-                android.app.NotificationManager.IMPORTANCE_LOW));
-        nm.notify(PAY_PAUSED,
-                new android.app.Notification.Builder(this, "pay")
-                        .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-                        .setContentTitle("Mac control paused so you can pay")
-                        .setContentText("When you're done, tap to turn “Ferry: use from Mac” back on")
-                        .setStyle(new android.app.Notification.BigTextStyle().bigText("Payment apps won't pay while any app "
-                                + "can control the screen, so Ferry switched its Mac control off. Clipboard, notifications, "
-                                + "files, texts and calls keep working. When you're done paying, tap here and turn "
-                                + "“Ferry: use from Mac” back on."))
-                        .setContentIntent(pi).setAutoCancel(true).build());
+        pausedShownThisRun = true;
+        showPaused(this);
         disableSelf();      // Android takes it out of the enabled list at once; onUnbind tells the Mac
     }
 

@@ -498,7 +498,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - 12-12: ✅ payment pause fired for real on the realme (owner opened a UPI app, 07:54); ✅ with the switch off, a phone
   update (0.4.162) installed by itself in 12 s, no tap; back on from the notification after the payment.
 - 12-12 14:27: ✅ second real payment (owner confirmed): the pause fired on 0.4.168. Left on for 40 min after, through
-  two updates: the reminder notification may be dropped by an app update (the app's line and the Mac still say paused).
+  two updates. Owner: it should come back on by itself after paying. Android lets only the person enable an
+  Accessibility service (the same rule payment apps rely on), so 0.4.172 makes the way back sure and short: the
+  reminder is re-posted at the next unlock when an app update dropped it (emulator: update → 0 reminders, unlock → 1),
+  and the phone and Mac both name the one-gesture way (Android's Accessibility shortcut set to Ferry: hold both
+  volume keys).
 - Now: 🔴 owner, 12-11: UPI apps block payments while Ferry's control switch is on, so people switch it off and lose
   control features. How: (1) audit every `FerryInput` use and give each core feature a path without it; (2) payment
   pause in `FerryInput` (known UPI and bank apps → `disableSelf()`, Mac told, one phone notification "Turn control back
