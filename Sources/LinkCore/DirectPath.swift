@@ -308,6 +308,9 @@ public final class DirectPath {
         _ = fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK)
         var nosig: Int32 = 1
         _ = setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &nosig, socklen_t(MemoryLayout<Int32>.size))
+        var bufSize: Int32 = 1 << 20                      // a DirectStream window in flight (P3.5 part 2)
+        _ = setsockopt(s, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+        _ = setsockopt(s, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
         var ss = sockaddr_storage(); var sl = socklen_t(MemoryLayout<sockaddr_storage>.size)
         _ = withUnsafeMutablePointer(to: &ss) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(s, $0, &sl) } }
         localPort = Self.portOnly(ss)
@@ -419,6 +422,23 @@ public final class DirectPath {
             if !out.contains(a.ip) { out.append(a.ip) }
         }
         return out
+    }
+
+    /// The STUN server to ask, from a lookup's results: the first IPv4 address (the public IPv4 mapping is the one
+    /// that matters; a global IPv6 address is already a host candidate), else the first result. Same rule as the phone.
+    public static func pickStun(_ list: [DirectAddress]) -> DirectAddress? { list.first { !$0.isIPv6 } ?? list.first }
+
+    /// Looks the STUN server up off the caller's thread and gives `pickStun` of the results, or nil after `timeout`
+    /// (getaddrinfo can't be cancelled; a late answer is dropped). done runs on a global queue.
+    public static func resolveStun(host: String = Stun.defaultServer.host, port: UInt16 = Stun.defaultServer.port,
+                                   timeout: TimeInterval = 1.0, done: @escaping (DirectAddress?) -> Void) {
+        let lock = NSLock(); var fired = false
+        let once: (DirectAddress?) -> Void = { a in
+            let go: Bool = lock.withLock { if fired { return false }; fired = true; return true }
+            if go { done(a) }
+        }
+        DispatchQueue.global(qos: .userInitiated).async { once(pickStun(resolve(host: host, port: port))) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { once(nil) }
     }
 
     /// Numeric addresses for a host name (getaddrinfo; does DNS). For the STUN server; never called by the tests.

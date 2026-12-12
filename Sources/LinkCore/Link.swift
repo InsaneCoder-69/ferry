@@ -193,6 +193,10 @@ public final class LinkServer {
 public final class Session {
     let conn: LinkTransport
     public var transportKind: String { conn.kind }
+    /// The transport the session runs over (P3.5: the relay one carries the direct-path notes).
+    public var transport: LinkTransport { conn }
+    /// P3.5: this session's DirectNote keys (send, receive), from the handshake's ikm; nil before the handshake ends.
+    public private(set) var directNoteKeys: (send: Data, receive: Data)?
     unowned let server: LinkServer
     var tx: FrameCipher?
     var rx: FrameCipher?
@@ -406,6 +410,7 @@ public final class Session {
             }
             self.tx = FrameCipher(key: LinkCrypto.hkdf(ikm, "m2p"))
             self.rx = FrameCipher(key: LinkCrypto.hkdf(ikm, "p2m"))
+            let nk = DirectNote.keys(ikm: ikm); self.directNoteKeys = (nk.m2p, nk.p2m)
             if let lt {
                 self.server.store.save(phoneId: id, name: self.peerName, secret: lt)
                 self.server.onPaired?(self.peerName)

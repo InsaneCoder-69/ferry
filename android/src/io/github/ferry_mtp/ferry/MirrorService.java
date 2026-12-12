@@ -31,7 +31,7 @@ public class MirrorService extends Service {
     static volatile MirrorService instance;
     static final int MAX_SIDE = 1920;
     /** 12-12 (owner: "a low grade screen recording"): 6 Mbit/s blurred moving text. Nearby links get 16, the internet relay 4. */
-    static int bitrateFor(String kind) { return "relay".equals(kind) ? 4_000_000 : 16_000_000; }
+    static int bitrateFor(String kind) { return "relay".equals(kind) || "direct".equals(kind) ? 4_000_000 : 16_000_000; }
     /** The Mac's screen refresh (it says so in mirror_start): 60 on most Macs, 120 on ProMotion ones. */
     static volatile int macFps = 60;
 

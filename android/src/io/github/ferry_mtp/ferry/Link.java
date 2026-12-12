@@ -31,7 +31,9 @@ final class Link {
     boolean overUsb;
     /** True when this link runs through the far-apart relay (P3.4). */
     boolean viaRelay;
-    String kind() { return overUsb ? "usb" : viaRelay ? "relay" : "wifi"; }
+    /** True when this link runs over a direct path far apart (P3.5, DirectStream). */
+    boolean viaDirect;
+    String kind() { return overUsb ? "usb" : viaRelay ? "relay" : viaDirect ? "direct" : "wifi"; }
     volatile long lastRx = android.os.SystemClock.elapsedRealtime();
     final long born = android.os.SystemClock.elapsedRealtime();
     /** The Mac's address on a Wi-Fi link, else null. */
@@ -44,6 +46,8 @@ final class Link {
     String macId, macName;
     /** Set after a successful pairing: the long-term secret to store. */
     byte[] newSecret;
+    /** P3.5: this session's DirectNote keys (send = phone→Mac, receive = Mac→phone), set by the handshake. */
+    byte[] noteTx, noteRx;
     /** Device keyring: in resume mode, the other secrets this phone may share with the Mac that answers (tried after lt). */
     Keyring keyring;
 
@@ -80,6 +84,15 @@ final class Link {
         viaRelay = true;
         in = new DataInputStream(rs.getInputStream());
         out = new DataOutputStream(rs.getOutputStream());
+        handshake(phoneId, phoneName, null, lt);
+    }
+
+    /** P3.5: the same handshake over a direct path (resume mode only); peer() is null, as on the relay. */
+    void openDirect(DirectStream ds, String phoneId, String phoneName, byte[] lt) throws Exception {
+        sock = ds.socket();
+        viaDirect = true;
+        in = new DataInputStream(sock.getInputStream());
+        out = new DataOutputStream(sock.getOutputStream());
         handshake(phoneId, phoneName, null, lt);
     }
 
@@ -150,6 +163,7 @@ final class Link {
         writeFrame(m3.toString().getBytes(StandardCharsets.UTF_8));
         tx = new LinkCrypto.FrameCipher(LinkCrypto.hkdf(ikm, "p2m"));
         rx = new LinkCrypto.FrameCipher(LinkCrypto.hkdf(ikm, "m2p"));
+        byte[][] nk = DirectNote.keys(ikm); noteRx = nk[0]; noteTx = nk[1];      // P3.5
         if (code != null) newSecret = LinkCrypto.hkdf(ikm, "lt");
         macId = r.getString("id");
         macName = r.optString("name", "Mac");

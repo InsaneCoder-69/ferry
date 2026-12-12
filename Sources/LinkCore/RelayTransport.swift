@@ -15,6 +15,18 @@ public final class RelayTransport: LinkTransport {
     public static let maxMessage = 64 * 1024
     public static let busyCode = 4429
     static let classMailbox: UInt8 = 2
+    public static let classAddress: UInt8 = 1
+    /// P3.5: a class-1 message (a sealed DirectNote) from the other side, on an internal queue. Never part of the link's
+    /// byte stream and never counted as its first data. Thread-safe.
+    public var onNote: ((Data) -> Void)? {
+        get { lock.withLock { noteHandler } } set { lock.withLock { noteHandler = newValue } }
+    }
+    private var noteHandler: ((Data) -> Void)?
+    /// P3.5: the relay refused a class-1 message (`busy:address`): only the direct attempt is lost; the link stays.
+    public var onNoteRefused: (() -> Void)? {
+        get { lock.withLock { refusedHandler } } set { lock.withLock { refusedHandler = newValue } }
+    }
+    private var refusedHandler: (() -> Void)?
 
     public let kind = "relay"
     /// The socket failed or was closed (a waiting room that died before the phone came).
@@ -46,7 +58,10 @@ public final class RelayTransport: LinkTransport {
     private var pinger: DispatchSourceTimer?
 
     /// base: the relay's address (wss://…; ws:// only for tests). side: "mac" (the app) or "phone" (tests).
+    /// The pair secret the room was opened with (P3.5: the direct attempt's punch secret starts from the same one).
+    public let pairSecret: Data
     public init(base: URL, secret: Data, side: String = "mac", session: URLSession = .shared) {
+        pairSecret = secret
         url = base.appendingPathComponent("v1/room/\(RelayToken.roomId(secret: secret))")
         token = RelayToken.authHeader(secret: secret)
         self.side = side
@@ -94,13 +109,22 @@ public final class RelayTransport: LinkTransport {
         pump()
     }
 
-    public func send(_ d: Data, done: @escaping (String?) -> Void) {
+    public func send(_ d: Data, done: @escaping (String?) -> Void) { send(d, class: Self.classMailbox, done: done) }
+
+    /// P3.5: one class-1 message (a sealed DirectNote; at most 64 KB − 1), outside the link's byte stream.
+    public func sendNote(_ note: Data, done: @escaping (String?) -> Void) {
+        guard note.count < Self.maxMessage else { return done("note too big") }
+        send(note, class: Self.classAddress, done: done)
+    }
+
+    /// The link's bytes go as class 2 (mailbox) in messages of at most 64 KB; a note as one class-1 message.
+    public func send(_ d: Data, class cls: UInt8, done: @escaping (String?) -> Void) {
         guard let t = lock.withLock({ deadWhy == nil ? task : nil }) else { return done(lock.withLock { deadWhy } ?? "not open") }
         var parts: [Data] = []
         var off = d.startIndex
         repeat {
             let end = min(off + Self.maxMessage - 1, d.endIndex)
-            parts.append(Data([Self.classMailbox]) + d[off..<end])
+            parts.append(Data([cls]) + d[off..<end])
             off = end
         } while off < d.endIndex
         // All parts are queued at once, under one lock, in call order: URLSession sends messages in the order they
@@ -140,6 +164,10 @@ public final class RelayTransport: LinkTransport {
             case .failure(let e):
                 self.fail(self.closeWhy(t) ?? "relay: \(e.localizedDescription)")
             case .success(.string(let s)):
+                if s == "busy:address" {                           // P3.5: a note was shed; the link goes on
+                    self.onNoteRefused?()
+                    return self.receiveLoop(t)
+                }
                 if s.hasPrefix("busy:") {
                     t.cancel(with: .normalClosure, reason: nil)
                     return self.fail(Self.busy)
@@ -147,6 +175,10 @@ public final class RelayTransport: LinkTransport {
                 self.receiveLoop(t)            // "pong"
             case .success(.data(let d)):
                 guard !d.isEmpty else { return self.fail("relay: message without a class byte") }
+                if d[d.startIndex] == Self.classAddress {          // P3.5: a note, not link bytes
+                    self.onNote?(Data(d.dropFirst()))
+                    return self.receiveLoop(t)
+                }
                 let first: (() -> Void)? = self.lock.withLock {
                     self.buf.append(d.dropFirst())
                     defer { self.firstData = nil }

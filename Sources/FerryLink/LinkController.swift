@@ -647,6 +647,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
     /// The Mac's open room, waiting for the phone (only while there is no link at all).
     private var relayWait: RelayTransport?
+    /// P3.5: the direct-path draft's state (DirectWiring.swift); does nothing unless "directPath" is on.
+    var direct = DirectWiring()
     /// Every 20 s (with the wake timer): no link and a relay set → keep one room open for the last phone. The phone
     /// tries the relay only after its nearby tries fail, and a nearby link replaces a relay session at once.
     func relayTick() {
@@ -736,7 +738,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     func attach(_ s: Session) {
         // P3.4: a relay session never replaces a nearby one (the phone may still be finishing a relay try).
-        if s.transportKind == "relay", let cur = session, cur.transportKind != "relay" {
+        if ["relay", "direct"].contains(s.transportKind), let cur = session, !["relay", "direct"].contains(cur.transportKind) {
             linkLog("relay: turned away a relay session; the phone is linked nearby (\(cur.transportKind))")
             s.close("nearby link is up"); return
         }
@@ -765,7 +767,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if let p = usbPending, !p.serial.isEmpty, usbSerial != p.serial { usbSerial = p.serial; linkLog("usb: remembered the phone's cable") }
             usbPending = nil; usbFails = 0
         }
-        session?.close("replaced by \(s.transportKind)")
+        if !["relay", "direct"].contains(s.transportKind) { directDropStandby() }          // P3.5
+        if !directPark(s) { session?.close("replaced by \(s.transportKind)") }            // P3.5: a direct session parks the relay one
         dropPartialDownloads()
         session = s
         if s.transportKind != "relay", let w = relayWait { w.cancel(); relayWait = nil }
@@ -847,6 +850,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             TransferBoard.shared.endAll(prefix: "in:", ok: false)
             self.rebuildMenu()
             self.armLock()
+            self.directFallBack(s)                  // P3.5: a direct path that ended goes back to the parked relay session
         } }
         rebuildMenu()
     }
@@ -870,6 +874,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "keyring", "keyring_log": family.message(m)
         case "info":
             linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
+            if m["direct"] as? Int == 1, let s = session { directMaybeStart(s) }      // P3.5: the phone welcomes offers
             phoneInput = m["input"] as? Bool ?? false
             phonePaused = !phoneInput && m["inputPaused"] as? Bool == true      // a pause survives a reconnect (review #3)
             phoneFiles = m["files"] as? Bool
@@ -2730,6 +2735,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         switch s.transportKind {
         case "usb": return "Connected by cable"
         case "relay": return "Connected far apart, through the relay (Phone Screen and big files wait until you're near)"
+        case "direct": return "Connected far apart, directly (Phone Screen and big files wait until you're near)"
         default: return privnet.isPrivate(s.peerHost) ? "Connected over the phone's own network (this Mac's Wi-Fi is set aside while it lasts)"
                                                       : "Connected over Wi-Fi"
         }

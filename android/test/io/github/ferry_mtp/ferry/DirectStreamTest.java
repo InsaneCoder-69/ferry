@@ -1,0 +1,296 @@
+package io.github.ferry_mtp.ferry;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * P3.5 part 2: same vectors as directStreamTests() in Sources/ferry-harness/DirectStreamTests.swift (key derivations
+ * from Python; AES-GCM bytes from the Mac's CryptoKit, checked here independently with JCE), the relay's class-1 notes,
+ * the STUN server pick, and DirectStream over loopback with loss and reordering (multi-MB, SHA-256). No network.
+ */
+public class DirectStreamTest {
+    static int n, bad;
+    static void check(boolean ok, String what) { n++; if (!ok) { bad++; System.out.println("DirectStreamTest FAIL " + what); } }
+    static byte[] h(String s) { return LinkCrypto.hex(s); }
+    static String hx(byte[] b) { return RelayToken.hex(b); }
+    static byte[] seq(int from, int count) { byte[] b = new byte[count]; for (int i = 0; i < count; i++) b[i] = (byte) (from + i); return b; }
+    static InetSocketAddress at(String ip, int port) { return DirectPath.socketAddress(DirectPath.parseIp(ip), port); }
+    static String sha(byte[] d) throws Exception { return hx(MessageDigest.getInstance("SHA-256").digest(d)); }
+    static byte[] ascii(String s) { return s.getBytes(StandardCharsets.UTF_8); }
+
+    public static void main(String[] a) throws Exception {
+        byte[] ikm = seq(0x40, 64), nonce12 = seq(0xc0, 12);
+        byte[] offerJson = ascii("{\"c\":[\"h 192.0.2.7 50000\"],\"n\":\"a0a1a2a3a4a5a6a7a8a9aaabacadaeaf\",\"v\":1}");
+        byte[] ps = DirectPath.Probe.punchSecret(seq(1, 32), seq(0xa0, 16), seq(0xb0, 16));
+
+        // --- notes ----------------------------------------------------------------------------------------------
+        byte[][] k = DirectNote.keys(ikm);
+        check(hx(k[0]).equals("ee00adc587816f32126e7f4c65f42228de666d64c8d4b41515215bf7303c5d83"), "note m2p key");
+        check(hx(k[1]).equals("ea104a50f77b265ea38ac739e4b0181faeac8d32399f59070bd02caca3e6ec7f"), "note p2m key");
+        byte[] offer = DirectNote.seal(offerJson, DirectNote.OFFER, k[0], nonce12);
+        check(hx(offer).equals("0101c0c1c2c3c4c5c6c7c8c9cacb85bf06cb20ce56b55f8e03fe9defada2dc69fa6858e0be9cb06e389f23e25d5d902591becd8d155d4bf4b73522b780ce8bc230744fafc00595b44814bb11e3340bec3f4261adbdf3805a5e5be6ca07f0e57079d6425f53ef"), "offer bytes = the Mac's");
+        byte[] answer = DirectNote.seal(ascii("{}"), DirectNote.ANSWER, k[1], nonce12);
+        check(hx(answer).equals("0102c0c1c2c3c4c5c6c7c8c9cacbf1ca81a68c1ea3b58f82f8bb23c7a54c5feb"), "answer bytes = the Mac's");
+        check(Arrays.equals(DirectNote.open(offer, DirectNote.OFFER, k[0]), offerJson), "offer opens");
+        check(DirectNote.open(offer, DirectNote.ANSWER, k[0]) == null, "wrong kind refused");
+        check(DirectNote.open(offer, DirectNote.OFFER, k[1]) == null, "other direction's key refused");
+        check(DirectNote.open(offer, DirectNote.OFFER, DirectNote.keys(new byte[64])[0]) == null, "another session's key refused");
+        byte[] t = offer.clone(); t[1] = DirectNote.ANSWER;
+        check(DirectNote.open(t, DirectNote.ANSWER, k[0]) == null, "kind byte is authenticated");
+        check(DirectNote.seal(new byte[3000], DirectNote.OFFER, k[0], null) == null, "over 2 KB refused");
+
+        // --- relay class 1 ----------------------------------------------------------------------------------------
+        relayNotes();
+
+        // --- note JSON (the Mac writes it with sorted keys; the phone's writer gives the same bytes) ------------------
+        DirectPath.Candidates oc = new DirectPath.Candidates(seq(0xa0, 16), java.util.Collections.singletonList(new DirectPath.Candidate('h', at("192.0.2.7", 50000))));
+        check(Arrays.equals(DirectNote.json(oc, null), offerJson), "offer JSON = the Mac's bytes");
+        Object[] po = DirectNote.parse(offerJson);
+        check(po != null && po[0].equals(oc) && po[1] == null, "offer parses");
+        Object[] pr = DirectNote.parse(DirectNote.json(oc, seq(0xee, 16)));
+        check(pr != null && Arrays.equals((byte[]) pr[1], seq(0xee, 16)), "answer's re parses");
+        check(DirectNote.parse(ascii("{\"c\":[\"h 192.0.2.7 1\"],\"n\":\"a0a1a2a3a4a5a6a7a8a9aaabacadaeaf\",\"v\":1,\"x\":\"a\\\"b\"}")) == null, "escapes refused");
+        check(DirectNote.parse(ascii("{\"c\":[],\"n\":\"a0\",\"v\":1}")) == null && DirectNote.parse(ascii("[]")) == null && DirectNote.parse(ascii("{\"v\":1}")) == null, "bad shapes refused");
+        check(DirectNote.parse(ascii(" { \"v\" : 1 , \"n\" : \"a0a1a2a3a4a5a6a7a8a9aaabacadaeaf\" , \"c\" : [ ] } ")) != null, "spaces allowed");
+
+        // --- the phone's attempt against a hand-made Mac side (loopback) ----------------------------------------
+        attempt();
+
+        // --- STUN pick (same list as the Mac) ---------------------------------------------------------------------
+        List<InetAddress> list = new ArrayList<>();
+        for (String s : new String[]{"2001:db8::1", "192.0.2.10", "192.0.2.11"}) list.add(InetAddress.getByAddress(DirectPath.parseIp(s)));
+        check(at("192.0.2.10", 3478).equals(DirectPath.pickStun(list, 3478)), "first IPv4");
+        check(at("2001:db8::1", 3478).equals(DirectPath.pickStun(list.subList(0, 1), 3478)), "IPv6 only: the first");
+        check(DirectPath.pickStun(new ArrayList<>(), 3478) == null, "none");
+
+        // --- datagrams ------------------------------------------------------------------------------------------
+        byte[][] dk = DirectStream.keys(ps);
+        check(hx(dk[0]).equals("1a678d560284648330a762109228af522164ab3942a6f93de1f11b515ab4681f"), "data m2p key");
+        check(hx(dk[1]).equals("ae16ac4691a3fb7f350436bcf7cd1c04c91389b526a992ba4eb96c67bfbd953f"), "data p2m key");
+        SecretKeySpec km = new SecretKeySpec(dk[0], "AES"), kp = new SecretKeySpec(dk[1], "AES");
+        byte[] hello = ascii("hello");
+        byte[] data = DirectStream.seal(DirectStream.DATA, 5, 3, 5, 2048, 7, hello, 0, 5, km);
+        check(hx(data).equals("fe00000000000000051f479d4a15160802a9d1c1f01a758f69d3749dbd1652ead6ccc4d12143426a38583412deb1926e73"), "data datagram = the Mac's");
+        byte[] ack = DirectStream.seal(DirectStream.ACK, 0x0102030405060708L, 0xfffffffe, 0x8000000000000001L, 0, 0, new byte[0], 0, 0, kp);
+        check(hx(ack).equals("fe010203040506070813c49f3f4b4d85f32c150b96b079fe098025029ef9be042535cdd8bbd58295"), "ack datagram = the Mac's");
+        DirectStream.Parsed pd = DirectStream.open(data, data.length, km);
+        check(pd != null && pd.kind == DirectStream.DATA && pd.pn == 5 && pd.ackNext == 3 && pd.sack == 5 && pd.window == 2048 && pd.segment == 7 && Arrays.equals(pd.payload, hello), "data opens");
+        DirectStream.Parsed pa = DirectStream.open(ack, ack.length, kp);
+        check(pa != null && pa.kind == DirectStream.ACK && pa.ackNext == 0xfffffffe && pa.sack == 0x8000000000000001L && pa.window == 0, "ack opens");
+        check(DirectStream.open(data, data.length, kp) == null, "other direction's key refused");
+        t = data.clone(); t[8] ^= 1;
+        check(DirectStream.open(t, t.length, km) == null, "packet number is authenticated");
+        byte[] full = DirectStream.seal(DirectStream.DATA, -1L, 0, -1L, 0xffff, 0, new byte[DirectStream.MAX_PAYLOAD], 0, DirectStream.MAX_PAYLOAD, km);
+        check(full.length <= 1200 && !DirectPath.Stun.isStun(full, full.length), "a full datagram is " + full.length + " ≤ 1,200 bytes, not STUN");
+
+        // --- the stream over loopback -------------------------------------------------------------------------
+        DirectStream[] p = pair(new DirectStream.Shim(0.15, 0.2, 20, 12345));
+        byte[] x = rnd(3 << 20, 7), y = rnd(3 << 20, 8);
+        long t0 = System.nanoTime();
+        byte[][] got = both(p[0], x, p[1], y, 60_000);
+        check(got[1] != null && sha(got[1]).equals(sha(x)), "Mac → phone 3 MB with 15 % loss, 20 % reordering: SHA-256 equal");
+        check(got[0] != null && sha(got[0]).equals(sha(y)), "phone → Mac 3 MB: SHA-256 equal");
+        check(p[0].dropped > 0 && p[0].retransmits > 0 && p[1].retransmits > 0, "losses repaired (dropped " + p[0].dropped + ", resent " + p[0].retransmits + "/" + p[1].retransmits + ")");
+        check(p[0].maxDatagram <= 1200 && p[1].maxDatagram <= 1200, "no datagram over 1,200 bytes (" + p[0].maxDatagram + ")");
+        check(p[0].rejected == 0 && p[1].rejected == 0, "nothing failed to open");
+        System.out.println(String.format("     DirectStreamTest: 6 MB with 15 %% loss in %.1f s", (System.nanoTime() - t0) / 1e9));
+        p[0].close();
+        check(waitFor(3000, p[1]::isDead) && "direct: closed by the other side".equals(p[1].deadWhy()), "clean close reaches the other side: " + p[1].deadWhy());
+        check(p[1].socket().getInputStream().read() == -1, "a read after the end: -1");
+
+        // Socket face: Link's framing (writeInt, write, flush), read timeout, null address; 8 MB at 1 % loss.
+        DirectStream[] q = pair(new DirectStream.Shim(0.01, 0, 0, 4242));
+        Socket ms = q[0].socket(), phs = q[1].socket();
+        check(phs.getInetAddress() == null, "no address (never saved as the Mac's)");
+        DataOutputStream o = new DataOutputStream(ms.getOutputStream());
+        o.writeInt(5); o.write(hello);
+        phs.setSoTimeout(300);
+        DataInputStream in = new DataInputStream(phs.getInputStream());
+        boolean timedOut = false;
+        try { in.readInt(); } catch (SocketTimeoutException e) { timedOut = true; }
+        check(timedOut, "nothing before flush(): the read times out");
+        o.flush();
+        phs.setSoTimeout(3000);
+        int len = in.readInt(); byte[] b5 = new byte[len]; in.readFully(b5);
+        check(len == 5 && Arrays.equals(b5, hello), "one frame after flush()");
+        byte[] big = rnd(8 << 20, 9);
+        long t1 = System.nanoTime();
+        byte[][] g2 = both(q[0], big, q[1], new byte[0], 30_000);
+        check(g2[1] != null && sha(g2[1]).equals(sha(big)), "8 MB with 1 % loss: SHA-256 equal");
+        System.out.println(String.format("     DirectStreamTest: 8 MB with 1 %% loss in %.1f s", (System.nanoTime() - t1) / 1e9));
+        // Back-pressure: with nobody reading, writes stop once the reader's window and the 1 MB buffer are full.
+        AtomicReference<Integer> written = new AtomicReference<>(0);
+        Thread w = new Thread(() -> { try { for (int i = 0; i < 10; i++) { q[1].write(new byte[512 * 1024], 0, 512 * 1024); written.set(i + 1); } } catch (Exception ignored) { } });
+        w.setDaemon(true); w.start();
+        Thread.sleep(800);
+        check(written.get() < 10, "writes wait while nobody reads (" + written.get() + " of 10)");
+        byte[] sink = new byte[65536]; long total = 0; ms.setSoTimeout(5000);
+        while (total < 10L * 512 * 1024) { int r = ms.getInputStream().read(sink); if (r < 0) break; total += r; }
+        w.join(5000);
+        check(written.get() == 10 && total == 10L * 512 * 1024, "reading lets every write through");
+        q[0].close(); q[1].close();
+
+        // A close right after the last write still delivers it (bounded linger), then ends; a write after it fails.
+        DirectStream[] r = pair(new DirectStream.Shim(0.1, 0.1, 10, 777));
+        byte[] tail = rnd(600 << 10, 11);
+        OutputStream ro = r[0].socket().getOutputStream();
+        ro.write(tail); ro.flush();
+        r[0].close();
+        boolean refused = false;
+        try { r[0].write(new byte[1], 0, 1); } catch (java.net.SocketException e) { refused = true; }
+        Socket rs2 = r[1].socket(); rs2.setSoTimeout(5000);
+        byte[] gotTail = new byte[tail.length];
+        new DataInputStream(rs2.getInputStream()).readFully(gotTail);
+        check(Arrays.equals(gotTail, tail), "600 KB written just before close() arrive whole at 10 % loss");
+        check(rs2.getInputStream().read() == -1 && waitFor(3000, r[1]::isDead), "then the other side reads the end");
+        check(refused, "a write after close() fails");
+
+        if (bad > 0) { System.out.println("DirectStreamTest: " + bad + " of " + n + " failed"); System.exit(1); }
+        System.out.println("DirectStreamTest: " + n + " checks passed (matches the Mac's vectors)");
+    }
+
+    /** The test plays the Mac with the primitives; DirectAttempt plays the phone, then both talk over the stream. */
+    static void attempt() throws Exception {
+        byte[] lt = seq(5, 32);
+        byte[][] nk = DirectNote.keys(seq(3, 64));
+        DirectPath mp = new DirectPath(DirectPath.ROLE_MAC, 0);
+        DirectPath.Candidates mc = new DirectPath.Candidates(seq(0xa0, 16), java.util.Collections.singletonList(new DirectPath.Candidate('h', at("127.0.0.1", mp.localPort()))));
+        byte[] offer = DirectNote.seal(DirectNote.json(mc, null), DirectNote.OFFER, nk[0], null);
+        AtomicReference<byte[]> ans = new AtomicReference<>();
+        DirectAttempt a = new DirectAttempt(lt, nk[1], nk[0], ans::set, null, 0, Arrays.asList("::1", "127.0.0.1"), 2000);
+        AtomicReference<DirectStream> phone = new AtomicReference<>();
+        long t0 = System.nanoTime();
+        Thread th = new Thread(() -> { try { phone.set(a.answer(offer)); } catch (Exception e) { System.out.println("attempt: " + e); } });
+        th.start();
+        check(waitFor(3000, () -> ans.get() != null), "the answer note was sent");
+        byte[] aj = DirectNote.open(ans.get(), DirectNote.ANSWER, nk[1]);
+        Object[] ap = aj == null ? null : DirectNote.parse(aj);
+        check(ap != null && Arrays.equals((byte[]) ap[1], mc.nonce), "the answer opens and echoes the offer's nonce");
+        if (ap == null) return;
+        DirectPath.Candidates theirs = (DirectPath.Candidates) ap[0];
+        check(theirs.list.size() == 2, "the phone offered its two candidates");
+        byte[] ps = DirectPath.Probe.punchSecret(lt, mc.nonce, theirs.nonce);
+        DirectStream mac = new DirectStream(mp, ps, DirectPath.ROLE_MAC, null, 0);      // armed: the phone dials once it wins
+        DirectPath.Win mw = mp.punch(theirs.addresses(), ps, 2000, 100);
+        th.join(3000);
+        check(phone.get() != null && mw != null, "both sides won");
+        System.out.println(String.format("     DirectStreamTest: offer → path in %.2f s", (System.nanoTime() - t0) / 1e9));
+        if (phone.get() == null) return;
+        Socket ps2 = phone.get().socket(), ms2 = mac.socket();
+        ps2.getOutputStream().write(ascii("hello mac")); ps2.getOutputStream().flush();
+        ms2.setSoTimeout(3000);
+        byte[] nine = new byte[9]; new DataInputStream(ms2.getInputStream()).readFully(nine);
+        check(new String(nine, StandardCharsets.UTF_8).equals("hello mac"), "the phone's first bytes reach the Mac (no Mac address needed before)");
+        ms2.getOutputStream().write(ascii("hi")); ms2.getOutputStream().flush();
+        ps2.setSoTimeout(3000);
+        byte[] two = new byte[2]; new DataInputStream(ps2.getInputStream()).readFully(two);
+        check(new String(two, StandardCharsets.UTF_8).equals("hi"), "and the Mac answers on the address they came from");
+        phone.get().close(); mac.close();
+        DirectAttempt bad = new DirectAttempt(lt, nk[1], DirectNote.keys(seq(4, 64))[0], b -> { }, null, 0, Arrays.asList("127.0.0.1"), 300);
+        check(bad.answer(offer) == null && "the offer did not open".equals(bad.why), "another session's offer is refused: " + bad.why);
+    }
+
+    static byte[] rnd(int len, long seed) { byte[] b = new byte[len]; new Random(seed).nextBytes(b); return b; }
+
+    static boolean waitFor(long ms, java.util.function.BooleanSupplier c) throws InterruptedException {
+        long end = System.currentTimeMillis() + ms;
+        while (!c.getAsBoolean() && System.currentTimeMillis() < end) Thread.sleep(10);
+        return c.getAsBoolean();
+    }
+
+    /** A Mac-role and a phone-role stream on loopback (each knows the other's port: no punch needed). */
+    static DirectStream[] pair(DirectStream.Shim shim) throws Exception {
+        byte[] ps = DirectPath.Probe.punchSecret(seq(1, 32), seq(0xa0, 16), seq(0xb0, 16));
+        DirectPath pm = new DirectPath(DirectPath.ROLE_MAC, 0), pp = new DirectPath(DirectPath.ROLE_PHONE, 0);
+        DirectStream m = new DirectStream(pm, ps, DirectPath.ROLE_MAC, at("127.0.0.1", pp.localPort()), 1);
+        DirectStream p = new DirectStream(pp, ps, DirectPath.ROLE_PHONE, at("127.0.0.1", pm.localPort()), 1);
+        if (shim != null) { m.setShim(shim); p.setShim(new DirectStream.Shim(shim.drop, shim.delay, shim.maxDelayMs, shim.rng + 99)); }
+        return new DirectStream[]{m, p};
+    }
+
+    /** a sends x while b sends y, each through its Socket face; returns {what a read, what b read} or nulls on timeout. */
+    static byte[][] both(DirectStream sa, byte[] x, DirectStream sb, byte[] y, long timeoutMs) throws Exception {
+        byte[][] out = new byte[2][];
+        Thread[] ts = {
+            writer(sa, x), writer(sb, y), reader(sa, y.length, out, 0), reader(sb, x.length, out, 1)
+        };
+        for (Thread th : ts) th.start();
+        long end = System.currentTimeMillis() + timeoutMs;
+        for (Thread th : ts) th.join(Math.max(1, end - System.currentTimeMillis()));
+        return out;
+    }
+    static Thread writer(DirectStream s, byte[] d) {
+        Thread t = new Thread(() -> {
+            try { OutputStream o = s.socket().getOutputStream(); for (int off = 0; off < d.length; off += 256 * 1024) { o.write(d, off, Math.min(256 * 1024, d.length - off)); o.flush(); } }
+            catch (Exception ignored) { }
+        });
+        t.setDaemon(true); return t;
+    }
+    static Thread reader(DirectStream s, int len, byte[][] out, int slot) {
+        Thread t = new Thread(() -> {
+            try {
+                Socket so = s.socket(); so.setSoTimeout(30_000);
+                byte[] b = new byte[len]; new DataInputStream(so.getInputStream()).readFully(b); out[slot] = b;
+            } catch (Exception ignored) { }
+        });
+        t.setDaemon(true); return t;
+    }
+
+    /** RelaySocket against a minimal stand-in relay: class-1 notes both ways stay out of the link's bytes. */
+    static void relayNotes() throws Exception {
+        byte[] secret = seq(1, 32);
+        ServerSocket ss = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+        AtomicReference<Throwable> err = new AtomicReference<>();
+        Map<String, Object> seen = new java.util.concurrent.ConcurrentHashMap<>();
+        Thread server = new Thread(() -> {
+            try (Socket s = ss.accept()) {
+                DataInputStream in = new DataInputStream(s.getInputStream());
+                OutputStream o = s.getOutputStream();
+                Map<String, String> h = RelaySocketTest.readRequest(in);
+                o.write(ascii("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+                        + RelaySocket.acceptFor(h.get("sec-websocket-key")) + "\r\n\r\n"));
+                o.flush();
+                RelaySocketTest.F f = RelaySocketTest.readFrame(in);          // the phone's note
+                seen.put("note", f.p);
+                RelaySocketTest.sendFrame(o, 0x2, true, RelaySocketTest.cat((byte) 1, ascii("offer")));
+                RelaySocketTest.sendFrame(o, 0x1, true, ascii("busy:address"));
+                RelaySocketTest.sendFrame(o, 0x2, true, RelaySocketTest.cat((byte) 2, ascii("link")));
+                RelaySocketTest.readFrame(in);                               // wait for the client's close
+            } catch (Throwable t) { err.set(t); }
+        }, "test-relay-notes");
+        server.start();
+        RelaySocket rs = RelaySocket.connect("ws://127.0.0.1:" + ss.getLocalPort() + "/", secret, "phone", 3000);
+        AtomicReference<byte[]> note = new AtomicReference<>();
+        AtomicReference<Boolean> refused = new AtomicReference<>(false);
+        rs.onNote = note::set;
+        rs.onNoteRefused = () -> refused.set(true);
+        rs.sendNote(ascii("answer"));
+        rs.setSoTimeout(3000);
+        byte[] four = new byte[4];
+        new DataInputStream(rs.getInputStream()).readFully(four);
+        check(new String(four, StandardCharsets.UTF_8).equals("link"), "link bytes only in the stream");
+        check(note.get() != null && new String(note.get(), StandardCharsets.UTF_8).equals("offer"), "the note went to onNote");
+        check(refused.get(), "busy:address reported, the socket stays open");
+        byte[] sent = (byte[]) seen.get("note");
+        check(sent != null && sent[0] == 1 && new String(sent, 1, sent.length - 1, StandardCharsets.UTF_8).equals("answer"), "sent as one class-1 message");
+        rs.close();
+        server.join(3000);
+        check(err.get() == null, "stand-in relay: " + err.get());
+        ss.close();
+    }
+}

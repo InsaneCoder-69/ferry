@@ -92,7 +92,7 @@ public class LinkService extends Service implements Link.Listener {
     private volatile boolean pairPending;
     private void reconnectNow(String why, boolean fresh) {
         Link cur = link;
-        if (cur != null && !cur.closed && cur.viaRelay) { probeNearby(why); return; }      // P3.4: far apart, look nearby
+        if (cur != null && !cur.closed && (cur.viaRelay || cur.viaDirect)) { probeNearby(why); return; }      // P3.4: far apart, look nearby
         if (pairPending || !isPaired(this) || !linkDown()) return;
         if (!fresh) alarmTries++;
         if (tryWake == null) { tryWake = getSystemService(android.os.PowerManager.class).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ferry:reconnect"); tryWake.setReferenceCounted(false); }
@@ -652,6 +652,7 @@ public class LinkService extends Service implements Link.Listener {
             boolean woken = pushWokeAt != 0 && now - pushWokeAt < 60_000;
             RelaySocket rs = RelaySocket.connect(u, lt, "phone", 8000);
             l.openRelay(rs, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, lt, woken ? 25_000 : 8000);
+            if (directOn(this)) { final Link rl = l; rs.onNote = note -> directOffer(rl, rs, note); }      // P3.5
         } catch (Exception e) {
             FerryInput.log("relay: no link (" + e.getMessage() + ")");
             l.close();
@@ -669,6 +670,46 @@ public class LinkService extends Service implements Link.Listener {
             if (link == null) { backoff = 1000; worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop); }
         }, "ferry-relay").start();
         return true;
+    }
+
+    // ---------------------------------------------------------------- P3.5: direct path (draft, off by default)
+    /** The relay link kept while a direct one runs; the link goes back to it when the direct path ends. */
+    private volatile Link relayStandby;
+    private volatile boolean directBusy;
+    /** The switch: pref "directPath", off unless set. Off: no socket, nothing said in "info", offers ignored. */
+    static boolean directOn(Context c) { return prefs(c).getBoolean("directPath", false); }
+
+    /** The Mac's offer arrived on the relay link (class 1, on its reader thread): answer and punch on a worker. */
+    private void directOffer(Link relay, RelaySocket rs, byte[] note) {
+        if (directBusy || !directOn(this) || relay.noteRx == null) return;
+        directBusy = true;
+        new Thread(() -> {
+            try {
+                byte[] lt = Base64.decode(prefs(this).getString("lt", ""), Base64.DEFAULT);
+                DirectAttempt a = new DirectAttempt(lt, relay.noteTx, relay.noteRx, rs::sendNote,
+                        DirectPath.Stun.DEFAULT_HOST, DirectPath.Stun.DEFAULT_PORT, null, 2000);
+                DirectStream ds = a.answer(note);
+                if (ds == null) { FerryInput.log("direct: no path (" + a.why + "); staying on the relay"); return; }
+                Link d = new Link();
+                d.keyring = keyring(this);
+                try { d.openDirect(ds, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, lt); }
+                catch (Exception e) { FerryInput.log("direct: handshake failed (" + e.getMessage() + "); staying on the relay"); d.close(); return; }
+                synchronized (linkLock) {
+                    if (link != relay || relay.closed) { d.close(); return; }
+                    relayStandby = relay; link = d;
+                }
+                FerryInput.log("direct: path up; the relay link waits as the fallback");
+                session(d);
+                if (link == null) { backoff = 1000; worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop); }
+            } catch (Exception e) { FerryInput.log("direct: " + e.getMessage()); }
+            finally { directBusy = false; }
+        }, "ferry-direct").start();
+    }
+
+    private void sendInfo() {
+        send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
+                .put2("input", FerryInput.on()).put2("inputPaused", FerryInput.pausedForPayment(this)).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
+                .put2("companion", Companion.state(this)).put2("direct", directOn(this) ? 1 : null));      // P3.5: offers welcome
     }
 
     /** Far apart on the relay and something says the Mac may be near (Wi-Fi change, wake, Bluetooth): try nearby once
@@ -690,11 +731,12 @@ public class LinkService extends Service implements Link.Listener {
             synchronized (linkLock) {
                 old = link;
                 // Only replace the relay link: if the cable (or anything else) took over meanwhile, it wins.
-                if (old == null || old.closed || !old.viaRelay) { l.close(); return; }
+                if (old == null || old.closed || !(old.viaRelay || old.viaDirect)) { l.close(); return; }
                 link = l;
             }
             FerryInput.log("relay: nearby link back (" + why + "); leaving the relay");
             old.close();
+            Link sb = relayStandby; relayStandby = null; if (sb != null) sb.close();      // P3.5: the waiting relay link too
             session(l);
             if (link == null) { backoff = 1000; worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop); }
         }, "ferry-nearby").start();
@@ -805,9 +847,7 @@ public class LinkService extends Service implements Link.Listener {
         stopDiscovery();
         BleChannel.link(true);                  // the link carries everything now: Bluetooth closes
         setStatus("Connected to " + l.macName);
-        send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
-                .put2("input", FerryInput.on()).put2("inputPaused", FerryInput.pausedForPayment(this)).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
-                .put2("companion", Companion.state(this)));
+        sendInfo();
         sendBatteryMode();
         pushTokenChanged(this);                 // P3.3: every session, so a token that came while no Mac was linked isn't lost
         Companion.ensureObserving(this);
@@ -834,6 +874,17 @@ public class LinkService extends Service implements Link.Listener {
         l.close();
         PrivNet.linkEnded(l.peer());            // step 4
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
+        if (l.viaDirect) {                  // P3.5: the direct path ended: back to the relay link that waited
+            Link sb = relayStandby; relayStandby = null;
+            synchronized (linkLock) { if (sb != null && !sb.closed && link == l) link = sb; else sb = null; }
+            if (sb != null) {               // the Mac reset its side when the direct session closed: reset here, say hello again
+                FerryInput.log("direct: path ended; back on the relay link");
+                macWantsMirror = false; dropPartialFiles(); fs.reset();
+                setStatus("Connected to " + sb.macName);
+                sendInfo(); sendBatteryMode();
+                return;
+            }
+        }
         link = null; macWantsMirror = false;
         BleChannel.link(false);
         FerryInput.pointer(0, 0, 0);        // the Mac's pointer never outlives the link (Mac app killed mid Universal Control)

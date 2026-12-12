@@ -114,7 +114,7 @@ public class RelaySocketTest {
                 sendFrame(o, 0x1, true, ascii("pong"));          // the relay's text answer to "ping": ignored
                 sendFrame(o, 0x2, true, cat((byte) 0, ascii("abc")));
                 sendFrame(o, 0x2, true, cat((byte) 2, ascii("defg")));
-                sendFrame(o, 0x2, true, cat((byte) 1, ascii("hij")));
+                sendFrame(o, 0x2, true, cat((byte) 2, ascii("hij")));   // (class 1 is a DirectNote since P3.5, not link bytes)
                 // 4. The busy close.
                 byte[] reason = ascii(RelaySocket.BUSY);
                 byte[] cp = new byte[2 + reason.length];

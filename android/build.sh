@@ -99,6 +99,8 @@ java -cp "$T" io.github.ferry_mtp.ferry.RelaySocketTest
 java -cp "$T" io.github.ferry_mtp.ferry.WakeTagTest
 # P3.5: STUN codec, probes, candidates and a loopback punch match the Mac's (DirectPathTests vectors).
 java -cp "$T" io.github.ferry_mtp.ferry.DirectPathTest
+# P3.5 part 2: relay notes, DirectStream (loss, reordering, multi-MB) match the Mac's (DirectStreamTests vectors).
+java -cp "$T" io.github.ferry_mtp.ferry.DirectStreamTest
 # SECURITY fix 4: names sealed the same way as the Mac (NamesTests vector), Bonjour Macs told apart by TXT id.
 java -cp "$T" io.github.ferry_mtp.ferry.NamesTest
 if [ "$USE_FCM" = 1 ]; then

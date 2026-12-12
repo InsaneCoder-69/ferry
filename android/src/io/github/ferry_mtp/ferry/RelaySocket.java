@@ -27,6 +27,12 @@ final class RelaySocket extends Socket {
     static final String BUSY = "far apart is busy today; nearby works";
     static final int MAX_MESSAGE = 64 * 1024;
     static final byte CLASS_MAILBOX = 2;
+    /** P3.5: class 1 (address) carries one sealed DirectNote, never link bytes. */
+    static final byte CLASS_ADDRESS = 1;
+    /** P3.5: a class-1 message from the Mac (a DirectNote), on the link's reader thread: hand it off at once. */
+    volatile java.util.function.Consumer<byte[]> onNote;
+    /** P3.5: the relay shed a class-1 message ({@code busy:address}): only the direct attempt is lost. */
+    volatile Runnable onNoteRefused;
     static final int BUSY_CODE = 4429;
     private static final String GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final int MAX_INCOMING = 1 << 20;
@@ -183,6 +189,7 @@ final class RelaySocket extends Socket {
                 }
                 case 0x1: {                                                      // text: "pong" or "busy:<class>"
                     String t = new String(p, StandardCharsets.UTF_8);
+                    if (t.equals("busy:address")) { Runnable r = onNoteRefused; if (r != null) r.run(); continue; }   // P3.5
                     if (t.startsWith("busy:")) { closeQuietly(); throw new IOException(BUSY); }
                     continue;
                 }
@@ -194,6 +201,12 @@ final class RelaySocket extends Socket {
                     if (!fin) continue;
                     byte[] all = msg.toByteArray();
                     if (all.length < 1) throw new IOException("relay message without a class byte");
+                    if (all[0] == CLASS_ADDRESS) {                                // P3.5: a note, not link bytes
+                        java.util.function.Consumer<byte[]> f = onNote;
+                        if (f != null) f.accept(java.util.Arrays.copyOfRange(all, 1, all.length));
+                        msg = null;
+                        continue;
+                    }
                     return java.util.Arrays.copyOfRange(all, 1, all.length);
                 }
                 default: throw new IOException("relay: unknown opcode " + op);
@@ -241,6 +254,15 @@ final class RelaySocket extends Socket {
             }
         }
         @Override public void close() throws IOException { RelaySocket.this.close(); }
+    }
+
+    /** P3.5: one class-1 message carrying a sealed DirectNote (outside the link's byte stream). */
+    void sendNote(byte[] note) throws IOException {
+        if (note.length >= MAX_MESSAGE) throw new IOException("note too big");
+        byte[] m = new byte[note.length + 1];
+        m[0] = CLASS_ADDRESS;
+        System.arraycopy(note, 0, m, 1, note.length);
+        frame(0x2, m, 0, m.length, true);
     }
 
     @Override public InputStream getInputStream() { return in; }

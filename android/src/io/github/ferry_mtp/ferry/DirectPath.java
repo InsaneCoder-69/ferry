@@ -260,6 +260,7 @@ final class DirectPath implements Closeable {
         this.role = role;
         sock = new DatagramSocket(null);
         sock.bind(new InetSocketAddress(port));
+        try { sock.setReceiveBufferSize(1 << 20); sock.setSendBufferSize(1 << 20); } catch (SocketException ignored) { }   // a DirectStream window
         reader = new Thread(this::readLoop, "ferry-direct");
         reader.setDaemon(true);
         reader.start();
@@ -328,6 +329,35 @@ final class DirectPath implements Closeable {
         if (m != null && !same) all.add(new Candidate('s', m));
         all.addAll(host);
         return new Candidates(nonce, all);
+    }
+
+    /**
+     * The STUN server to ask, from a lookup's results: the first IPv4 address, else the first result (same rule as the
+     * Mac's DirectPath.pickStun). Null for an empty list.
+     */
+    static InetSocketAddress pickStun(List<InetAddress> addrs, int port) {
+        if (addrs == null || addrs.isEmpty()) return null;
+        InetAddress pick = addrs.get(0);
+        for (InetAddress a : addrs) if (a instanceof Inet4Address) { pick = a; break; }
+        return socketAddress(pick.getAddress(), port);
+    }
+
+    /**
+     * Looks the STUN server up (DNS) on a daemon thread and returns {@link #pickStun} of the results, or null after
+     * {@code timeoutMs}. Blocks the caller that long at most: never call it on the main thread.
+     */
+    static InetSocketAddress resolveStun(String host, int port, long timeoutMs) throws InterruptedException {
+        final InetSocketAddress[] out = new InetSocketAddress[1];
+        Thread t = new Thread(() -> {
+            try {
+                List<InetAddress> l = new ArrayList<>(Arrays.asList(InetAddress.getAllByName(host)));
+                synchronized (out) { out[0] = pickStun(l, port); }
+            } catch (Exception ignored) { }
+        }, "ferry-stun-lookup");
+        t.setDaemon(true);
+        t.start();
+        t.join(timeoutMs);
+        synchronized (out) { return out[0]; }
     }
 
     /** Up, not loopback; IPv4 except 169.254/16; IPv6 global unicast (2000::/3) only, without scope. Mac awdl/llw skipped. */
