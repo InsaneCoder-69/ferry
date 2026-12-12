@@ -79,6 +79,14 @@ final class UniversalControl {
     private var wheelEvents = 0, wheelRaw: CGFloat = 0, wheelSent = 0
 
     var canStartNow: Bool { canStart() }
+    /// Where the mouse and keyboard are, shown at the Mac's right edge.
+    private let glow = EdgeGlow()
+    var nameNow: () -> String = { "" }
+    /// Back on the Mac a moment ago: a hand still moving right doesn't bounce straight back onto the phone.
+    private var returnedAt = Date.distantPast
+    /// The USB mouse stays plugged into the phone for a while after coming back, so Android's pointer waits at the
+    /// edge where it left and the next crossing starts there: no flight across the phone from its middle, no replug.
+    private var linger: DispatchWorkItem?
 
     static var enabled: Bool {
         get { !UserDefaults.standard.bool(forKey: "universalControlOff") }
@@ -159,14 +167,17 @@ final class UniversalControl {
         // Only an outer edge: no other screen continues to the right at this height.
         if NSScreen.screens.contains(where: { $0 != s && $0.frame.minX >= s.frame.maxX - 1 && p.y >= $0.frame.minY && p.y <= $0.frame.maxY }) { return }
         let now = Date()
+        if now.timeIntervalSince(returnedAt) < 0.7 { return }
         if now.timeIntervalSince(pushAt) > 0.2 { push = 0; pushFrom = now }   // the push must be continuous
         pushAt = now; push += e.deltaX
+        glow.pushing(push / 130, on: s)
         // Get ready while the push goes on (ask the phone, plug in the USB mouse), so the crossing itself doesn't wait.
         if push > 40 && !armed && now > blockedUntil { arm(screen: s) }
         if push > 90 { startMouse() }
         // A deliberate push, not a pointer that just reached the edge or a quick flick past it.
         guard push > 130, now.timeIntervalSince(pushFrom) > 0.25 else { return }
         push = 0
+        if !armed { glow.off() }
         guard armed else { return }
         start(screen: s, y: (s.frame.maxY - p.y) / s.frame.height)
     }
@@ -177,12 +188,15 @@ final class UniversalControl {
         guard !active, !armed else { return }
         guard canStart() else { blockedUntil = Date().addingTimeInterval(3); return }
         armed = true; phoneReady = false; screen = s
+        linger?.cancel(); linger = nil
         asking = true
         send(["t": "uc", "on": 2])
         mouseState = .none
         disarmTimer?.invalidate()
         disarmTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            guard let self, self.armed, !self.active, !self.want, Date().timeIntervalSince(self.pushAt) > 1.5 else { return }
+            guard let self, self.armed, !self.active, !self.want else { return }
+            if Date().timeIntervalSince(self.pushAt) > 0.3 { self.glow.off() }      // the push stopped short: the strip goes out
+            guard Date().timeIntervalSince(self.pushAt) > 1.5 else { return }
             self.disarm()        // the push stopped short: unplug the mouse again
         }
     }
@@ -205,8 +219,19 @@ final class UniversalControl {
         disarmTimer?.invalidate(); disarmTimer = nil
         guard armed else { return }
         armed = false; asking = false; phoneReady = false; want = false
-        if mouseState == .ready && !active { hid?.mouseStop() }
+        glow.off()
+        if mouseState == .ready && !active { lingerMouse() }       // unplugged later, not now: the next push may come soon
         mouseState = .none
+    }
+
+    private func lingerMouse() {
+        linger?.cancel()
+        let l = DispatchWorkItem { [weak self] in
+            guard let self, !self.active, !self.armed else { return }
+            self.linger = nil; self.hid?.mouseStop()
+        }
+        linger = l
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: l)
     }
 
     /// Takes the pointer to the phone as soon as the phone has answered (and the USB mouse, if any, is in).
@@ -280,6 +305,7 @@ final class UniversalControl {
         } else {
             movePointer()
         }
+        if let s = screen { glow.onPhone(nameNow(), on: s, at: entryY) }
         linkLog("universal control: on (\(usbMouse ? "Android's own pointer, USB mouse" : "drawn pointer"))")
     }
 
@@ -327,9 +353,10 @@ final class UniversalControl {
         guard active else { return }
         active = false; calibrating = false
         if usbMouse {
-            hid?.mouse(buttons: 0)
-            hid?.mouseStop(); usbMouse = false
+            hid?.mouse(buttons: 0); usbMouse = false
+            lingerMouse()
         } else if down { touch(2) }
+        glow.off(); returnedAt = Date()
         armed = false; mouseState = .none; phoneReady = false; want = false
         down = false
         endScroll()

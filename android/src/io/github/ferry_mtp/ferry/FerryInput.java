@@ -1043,7 +1043,7 @@ public class FerryInput extends AccessibilityService {
     private long scrolledSentAt, edgeSentAt;
     /** On the cable (a real USB mouse): a strip two pixels wide down the left edge that feels Android's own pointer
      *  arriving there, and tells the Mac at what height, so the pointer crosses back exactly where it is. */
-    private android.view.View edgeView;
+    private android.view.View edgeView, doorView;
 
     /** on: 1 show/move the pointer at x,y (0...1 of the screen as shown), 0 hide it, 2 just report the screen size. */
     static void pointer(int on, double x, double y) {
@@ -1061,6 +1061,7 @@ public class FerryInput extends AccessibilityService {
             ucOn = false;
             if (pointerView != null) { try { wm.removeView(pointerView); } catch (Exception ignored) { } pointerView = null; }
             if (edgeView != null) { h.removeCallbacks(sendEdge); try { wm.removeView(edgeView); } catch (Exception ignored) { } edgeView = null; }
+            if (doorView != null) { try { wm.removeView(doorView); } catch (Exception ignored) { } doorView = null; }
             return;
         }
         if (on == 3) { ucOn = true; lastMacInput = SystemClock.uptimeMillis(); showEdge(wm, p); hint(); return; }
@@ -1175,6 +1176,22 @@ public class FerryInput extends AccessibilityService {
         lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
         lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         try { wm.addView(edgeView, lp); log("pointer: edge sensor on"); } catch (Exception e) { log("pointer: edge sensor: " + e); edgeView = null; }
+        // 12-12 (owner: "it should clearly know where it is"): a soft glowing line on this edge while the Mac's mouse is
+        // here, the way back to the Mac (its own right edge glows too). Only a sign: it takes no touch or hover.
+        if (doorView == null) {
+            doorView = new android.view.View(this);
+            doorView.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[] { 0xE04C8DF6, 0x004C8DF6 }));
+            int dw = Math.round(6 * getResources().getDisplayMetrics().density);
+            android.view.WindowManager.LayoutParams dl = new android.view.WindowManager.LayoutParams(dw, android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                    android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    android.graphics.PixelFormat.TRANSLUCENT);
+            dl.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+            dl.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            try { wm.addView(doorView, dl); } catch (Exception e) { doorView = null; }
+        }
     }
 
     // ------------------------------------------------------------------ buttons and typing
