@@ -140,9 +140,10 @@ final class BleChannel {
             lastWantAt = now;
             if (d != null) wantDevice = d;
             FerryInput.log("ble: the Mac asked (want scan matched)");
-            // Not straight to d: on the realme that device had "no Ferry channel" every time (the address the match
-            // carries is not one Android can open the Mac's services on); the 8 s token scan finds the right one in ~1 s.
-            connect("the Mac asked");
+            // Straight to d (P1.2, 12-12 night, realme asleep: the token scan failed to register every time, code 2 after
+            // 2 s, and d opened fine; the old "no Ferry channel" on d is gone since the services cache refresh). If d
+            // ever has no Ferry channel, the next asks use the token scan again.
+            connect("the Mac asked", directBad ? null : d);
         });
     }
 
@@ -198,7 +199,10 @@ final class BleChannel {
     }
 
     /** Starts finding the Mac; true while that (or a connection) is under way. */
-    private static boolean connect(String reason) {
+    private static boolean connect(String reason) { return connect(reason, null); }
+    private static boolean directBad;               // the want device had no Ferry channel: scan instead
+    private static BluetoothDevice directTry;
+    private static boolean connect(String reason, BluetoothDevice direct) {
         if (gatt != null || scanCb != null) return true;
         if (linkUp || !LinkService.isPaired(app) || !mayTry()) {
             FerryInput.log("ble: not connecting for " + reason + " (" + (linkUp ? "link up" : !LinkService.isPaired(app) ? "not paired"
@@ -212,6 +216,8 @@ final class BleChannel {
         if (sc == null) return false;
         lt = null;                                       // re-read: a new pairing changes it
         why = reason;
+        if (direct != null) { directTry = direct; open(direct); return gatt != null; }
+        directTry = null;
         List<ScanFilter> f = filters(false);
         f.addAll(filters(true));                          // the Mac advertises "want" instead of its token while it waits
         scanCb = new ScanCallback() {
@@ -297,6 +303,8 @@ final class BleChannel {
         try { g.disconnect(); g.close(); } catch (Throwable ignored) { }
         FerryInput.log("ble: disconnected (" + reason + ")");
         if (reason.startsWith("no Ferry channel") || reason.startsWith("subscribe failed") || reason.startsWith("write failed")) failedAt = SystemClock.elapsedRealtime();
+        if (directTry != null && reason.startsWith("no Ferry channel")) { directBad = true; FerryInput.log("ble: the asking device had no Ferry channel; scanning from now on"); }
+        directTry = null;
         refreshWant();
     }
 
