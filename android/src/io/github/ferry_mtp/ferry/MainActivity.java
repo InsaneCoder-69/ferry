@@ -275,7 +275,12 @@ public class MainActivity extends Activity {
         }
         if (setup == null) return;
         if (LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) pairBox.setVisibility(View.GONE);
-        if (LinkService.isPaired(this) && code.length() > 0) code.setText("");     // a used one-time code is no use left on screen
+        // A used one-time code is no use left on screen: clear the one that was sent once it paired (never a code being
+        // typed, e.g. for a second Mac while this one is away).
+        if (sentCode != null && LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) {
+            if (sentCode.equals(code.getText().toString().trim())) code.setText("");
+            sentCode = null;
+        }
         if (!LinkService.isPaired(this)) {
             // Unpaired while open (removed from the devices, or "Forget every Mac"): the way back comes first, under the
             // status card, and an offer meant for a paired Mac goes away.
@@ -449,6 +454,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout col;
     private LinearLayout statusCard;
+    private String sentCode;      // the pairing code last sent, cleared from the box once paired
     private LinearLayout extras, into;
     private Button extrasHeader;
     private boolean extrasOpen;
@@ -533,6 +539,7 @@ public class MainActivity extends Activity {
         String c = code.getText().toString().trim();
         if (h.isEmpty() || c.length() != 6) { status.setText("Pick a Mac (or type its IP) and enter the 6-digit code."); return; }
         startForegroundService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_PAIR).putExtra("host", h).putExtra("code", c));
+        sentCode = c;
         status.setText("Pairing…");
     }
 

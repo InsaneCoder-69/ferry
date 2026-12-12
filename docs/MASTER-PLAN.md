@@ -306,8 +306,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   latency (macOS advertising interval) and the realme battery exemption (P1.6), then rerun 10 with the phone unplugged.
 - 12-12 14:33–15:01 realme 0.4.168, relay off and door closed (re-armed every 4 copies), Bluetooth the only way:
   **10/10 delivered, 10/10 ≤ 3 s** (0.30–1.15 s, median 0.6 s), all on a held channel; clipboard, relay and door
-  restored after. Proves the copy path and today's resend fix (92cd54c) over Bluetooth; the cold case (channel
-  dropped after long idle) still needs the night run with the phone face down.
+  restored after. Proves the copy path over Bluetooth; the resend fix (92cd54c) was not exercised (no link closed
+  during a copy); the cold case (channel dropped after long idle) still needs the night run, phone face down.
 - Now: all earlier runs were held with the screen on.
 - Needs: night or the phone face down, unplugged, 30 min idle.
 - How: 10 Mac→phone copies 3 min apart with the Wi-Fi door closed (`door:<s>`), phone receipts counted.
@@ -411,9 +411,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   Add; removal: an active link closes at once, a waiting phone is refused at its next try (52–54 s); rejoin makes a new
   key; "Forget every Mac" (security fix 5) drops trust, no retries in 60 s. Android 13: notification box on first
   open; join one tap, linked 1 s; auto-Allow (fix 1) pressed Ferry's own SMS box and left Camera's alone (still denied
-  after 6 s); Phone Screen with the control switch on: Start pressed, 60 fps target, Modify system settings switched on
+  after 6 s; Camera's box came while no Ferry request was armed, so a foreign box during an armed Ferry ask is untested); Phone Screen with the control switch on: Start pressed, 60 fps target, Modify system settings switched on
   by Ferry and the screen dimmed (today's universal dim works beyond the realme); log export opens with version and
-  Android header. Fixed: removed/forgot phone showed no Pair/Join section (21d3857), used code left in the box
+  Android header (its hidden names checked by the shared tests only, not read from the export). Fixed: removed/forgot phone showed no Pair/Join section (21d3857), used code left in the box
   (2d46d22), Phone Screen window carried over to a different phone and asked it to share (7ce86ac). Noted for P5: a new
   phone linking while the Mac's phone-files bridge polls opens "All files access" by itself (control switch on).
   Not run: fix 2 (install auto-press) needs an update flow on the emulator.
