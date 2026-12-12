@@ -483,6 +483,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - 3.4: cable overnight. 3.13: 8 cable mid-read cuts, relink ≤ 2 s. 3.26: File transfer picked during the cable link →
   Phone Files falls back to the link. Fast lane: 1 GB to the phone, hash identical. 3.9: cut loop for an hour, no decrypt error.
 - If drops continue on the new cable, it is no longer "the cable": open a Ferry bug with the port logs.
+- 12-12 22:16 (0.4.187, eb63d60): after a phone update over the cable the Mac reopens the cable instead of
+  re-plugging: ✅ cable back in 1 s ("back after the update without a re-plug"; was 12 s on Wi-Fi every update).
 - 12-12 17:59 (old cable, after the close-handler fix 9877f1a that re-enabled the Wi-Fi wake on a cable drop):
   `usbdrop` → the realme on Wi-Fi in 3 s, back on the cable when the 20 s hold ended; 1/1, no decrypt error.
 
@@ -660,6 +662,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   emulator over the real relay; target < 10 s or revert the series to the baseline.
   Found (round 2 phone lines): the phone's next relay try is booked when a try STARTS (relayWait, 30 s+), so after a
   short session it sat out the rest; 0.4.186: a relay session that was up ending → next relay try at once.
+  0.4.186 live: 19/29/17/75 s (handshake timeouts left). 0.4.187 (Mac: new room 1 s after a close, handshake +15 s
+  once after a skipped leftover; phone: 25 s wait right after a relay session; stale at room open only after a relay
+  session that just ended): ✅ 14/18/16/13 s, 4/4, no timeouts, no bad hello — inside the old 13–20 s, and steady.
+  Left: under 10 s (the phone still tries Wi-Fi first, then connects TLS); the bar for default-on direct is met.
 - 12-12 evening: Mac asleep 19:11–21:51 with the phone away: the phone's relay tries (every 10–35 min) found no room,
   as designed (a sleeping Mac links nothing); it relinked on Wi-Fi the moment the Mac woke.
   Left: more networks and carriers (success rate per network); the decisions in
