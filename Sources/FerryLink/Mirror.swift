@@ -603,8 +603,10 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             touch(true, phonePoint(p))
         }
         guard var p = scrollPoint else { return }
-        p.x = max(1, min(b.width - 1, p.x + dx))
-        p.y = max(1, min(b.height - 1, p.y - dy))      // view y grows upwards; natural scrolling already matches the finger
+        // The finger follows the fingers on the trackpad whatever the Mac's scroll direction setting (natural: as is).
+        let finger: CGFloat = e.isDirectionInvertedFromDevice || wheel ? 1 : -1
+        p.x = max(1, min(b.width - 1, p.x + finger * dx))
+        p.y = max(1, min(b.height - 1, p.y - finger * dy))      // view y grows upwards
         scrollPoint = p
         touch(true, phonePoint(p), move: true)
         scrollEnd?.invalidate()

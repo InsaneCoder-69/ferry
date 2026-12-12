@@ -52,11 +52,23 @@ final class UniversalControl {
     /// Placing Android's pointer at the height the Mac's left from: pixels per mouse unit, learned as it goes.
     private var calibrating = false, calIter = 0, calSent = 0, calY0: CGFloat = 0, calAt = Date.distantPast
     /// Remembered between runs: the first crossing teaches it, later ones land in one step.
-    private var gain: CGFloat = { let g = UserDefaults.standard.double(forKey: "ucGain"); return g > 0.3 && g < 20 ? CGFloat(g) : 8 }()
+    private var gain: CGFloat = 8
     private var calWork: DispatchWorkItem?
     /// Android's speed-up has been measured on this Mac: the pointer is handed back as soon as the move ends, and the
     /// sensor's next report only checks it.
-    private var gainTrusted = UserDefaults.standard.bool(forKey: "ucGainTrusted")
+    private var gainTrusted = false
+    /// 12-12 (owner, CMF next to the realme): Android's pointer speed-up differs per phone (CMF 2.3, realme ~8 px per
+    /// unit), and one value for the Mac made every switch of phone land wrong at first. Learned and kept per phone.
+    var phoneKey = "" {
+        didSet {
+            guard phoneKey != oldValue else { return }
+            let g = UserDefaults.standard.double(forKey: gainKey)
+            gain = g > 0.3 && g < 20 ? CGFloat(g) : 8
+            gainTrusted = UserDefaults.standard.bool(forKey: trustKey)
+        }
+    }
+    private var gainKey: String { "ucGain." + phoneKey }
+    private var trustKey: String { "ucGainTrusted." + phoneKey }
     private var verifyUntil = Date.distantPast
     private var verifyWork: DispatchWorkItem?
     private var heldDx: CGFloat = 0, heldDy: CGFloat = 0
@@ -112,9 +124,9 @@ final class UniversalControl {
                 self.calIter = 2
                 let g = (self.edgeY - self.calY0) * self.h / CGFloat(self.calSent)
                 if abs(self.calSent) >= 40 && self.edgeY > 0.005 && self.edgeY < 0.995 && g > 0.3 && g < 20 {
-                    self.gain = g; UserDefaults.standard.set(Double(g), forKey: "ucGain")
+                    self.gain = g; UserDefaults.standard.set(Double(g), forKey: self.gainKey)
                 } else if self.edgeY <= 0.005 || self.edgeY >= 0.995 {
-                    self.gainTrusted = false; UserDefaults.standard.set(false, forKey: "ucGainTrusted")
+                    self.gainTrusted = false; UserDefaults.standard.set(false, forKey: self.trustKey)
                 }
                 linkLog(String(format: "universal control: landed at %.3f (Mac %.3f), %.2f px per unit", self.edgeY, self.entryY, self.gain))
             }
@@ -282,8 +294,8 @@ final class UniversalControl {
             let g = (edgeY - calY0) * h / CGFloat(calSent)
             let clamped = edgeY <= 0.005 || edgeY >= 0.995
             if clamped { if g > gain { gain = min(20, g * 1.5) } }
-            else if g > 0.3 && g < 20 { gain = g; gainTrusted = true; UserDefaults.standard.set(true, forKey: "ucGainTrusted") }
-            UserDefaults.standard.set(Double(gain), forKey: "ucGain")
+            else if g > 0.3 && g < 20 { gain = g; gainTrusted = true; UserDefaults.standard.set(true, forKey: trustKey) }
+            UserDefaults.standard.set(Double(gain), forKey: gainKey)
         }
         if abs(err) < h * 0.015 || calIter >= 4 { return endCalibration() }
         let units = Int((err / gain).rounded())
@@ -489,34 +501,49 @@ final class UniversalControl {
         send(["t": "in_key", "k": "back"])
     }
 
-    /// Scrolling drags a finger from the pointer, the content following it (as on the trackpad).
+    /// Two fingers on the trackpad are one finger on the phone, as in the Phone Screen window: down where the pointer is,
+    /// moving with your fingers in every direction, lifted when they leave the trackpad; Android flings by itself from the
+    /// speed at the lift, so macOS's own coasting is ignored. 12-12 (owner, CMF): it was a USB mouse wheel, so sideways
+    /// swipes did nothing or turned home-screen pages the wrong way, and the coasting sent hundreds of extra notches.
+    /// A real mouse wheel (no phases) still turns the USB wheel on the cable, or makes short drags.
     func scrolled(_ e: NSEvent) {
-        if usbMouse && !dragScroll {
-            // The wheel: a notch per ~20 points of a trackpad swipe, or per line of a mouse wheel, in the direction the content moves.
-            wheelAcc += e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 20 : e.scrollingDeltaY
+        let trackpad = e.hasPreciseScrollingDeltas
+        if e.momentumPhase != [] { return }
+        if !trackpad && usbMouse && !dragScroll {
+            wheelAcc += e.scrollingDeltaY
             let n = Int(wheelAcc.rounded(.towardZero))
             wheelEvents += 1; wheelRaw += e.scrollingDeltaY
             if n != 0 { wheelAcc -= CGFloat(n); wheelSent += abs(n); hid?.mouse(wheel: n) }
-            checkWheel(abs(e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 20))
+            checkWheel(abs(e.scrollingDeltaY * 20))
             return
         }
-        wheelEvents += 1; wheelRaw += e.scrollingDeltaY
         guard !down else { return }
-        let k: CGFloat = e.hasPreciseScrollingDeltas ? 2.2 : 24
-        lastScroll = "precise=\(e.hasPreciseScrollingDeltas) dy=\(e.scrollingDeltaY) at=\(Int(scrollAt?.y ?? -1))"
-        if scrollAt == nil {
+        if trackpad && (e.phase.contains(.ended) || e.phase.contains(.cancelled)) { endScroll(); return }
+        wheelEvents += 1; wheelRaw += e.scrollingDeltaY
+        // The finger goes the way the fingers on the trackpad go, whatever the Mac's scroll direction setting.
+        let finger: CGFloat = e.isDirectionInvertedFromDevice ? 1 : -1
+        let k: CGFloat = trackpad ? Self.dragScale(w: w, h: h) : 24
+        lastScroll = "precise=\(trackpad) dx=\(e.scrollingDeltaX) dy=\(e.scrollingDeltaY) at=\(Int(scrollAt?.y ?? -1))"
+        if scrollAt == nil || (trackpad && e.phase.contains(.began)) {
+            if scrollAt != nil { endScroll() }
             // Well inside the screen: a drag from an edge would be Back or the notification shade (and on the cable
             // the pointer's place is only Ferry's estimate).
             scrollAt = CGPoint(x: max(w * 0.15, min(w * 0.85, px)), y: max(h * 0.2, min(h * 0.8, py)))
             touch(0, at: scrollAt)
         }
         guard var p = scrollAt else { return }
-        p.x = max(1, min(w - 2, p.x + e.scrollingDeltaX * k)); p.y = max(1, min(h - 2, p.y + e.scrollingDeltaY * k))
+        p.x = max(1, min(w - 2, p.x + finger * e.scrollingDeltaX * k)); p.y = max(1, min(h - 2, p.y + finger * e.scrollingDeltaY * k))
         scrollAt = p
         touch(1, at: p)
         scrollEnd?.invalidate()
-        scrollEnd = Timer.scheduledTimer(withTimeInterval: e.hasPreciseScrollingDeltas ? 0.12 : 0.15, repeats: false) { [weak self] _ in self?.endScroll() }
+        // A safety lift if the trackpad never says the fingers left (and the end of each mouse-wheel burst).
+        scrollEnd = Timer.scheduledTimer(withTimeInterval: trackpad ? 0.4 : 0.15, repeats: false) { [weak self] _ in self?.endScroll() }
     }
+
+    /// Phone pixels per Mac scroll point: about the same distance on the phone's glass as the fingers moved, the way the
+    /// Phone Screen window feels (a phone ~2.7 px per point there). Scales with the phone's short side, rotation included.
+    static func dragScale(w: CGFloat, h: CGFloat) -> CGFloat { max(1.5, min(4, min(w, h) / 400)) }
+
     /// Some phones ignore a USB wheel. Two real scrolls (60+ points each) that move nothing on the phone: drag instead, from then on.
     private func checkWheel(_ points: CGFloat) {
         guard !wheelWorks else { return }

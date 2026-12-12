@@ -784,6 +784,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Phone link")
         }
         fs.session = s
+        if !s.peerId.isEmpty { universal.phoneKey = s.peerId }      // the pointer speed-up learned for this phone
         let fsc = fs
         s.onMessage = { [weak self] m in
             if m["t"] as? String == "fs_r" { fsc.answer(m); return }      // straight to the waiting file browser

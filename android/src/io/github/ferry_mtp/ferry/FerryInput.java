@@ -1138,6 +1138,20 @@ public class FerryInput extends AccessibilityService {
         if (s != null) s.send(LinkService.json("uc_edge").put2("in", edgeLastIn).put2("y", edgeLastY));
     };
 
+    /** 12-12 (owner: "portrait and landscape"): the phone turned while the Mac's mouse is on it: tell the Mac the new
+     *  size, so moves, drags and scrolls keep their pace and direction instead of using the old orientation's. */
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        if (!ucOn) return;
+        h.postDelayed(() -> {
+            Point p = new Point();
+            getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p);
+            LinkService s = LinkService.instance;
+            if (s != null) s.send(LinkService.json("uc_state").put2("ok", true).put2("w", p.x).put2("h", p.y));
+            log("pointer: the phone turned, now " + p.x + "x" + p.y);
+        }, 150);
+    }
+
     private void showEdge(android.view.WindowManager wm, Point p) {
         if (edgeView != null) return;
         edgeView = new android.view.View(this);
