@@ -407,6 +407,16 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 **P1.10 Emulators: Android 13 and 14 (step 5 timer, step 3 keyring join and removal)**
 - Needs: Mac load allowed; AVDs booted with `-wipe-data`; afterwards `unpair:` and `keyring:remove:` for the emulator ids.
 - Test: box shows (13/16); keyring join one tap, removal refused ≤ 1 min (14).
+- 12-12 15:05–15:20 ✅ on 0.4.169/170. Android 14: join = one tap + Add, same number both sides, linked ~1 s after
+  Add; removal: an active link closes at once, a waiting phone is refused at its next try (52–54 s); rejoin makes a new
+  key; "Forget every Mac" (security fix 5) drops trust, no retries in 60 s. Android 13: notification box on first
+  open; join one tap, linked 1 s; auto-Allow (fix 1) pressed Ferry's own SMS box and left Camera's alone (still denied
+  after 6 s); Phone Screen with the control switch on: Start pressed, 60 fps target, Modify system settings switched on
+  by Ferry and the screen dimmed (today's universal dim works beyond the realme); log export opens with version and
+  Android header. Fixed: removed/forgot phone showed no Pair/Join section (21d3857), used code left in the box
+  (2d46d22), Phone Screen window carried over to a different phone and asked it to share (7ce86ac). Noted for P5: a new
+  phone linking while the Mac's phone-files bridge polls opens "All files access" by itself (control switch on).
+  Not run: fix 2 (install auto-press) needs an update flow on the emulator.
 
 **P1.11 Second maker and Android version: every feature once**
 - Needs: second phone. Run the FEATURES-ON-SCREEN list both ways, Wi-Fi and Bluetooth, the private network (note: before
