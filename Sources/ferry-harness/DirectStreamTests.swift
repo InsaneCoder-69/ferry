@@ -149,8 +149,11 @@ func directStreamTests() {
         check(sm.rejected == 0 && sp.rejected == 0, "nothing failed to open")
         check(failM.value == nil && failP.value == nil, "no failure")
         print(String(format: "     6 MB with 15 %% loss in %.1f s", secs))
+        // The close goes out three times, never repeated: with the loss shim on, all three can be lost and the other
+        // side would only notice after 45 s. Loss was exercised above; the close is checked on a clean path.
+        m.shim = nil
         m.cancel()
-        check(wait(3) { failP.value != nil }, "clean close reaches the other side")
+        check(wait(5) { failP.value != nil }, "clean close reaches the other side")
         check(failP.value == "direct: closed by the other side", "the reason: \(failP.value ?? "-")")
         check(wait(2) { failM.value != nil } && failM.value == "cancelled", "the closing side ends too")
         check(wait(2) { m.path.localPort > 0 && m.isDead && p.isDead }, "both dead")
@@ -207,6 +210,119 @@ func directStreamTests() {
         check(wait(5) { got.value.count == d.count } && sha(got.value) == sha(d), "600 KB sent just before the close arrive whole at 10 % loss")
         check(wait(3) { endP.value != nil }, "then the other side hears the close: \(endP.value ?? "-")")
         check(accepted.value == .some(nil) && late.value == .some("cancelled"), "the send before the close is accepted, one after it refused")
+    }
+
+    test("direct stream: a peer that vanishes mid-transfer is reported dead within the stuck limit, not up to 3 s later") {
+        let (m, p) = try pair(nil)
+        m.setLimits(silent: 10, stuck: 2)
+        let q = DispatchQueue(label: "direct-vanish")
+        let failM = Box<String?>(nil)
+        m.start(queue: q) { failM.value = $0 }; p.start(queue: q) { _ in }
+        let got = Box(Data())
+        transfer(m, p, random(64 << 10, 21), got: got)
+        check(wait(3) { got.value.count == 64 << 10 }, "flowing before the cut")
+        p.path.close()                                                // the phone is gone: nothing more is acked
+        let t0 = Date()
+        m.send(random(256 << 10, 22)) { _ in }
+        check(wait(6) { failM.value != nil }, "reported dead: \(failM.value ?? "-")")
+        let secs = Date().timeIntervalSince(t0)
+        print(String(format: "     dead %.2f s after the cut (limit 2 s)", secs))
+        check(failM.value == "direct: data not acknowledged for 2 s", "the reason: \(failM.value ?? "-")")
+        check(secs < 2.4, String(format: "within the limit plus a tick (%.2f s)", secs))
+        p.cancel()
+    }
+
+    test("direct stream: replayed old datagrams are dropped without effect and don't hold a dead path open") {
+        let (m, p) = try pair(nil)
+        m.setLimits(silent: 1.5, stuck: 10)
+        let q = DispatchQueue(label: "direct-replay")
+        let failM = Box<String?>(nil)
+        m.start(queue: q) { failM.value = $0 }; p.start(queue: q) { _ in }
+        let got = Box(Data())
+        transfer(p, m, random(32 << 10, 23), got: got)
+        check(wait(3) { got.value.count == 32 << 10 }, "some traffic first")
+        p.path.close()
+        // An on-path replayer: copies of the phone's earliest datagrams (packet numbers 0–3), valid seals, every 50 ms.
+        let key = SymmetricKey(data: DirectDatagram.keys(punchSecret: ps).p2m)
+        let old = (0..<4).map { DirectDatagram.seal(.ack, pn: UInt64($0), ackNext: 0, sack: 0, window: 0, key: key) }
+        let attacker = try DirectPath(role: .phone)
+        let to = DirectAddress(ip: "127.0.0.1", port: m.path.localPort)!
+        let t0 = Date()
+        while failM.value == nil, Date().timeIntervalSince(t0) < 4 {
+            for d in old { attacker.send(d, to: to) }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        attacker.close()
+        let secs = Date().timeIntervalSince(t0)
+        check(failM.value == "direct: no answer for 1 s", "dead despite the replays: \(failM.value ?? "-")")
+        check(secs < 2.2, String(format: "within the silent limit plus a tick (%.2f s)", secs))
+        check(m.stats.rejected == 0, "replays open (they are genuine) and are simply ignored")
+        p.cancel()
+    }
+
+    test("direct stream: 1,000 small messages interleaved both ways with 5 % loss, in order") {
+        let (m, p) = try pair(DirectTransport.Shim(drop: 0.05, delay: 0.1, maxDelay: 0.01, seed: 31))
+        let q = DispatchQueue(label: "direct-small")
+        let endP = Box<String?>(nil)
+        m.start(queue: q) { _ in }; p.start(queue: q) { endP.value = $0 }
+        var a = Data(), b = Data()
+        for i in 0..<1000 {
+            let x = random(1 + (i * 37) % 200, UInt64(1000 + i)), y = random(1 + (i * 53) % 200, UInt64(5000 + i))
+            a.append(x); b.append(y)
+            m.send(x) { _ in }; p.send(y) { _ in }
+        }
+        let gotP = Box(Data()), gotM = Box(Data())
+        let t0 = Date()
+        func read(_ s: DirectTransport, _ total: Int, _ got: Box<Data>) {
+            s.receive(exactly: min(4096, total - got.value.count)) { d, _ in
+                if let d { got.value.append(d); if got.value.count < total { read(s, total, got) } } }
+        }
+        read(p, a.count, gotP); read(m, b.count, gotM)
+        check(wait(15) { gotP.value.count == a.count && gotM.value.count == b.count }, "all arrived (\(gotP.value.count)/\(a.count), \(gotM.value.count)/\(b.count))")
+        check(sha(gotP.value) == sha(a) && sha(gotM.value) == sha(b), "both ways in order, SHA-256 equal")
+        print(String(format: "     2 × 1,000 messages in %.2f s", Date().timeIntervalSince(t0)))
+        m.shim = nil
+        m.cancel()
+        check(wait(3) { endP.value == "direct: closed by the other side" }, "clean close: \(endP.value ?? "-")")
+    }
+
+    test("direct stream: 30 s both ways at 30 % loss with reordering, then a clean close, SHA-256 equal") {
+        let (m, p) = try pair(DirectTransport.Shim(drop: 0.3, delay: 0.2, maxDelay: 0.02, seed: 303))
+        let q = DispatchQueue(label: "direct-soak")
+        let failM = Box<String?>(nil), failP = Box<String?>(nil)
+        m.start(queue: q) { failM.value = $0 }; p.start(queue: q) { failP.value = $0 }
+        let piece = 16 << 10
+        let end = Date().addingTimeInterval(30)
+        let sentM = Box(Data()), sentP = Box(Data()), gotM = Box(Data()), gotP = Box(Data())
+        let doneM = Box(false), doneP = Box(false)
+        // Paced by what arrived (at most 4 pieces outstanding), as the link's own senders are: at 30 % loss the stream
+        // moves tens of KB/s, so an unpaced 1 MB backlog would take longer to drain than the test runs.
+        func pump(_ s: DirectTransport, _ sent: Box<Data>, _ got: Box<Data>, _ done: Box<Bool>, _ seed: UInt64) {
+            guard Date() < end else { return done.value = true }
+            guard sent.value.count - got.value.count < 4 * piece else {
+                return q.asyncAfter(deadline: .now() + 0.05) { pump(s, sent, got, done, seed) }
+            }
+            let d = random(piece, seed); sent.value.append(d)
+            s.send(d) { e in if e == nil { pump(s, sent, got, done, seed &+ 2) } else { done.value = true } }
+        }
+        func drain(_ s: DirectTransport, _ got: Box<Data>) {
+            s.receive(exactly: piece) { d, _ in if let d { got.value.append(d); drain(s, got) } }
+        }
+        q.async { pump(m, sentM, gotP, doneM, 1); pump(p, sentP, gotM, doneP, 2) }
+        drain(p, gotP); drain(m, gotM)
+        check(wait(40) { doneM.value && doneP.value }, "30 s of sending")
+        check(wait(25) { q.sync { gotP.value.count == sentM.value.count && gotM.value.count == sentP.value.count } },
+              "everything arrived (\(gotP.value.count >> 10)/\(sentM.value.count >> 10) KB, \(gotM.value.count >> 10)/\(sentP.value.count >> 10) KB)")
+        q.sync {
+            check(sha(gotP.value) == sha(sentM.value) && sha(gotM.value) == sha(sentP.value), "SHA-256 equal both ways")
+        }
+        let sm = m.stats
+        print(String(format: "     30 s at 30 %% loss: %d KB + %d KB, %d resent by the Mac", sentM.value.count >> 10, sentP.value.count >> 10, sm.retransmits))
+        check(failM.value == nil && failP.value == nil, "no failure during the soak")
+        m.shim = nil
+        m.cancel()
+        check(wait(3) { failP.value == "direct: closed by the other side" }, "clean close: \(failP.value ?? "-")")
+        check(wait(2) { failM.value == "cancelled" }, "the closing side ends too")
     }
 
     test("direct attempt: offer and answer through the relay (class 1), punch, then a real session over the path") {

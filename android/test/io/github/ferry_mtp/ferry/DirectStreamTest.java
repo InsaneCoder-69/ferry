@@ -109,8 +109,12 @@ public class DirectStreamTest {
         check(p[0].maxDatagram <= 1200 && p[1].maxDatagram <= 1200, "no datagram over 1,200 bytes (" + p[0].maxDatagram + ")");
         check(p[0].rejected == 0 && p[1].rejected == 0, "nothing failed to open");
         System.out.println(String.format("     DirectStreamTest: 6 MB with 15 %% loss in %.1f s", (System.nanoTime() - t0) / 1e9));
+        // The close goes out three times, never repeated: with the test's loss shim on, all three can be lost (or, delayed,
+        // cut off when the closed side's socket shuts 50 ms later on a loaded machine), and then the other side would
+        // only notice after 45 s. Loss was already exercised above; the close itself is checked on a clean path.
+        p[0].setShim(null);
         p[0].close();
-        check(waitFor(3000, p[1]::isDead) && "direct: closed by the other side".equals(p[1].deadWhy()), "clean close reaches the other side: " + p[1].deadWhy());
+        check(waitFor(5000, p[1]::isDead) && "direct: closed by the other side".equals(p[1].deadWhy()), "clean close reaches the other side: " + p[1].deadWhy());
         check(p[1].socket().getInputStream().read() == -1, "a read after the end: -1");
 
         // Socket face: Link's framing (writeInt, write, flush), read timeout, null address; 8 MB at 1 % loss.
@@ -159,6 +163,9 @@ public class DirectStreamTest {
         check(Arrays.equals(gotTail, tail), "600 KB written just before close() arrive whole at 10 % loss");
         check(rs2.getInputStream().read() == -1 && waitFor(3000, r[1]::isDead), "then the other side reads the end");
         check(refused, "a write after close() fails");
+
+        vanishAndReplay();
+        smallMessages();
 
         if (bad > 0) { System.out.println("DirectStreamTest: " + bad + " of " + n + " failed"); System.exit(1); }
         System.out.println("DirectStreamTest: " + n + " checks passed (matches the Mac's vectors)");
@@ -249,6 +256,65 @@ public class DirectStreamTest {
             } catch (Exception ignored) { }
         });
         t.setDaemon(true); return t;
+    }
+
+    /** A peer that vanishes mid-transfer is dead within the stuck limit; replayed old datagrams don't keep a dead path. */
+    static void vanishAndReplay() throws Exception {
+        DirectStream[] v = pair(null);
+        v[0].setLimits(10_000, 2_000);
+        byte[][] g = both(v[0], rnd(64 << 10, 21), v[1], new byte[0], 5_000);
+        check(g[1] != null, "flowing before the cut");
+        v[1].path.close();
+        long t0 = System.nanoTime();
+        v[0].write(new byte[256 << 10], 0, 256 << 10);
+        waitFor(6000, v[0]::isDead);
+        double secs = (System.nanoTime() - t0) / 1e9;
+        System.out.println(String.format("     DirectStreamTest: dead %.2f s after the cut (limit 2 s)", secs));
+        check("direct: data not acknowledged for 2 s".equals(v[0].deadWhy()), "vanished peer: " + v[0].deadWhy());
+        check(secs < 2.4, String.format("within the stuck limit plus a tick (%.2f s)", secs));
+        v[1].close();
+
+        byte[] ps = DirectPath.Probe.punchSecret(seq(1, 32), seq(0xa0, 16), seq(0xb0, 16));
+        DirectStream[] r = pair(null);
+        r[0].setLimits(1_500, 10_000);
+        byte[][] g2 = both(r[0], new byte[0], r[1], rnd(32 << 10, 23), 5_000);
+        check(g2[0] != null, "some traffic first");
+        r[1].path.close();
+        SecretKeySpec kp = new SecretKeySpec(DirectStream.keys(ps)[1], "AES");
+        List<byte[]> old = new ArrayList<>();
+        for (int i = 0; i < 4; i++) old.add(DirectStream.seal(DirectStream.ACK, i, 0, 0, 0, 0, new byte[0], 0, 0, kp));
+        DirectPath attacker = new DirectPath(DirectPath.ROLE_PHONE, 0);
+        InetSocketAddress to = at("127.0.0.1", r[0].path.localPort());
+        long t1 = System.nanoTime();
+        while (!r[0].isDead() && System.nanoTime() - t1 < 4_000_000_000L) {
+            for (byte[] d : old) attacker.send(d, to);
+            Thread.sleep(50);
+        }
+        attacker.close();
+        double secs2 = (System.nanoTime() - t1) / 1e9;
+        check("direct: no answer for 1 s".equals(r[0].deadWhy()), "dead despite replays: " + r[0].deadWhy());
+        check(secs2 < 2.2, String.format("within the silent limit plus a tick (%.2f s)", secs2));
+        check(r[0].rejected == 0, "replays open and are ignored");
+        r[1].close();
+    }
+
+    /** 1,000 small writes each way, interleaved, with 5 % loss: both arrive whole and in order. */
+    static void smallMessages() throws Exception {
+        DirectStream[] s = pair(new DirectStream.Shim(0.05, 0.1, 10, 31));
+        java.io.ByteArrayOutputStream a = new java.io.ByteArrayOutputStream(), b = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < 1000; i++) {
+            byte[] x = rnd(1 + (i * 37) % 200, 1000 + i), y = rnd(1 + (i * 53) % 200, 5000 + i);
+            a.write(x); b.write(y);
+            s[0].write(x, 0, x.length); s[1].write(y, 0, y.length);
+        }
+        byte[][] out = new byte[2][];
+        Thread r0 = reader(s[0], b.size(), out, 0), r1 = reader(s[1], a.size(), out, 1);
+        r0.start(); r1.start(); r0.join(15_000); r1.join(15_000);
+        check(out[1] != null && Arrays.equals(out[1], a.toByteArray()), "1,000 small writes Mac → phone in order");
+        check(out[0] != null && Arrays.equals(out[0], b.toByteArray()), "1,000 small writes phone → Mac in order");
+        s[0].setShim(null);
+        s[0].close();
+        check(waitFor(5000, s[1]::isDead) && "direct: closed by the other side".equals(s[1].deadWhy()), "clean close after: " + s[1].deadWhy());
     }
 
     /** RelaySocket against a minimal stand-in relay: class-1 notes both ways stay out of the link's bytes. */

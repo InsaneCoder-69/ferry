@@ -34,6 +34,9 @@ final class DirectStream {
     static final int MAX_PAYLOAD = 1150, MAX_SIZE = 1200, HEADER = 9, PLAIN_HEADER = 15, TAG = 16;
     static final int SEND_CAP = 1 << 20, RCV_CAP = 2048, MAX_INFLIGHT = 1024;
     static final long KEEPALIVE_MS = 15_000, SILENT_MS = 45_000, STUCK_MS = 20_000;
+    private long silentMs = SILENT_MS, stuckMs = STUCK_MS;
+    /** Test only: shorter dead limits than the defaults above. */
+    synchronized void setLimits(long silentMs, long stuckMs) { this.silentMs = silentMs; this.stuckMs = stuckMs; }
 
     // ------------------------------------------------------------------------------------------------ datagram codec
     static final class Parsed {
@@ -236,9 +239,11 @@ final class DirectStream {
         Parsed p = open(d, d.length, rx);
         if (p == null) { rejected++; return; }
         received++;
-        lastHeard = now();
-        if (maxPn < 0 || Long.compareUnsigned(p.pn, maxPn) > 0) { maxPn = p.pn; peer = from; }
-        onAck(p);
+        // The newest authenticated datagram leads. An older packet number is a late or replayed copy: its acks still
+        // count, but it neither proves the peer alive (a replayer could hold a dead path open) nor sets the window.
+        boolean fresh = maxPn < 0 || Long.compareUnsigned(p.pn, maxPn) > 0;
+        if (fresh) { maxPn = p.pn; peer = from; lastHeard = now(); }
+        onAck(p, fresh);
         switch (p.kind) {
             case DATA: onData(p.segment, p.payload); break;
             case PING: transmit(ACK, 0, null); break;
@@ -248,9 +253,10 @@ final class DirectStream {
         fill();
     }
 
-    private void onAck(Parsed p) {
+    private void onAck(Parsed p, boolean fresh) {
         if (Integer.compareUnsigned(p.ackNext - peerAckNext, 0x8000_0000) >= 0) return;     // stale or replayed
-        peerAckNext = p.ackNext; peerWindow = p.window;
+        if (p.ackNext != peerAckNext || fresh) peerWindow = p.window;
+        peerAckNext = p.ackNext;
         long t = now();
         List<Integer> acked = new ArrayList<>();
         for (int s : inflight.keySet()) {
@@ -312,7 +318,10 @@ final class DirectStream {
 
     private void tick() {
         long t = now();
-        if (t - lastHeard > SILENT_MS * 1_000_000L) { fail("direct: no answer for " + SILENT_MS / 1000 + " s", false); return; }
+        if (t - lastHeard > silentMs * 1_000_000L) { fail("direct: no answer for " + silentMs / 1000 + " s", false); return; }
+        // Checked every tick, not only when a segment's timeout runs out (with the timeout at 3 s that came up to 3 s late).
+        for (Seg seg : inflight.values())
+            if (t - seg.firstTx > stuckMs * 1_000_000L) { fail("direct: data not acknowledged for " + stuckMs / 1000 + " s", true); return; }
         boolean timedOut = false;
         // Lost: unacked past the timeout, or a later send was acked and this one is a round trip and a quarter late.
         double late = (srtt < 0 ? rto : srtt) * 1.25 + 0.002;
@@ -320,7 +329,6 @@ final class DirectStream {
             Seg seg = e.getValue();
             double age = (t - seg.lastTx) / 1e9;
             if (age > rto) {
-                if (t - seg.firstTx > STUCK_MS * 1_000_000L) { fail("direct: data not acknowledged for " + STUCK_MS / 1000 + " s", true); return; }
                 lossEvent(seg.order); retransmit(e.getKey(), seg); timedOut = true;
             } else if (seg.order < maxAckedOrder && age > late) {
                 lossEvent(seg.order); retransmit(e.getKey(), seg);

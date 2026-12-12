@@ -62,7 +62,7 @@ extension LinkController {
         guard ended?.transportKind == "direct" else { return }
         let r = direct.standby; direct.standby = nil
         guard let r, !r.isClosed else {
-            linkLog("direct: path ended; no relay session to go back to (\(direct.standby == nil && r == nil ? "none parked" : "it closed"))")
+            linkLog("direct: path ended; no relay session to go back to (\(r == nil ? "none parked" : "it closed"))")
             return
         }
         linkLog("direct: path ended; back on the relay session")

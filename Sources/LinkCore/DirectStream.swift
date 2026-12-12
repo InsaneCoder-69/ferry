@@ -79,13 +79,21 @@ public final class DirectTransport: LinkTransport {
     static let rcvCap = 2048                      // segments this side buffers (≈ 2.3 MB)
     static let maxInflight = 1024
     public static let keepalive: TimeInterval = 15, silentLimit: TimeInterval = 45, stuckLimit: TimeInterval = 20
+    private var silentAfter = DirectTransport.silentLimit, stuckAfter = DirectTransport.stuckLimit
+    /// Test only: shorter dead limits than the defaults above.
+    public func setLimits(silent: TimeInterval, stuck: TimeInterval) { q.sync { silentAfter = silent; stuckAfter = stuck } }
 
     public let path: DirectPath
     private let tx: SymmetricKey, rx: SymmetricKey
     private let q = DispatchQueue(label: "ferry.direct.stream")
     private var peer: DirectAddress?
     /// Test only: drop and delay (reorder) datagrams this side sends, data, acks and close alike. Set before traffic.
-    public var shim: Shim? { didSet { rng = shim?.seed ?? 1 } }
+    /// (Set and read on the stream's queue, so a test may change it mid-transfer.)
+    public var shim: Shim? {
+        get { q.sync { shimV } }
+        set { q.sync { shimV = newValue; rng = newValue?.seed ?? 1 } }
+    }
+    private var shimV: Shim?
     private var rng: UInt64 = 1
     private var statsV = Stats()
     public var stats: Stats { q.sync { statsV } }
@@ -198,10 +206,10 @@ public final class DirectTransport: LinkTransport {
         lastSent = Self.now()
         statsV.sent += 1; statsV.maxDatagram = max(statsV.maxDatagram, d.count)
         guard let to = peer else { statsV.dropped += 1; return }
-        if shim != nil {
-            if rand() < shim!.drop { statsV.dropped += 1; return }
-            if rand() < shim!.delay {
-                let later = rand() * shim!.maxDelay
+        if let shim = shimV {
+            if rand() < shim.drop { statsV.dropped += 1; return }
+            if rand() < shim.delay {
+                let later = rand() * shim.maxDelay
                 q.asyncAfter(deadline: .now() + later) { [path] in path.send(d, to: to) }
                 return
             }
@@ -245,9 +253,11 @@ public final class DirectTransport: LinkTransport {
         guard deadWhy == nil else { return }
         guard let p = DirectDatagram.open(d, key: rx) else { statsV.rejected += 1; return }
         statsV.received += 1
-        lastHeard = Self.now()
-        if maxPn.map({ p.pn > $0 }) ?? true { maxPn = p.pn; peer = from }      // the newest authenticated datagram leads
-        onAck(p)
+        // The newest authenticated datagram leads. An older packet number is a late or replayed copy: its acks still
+        // count, but it neither proves the peer alive (a replayer could hold a dead path open) nor sets the window.
+        let fresh = maxPn.map({ p.pn > $0 }) ?? true
+        if fresh { maxPn = p.pn; peer = from; lastHeard = Self.now() }
+        onAck(p, fresh: fresh)
         switch p.kind {
         case .data:
             if let f = onFirstData { onFirstData = nil; DispatchQueue.global().async(execute: f) }
@@ -259,9 +269,10 @@ public final class DirectTransport: LinkTransport {
         fill()
     }
 
-    private func onAck(_ p: DirectDatagram.Parsed) {
+    private func onAck(_ p: DirectDatagram.Parsed, fresh: Bool) {
         guard p.ackNext &- peerAckNext < 0x8000_0000 else { return }          // older than what we know: stale or replayed
-        peerAckNext = p.ackNext; peerWindow = UInt32(p.window)
+        if p.ackNext != peerAckNext || fresh { peerWindow = UInt32(p.window) }
+        peerAckNext = p.ackNext
         let now = Self.now()
         var acked: [UInt32] = []
         for s in inflight.keys {
@@ -339,14 +350,17 @@ public final class DirectTransport: LinkTransport {
     private func tick() {
         guard deadWhy == nil else { return }
         let now = Self.now()
-        if now - lastHeard > Self.silentLimit { return fail("direct: no answer for \(Int(Self.silentLimit)) s", tellPeer: false) }
+        if now - lastHeard > silentAfter { return fail("direct: no answer for \(Int(silentAfter)) s", tellPeer: false) }
+        // Checked every tick, not only when a segment's timeout runs out (with the timeout at 3 s that came up to 3 s late).
+        if inflight.values.contains(where: { now - $0.firstTx > stuckAfter }) {
+            return fail("direct: data not acknowledged for \(Int(stuckAfter)) s", tellPeer: true)
+        }
         var timedOut = false
         // Lost: unacked past the timeout, or a later send was acked and this one is a round trip and a quarter late
         // (fewer than three later sends to tell, e.g. at the end of a burst).
         let late = (srtt ?? rto) * 1.25 + 0.002
         for (s, seg) in inflight {
             if now - seg.lastTx > rto {
-                if now - seg.firstTx > Self.stuckLimit { return fail("direct: data not acknowledged for \(Int(Self.stuckLimit)) s", tellPeer: true) }
                 lossEvent(seg.order); retransmit(s, seg); timedOut = true
             } else if seg.order < maxAckedOrder, now - seg.lastTx > late {
                 lossEvent(seg.order); retransmit(s, seg)
