@@ -215,7 +215,9 @@ final class LinkPhone: MTPTransport {
                 if off + UInt64(param(3)) > UInt64(FarGuard.bigFileBytes), let c = far(e.size) {
                     linkLog("phone files: refused reading past 20 MB of a \(e.size)-byte file far apart"); return err(c)
                 }
-                send(try fs.read(e.path, offset: off, length: UInt64(param(3))))
+                // 12-13: at most 8 MB per answer (the client asks 32 MB and continues from what came): every MB asked was
+                // held twice in memory, and macOS kept the freed blocks (the owner saw Ferry at 230+ MB).
+                send(try fs.read(e.path, offset: off, length: min(UInt64(param(3)), 8 << 20)))
             case OpCode.getObjectPropValue:
                 guard let e = entries[param(0)] else { return err(0x2009) }
                 guard param(1) == UInt32(PropCode.objectSize) else { return err(0xA80A) }

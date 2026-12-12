@@ -890,7 +890,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // One phone at a time (several phones per Mac is a later step). A second phone used to replace the first, which
         // then reconnected and replaced it back, every second, forever. Now the phone already here keeps the Mac and the
         // other waits its turn (its "bye" makes it retry once a minute), unless it came on the cable: plugging in is a choice.
-        if let cur = session, !cur.peerId.isEmpty, !s.peerId.isEmpty, cur.peerId != s.peerId,
+        // 12-13: the person's main phone (the last one plugged in) takes the Mac back from a phone that only got it
+        // while the main one was away (night 1: a drawer phone on Wi-Fi took it at 01:01 and would have kept the owner's
+        // phone waiting all morning). The other then waits its turn, so there is no back and forth.
+        let primary = UserDefaults.standard.string(forKey: "primaryPhone")
+        let mainBack = primary != nil && s.peerId == primary && session.map { $0.peerId != primary } ?? false
+        if mainBack, let cur = session { linkLog("phones: \(s.peerName) is the main phone; \(cur.peerName) waits its turn now") ; cur.send(["t": "bye", "why": "busy", "with": s.peerName]) }
+        if !mainBack, let cur = session, !cur.peerId.isEmpty, !s.peerId.isEmpty, cur.peerId != s.peerId,
            !(s.transportKind == "usb" && cur.transportKind != "usb") {
             if busyLogged[s.peerId].map({ Date().timeIntervalSince($0) > 600 }) ?? true {
                 busyLogged[s.peerId] = Date()
@@ -902,6 +908,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         // The phone only dials Wi-Fi when its cable link is gone, so a Wi-Fi session always wins over a stale cable one.
         if s.transportKind == "usb" {
+            if !s.peerId.isEmpty, UserDefaults.standard.string(forKey: "primaryPhone") != s.peerId {
+                UserDefaults.standard.set(s.peerId, forKey: "primaryPhone"); linkLog("phones: \(s.peerName) is the main phone (plugged in)")
+            }
             updateOverUsbAt = nil       // the cable came back by itself after an update: no re-plug needed later
             if let p = usbPending, !p.serial.isEmpty, usbSerial != p.serial { usbSerial = p.serial; linkLog("usb: remembered the phone's cable") }
             usbPending = nil; usbFails = 0
@@ -1305,6 +1314,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 catch { linkLog("file: could not name \(final) in Downloads: \(error)"); try? FileManager.default.removeItem(at: f.1); return }
             }
             linkLog("file received: \(f.1.lastPathComponent) (\(got) bytes)")
+            if got > 8 << 20 { DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { Self.giveBackMemory() } }
             if f.1.lastPathComponent.hasPrefix("ferrytest-") { let u = f.1; DispatchQueue.global().async { linkLog("test: \(u.lastPathComponent) sha256 \(Self.sha256(of: u))") } }
             if incomingPhoto.remove(id) != nil { photos?.received(f.1); return }
             post(id: "file:" + f.1.path, title: "Received from \(phoneName)", body: f.1.lastPathComponent)
@@ -1665,9 +1675,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         guard let h = try? FileHandle(forReadingFrom: u) else { return "unreadable" }
         defer { try? h.close() }
         var d = SHA256()
-        while let b = try? h.read(upToCount: 8 << 20), !b.isEmpty { d.update(data: b) }
+        while let b = autoreleasepool(invoking: { try? h.read(upToCount: 1 << 20) }), !b.isEmpty { d.update(data: b) }
+        defer { giveBackMemory() }
         return d.finalize().map { String(format: "%02x", $0) }.joined()
     }
+    /// After a big transfer: macOS keeps freed large blocks for reuse and Activity Monitor counts them as Ferry's
+    /// (12-13: 200 MB of empty 8 MB blocks after a 200 MB file). Hand them back.
+    static func giveBackMemory() { malloc_zone_pressure_relief(nil, 0) }
     /// clip: the phone puts the file on its clipboard instead of in Downloads.
     /// A send cut off by a connection change goes again (from the start) once a session is back, cable or Wi-Fi;
     /// the phone already removed the half-file. At most 3 times after the link dropped, and within 2 minutes of the cut.
@@ -1756,6 +1770,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let secs = Date().timeIntervalSince(t0)
             linkLog(String(format: "file sent: %@ %.1f MB in %.2f s (%.1f MB/s)", url.lastPathComponent,
                            Double(size) / 1e6, secs, Double(size) / 1e6 / max(secs, 0.001)))
+            if size > 8 << 20 { Self.giveBackMemory() }
         }
     }
 
@@ -2536,9 +2551,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     let t0 = Date(); var off: UInt64 = 0; var h = SHA256()
                     do {
                         while true {
-                            let d = try fsc.read(path, offset: off, length: 8 << 20)
+                            let d = try fsc.read(path, offset: off, length: 4 << 20)
                             h.update(data: d); off += UInt64(d.count)
-                            if d.count < 8 << 20 { break }
+                            if d.count < 4 << 20 { break }
                         }
                         let dt = Date().timeIntervalSince(t0)
                         linkLog(String(format: "fs get %@: %.1f MB in %.2f s (%.1f MB/s) sha256 %@", path, Double(off) / 1e6, dt,
