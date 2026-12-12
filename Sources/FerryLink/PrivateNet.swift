@@ -86,8 +86,8 @@ final class PrivateNet: NSObject {
     /// this long after "up" (defaults key privnetFirstLook, seconds, for A/B rounds).
     static var firstLookAfterUp: TimeInterval {
         let v = UserDefaults.standard.object(forKey: "privnetFirstLook") as? Double
-        return v ?? 3
-    }
+        return v ?? 2           // P1.5 12-12 A/B on the realme: 3 s never missed but median 8.05 s; 1 s and 2 s median 7.3 s,
+    }                           // one miss in 6 each (worst 14.0 / 13.7 s, bar 15 s)
     func handle(_ msg: [String: Any]) {
         switch msg["t"] as? String {
         case "privnet_state":
