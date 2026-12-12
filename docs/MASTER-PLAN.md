@@ -386,6 +386,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - 12-12 correction (re-check of the day's log): the realme DID flip to "optimised" after each update (04:43, 07:15,
   07:37, 07:45); Ferry put it back by itself at the next unlock, 2–4 min later ("background run allowed again"). In that
   window push wakes were slow (relay rounds at 07:46/07:47: 32 s and 60 s). 🟡 heals, but each update opens a gap.
+- 12-12 afternoon: still flips after every update (16 times today; back 10 s to 13 min later, seen only at the next
+  unlock or session). 0.4.181: while flipped, the phone looks again every 30 s for 15 min and logs the real gap, so
+  the Mac's line clears as soon as Android restores it. Left: the gap numbers; whether Ferry can shorten it (it can't
+  set the mode itself, only ask).
 **P1.7 Phone Screen on a locked phone, PIN typed on the Mac (1.3)** — ✅ 12-12 (one minor bug open, below)
 - Needs: owner break A; the owner types their own PIN on the Mac.
 - Test: unlock works, the phone's screen stays dark, relocks when the window closes.
@@ -639,6 +643,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   12:06 UTC), a relay relink right after a cut got "bad hello" on the Mac and "short frame" on the phone, costing
   13–20 s. Likely the relay's held frames of the old session reaching the new one (hold.js keeps them for a
   reconnecting side). Affects plain relay relinks too (P3.4), not only direct.
+  🟡 Fixed in 4cb12f4 (Mac) + 85db45b/4d28d6f (phone, 0.4.180–181): both sides skip frames before the other's handshake
+  frame (≤ 1000, logged once), on the relay and the cable; a handshake frame on the phone's old relay session ends it
+  as "the Mac started a new relay session". Harness and host tests fail without the fix. Left: see it live (a `door:`
+  cut while on the relay → "skipping a leftover frame", relink time).
   Left: more networks and carriers (success rate per network); the decisions in
   docs/P3.5-DIRECT.md (keep the relay parked, retry rule, timeouts, big files and Phone Screen over direct).
 
