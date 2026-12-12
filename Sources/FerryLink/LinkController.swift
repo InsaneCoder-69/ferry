@@ -2255,6 +2255,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog(secs > 0 ? "test: link door closed for \(Int(secs)) s (Wi-Fi and cable refused; Bluetooth only)" : "test: link door open")
                 if secs > 0, let s = session { s.close("test: link door closed") }
             }
+            else if c == "direct:on" || c == "direct:off" {      // P3.5 test: both switches, the phone's over the link
+                let on = c == "direct:on"
+                UserDefaults.standard.set(on, forKey: "directPath")
+                session?.send(["t": "direct_switch", "on": on])
+                linkLog("test: direct path switch \(on ? "on" : "off") (Mac\(session == nil ? "; no phone linked" : " and phone"))")
+            }
             else if c.hasPrefix("solo:") {
                 let id = String(c.dropFirst(5)); soloPhone = id == "off" ? nil : id
                 linkLog("solo: \(soloPhone ?? "off"); paired: " + store.pairs.map { "\($0.key)=\($0.value["name"] ?? "")" }.joined(separator: ", "))

@@ -1238,6 +1238,13 @@ public class LinkService extends Service implements Link.Listener {
             case "tether": { boolean on = m.optBoolean("on", true); main.post(() -> FerryInput.usbTether(this, on)); break; }
             case "input_setup": main.post(this::openInputSetup); break;
             case "battery_setup": main.post(this::openBatterySetup); break;
+            case "direct_switch": {                     // P3.5 test switch, from the Mac's test hook
+                boolean on = m.optBoolean("on", false);
+                prefs(this).edit().putBoolean("directPath", on).apply();
+                FerryInput.log("direct: switch " + (on ? "on" : "off") + " (asked by the Mac)");
+                sendInfo();
+                break;
+            }
             // 12-12 (owner): ✕ on the Mac ends everything, the phone's "sharing" dot included.
             case "mirror_stop": macWantsMirror = false; main.post(() -> { MirrorService.stop("closed on the Mac"); relockIfMacUnlocked("Mac closed the phone screen"); }); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
