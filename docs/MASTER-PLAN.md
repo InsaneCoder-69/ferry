@@ -822,6 +822,8 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 **P5.5 Instant feel**
 - Bars: notch island hover ≤ 100 ms, menus ≤ 100 ms, Phone Screen first frame ≤ 1 s (start note before that).
 - How: time with the Mac's own logs and `ferry-uitest` (off-screen). If slow: profile before changing.
+- 12-12 (hook `uitime`, live app, realme linked): menu rebuild median 21 ms, max 41 ms; Ferry window refresh median
+  14 ms — both ✅ under 100 ms. Left: island hover, Phone Screen first frame (needs a share on the phone).
 
 **P5.6 Accessibility and screen sizes** — 🟡 12-12: VoiceOver labels (Ferry window tiles, main window, transfer bar,
   notch island as a progress indicator), TalkBack descriptions and headings on the phone, dark-mode colour fixes, every
