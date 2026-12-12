@@ -138,8 +138,10 @@ final class Link {
             if (first == REOPENED) { resend = true; continue; }
             // Over the relay, frames the Mac sent on our old session were held for our next socket and come first
             // (12-12: "short frame", 13–20 s to relink, 4 times). They can't be the reply: skip them, at most 1000.
-            if (viaRelay && skipLeftover(first, skipped)) {
-                if (skipped++ == 0) FerryInput.log("relay: skipping a leftover frame before the Mac's reply");
+            // The cable too (12-12 18:04, after an update: the new copy read the Mac's old sealed frame as its reply,
+            // "JSONException"): there a REOPENED from the Mac still re-sends the hello.
+            if ((viaRelay || usb != null) && skipLeftover(first, skipped)) {
+                if (skipped++ == 0) FerryInput.log((viaRelay ? "relay" : "usb") + ": skipping a leftover frame before the Mac's reply");
                 continue;
             }
             break;

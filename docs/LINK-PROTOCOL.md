@@ -17,7 +17,7 @@ The Mac drops any connection that has not finished the handshake within 10 secon
 **Leftover frames before the hello.** After a cut, the tail of the old session can arrive ahead of the new handshake (on the cable it was in flight; on the relay it was held for the next socket, see Relay frames below). Each side skips such frames instead of failing, at most 1,000 per handshake and never after it:
 
 - **Mac, cable and relay:** a frame that is not a hello is skipped and logged once (`<kind>: skipping a leftover frame before the phone's hello`). On the cable the Mac also looks for the hello's shape byte by byte when the length is impossible.
-- **Phone, relay only:** a frame that is not a plain JSON object with `err`, or with `ek` and `auth`, is skipped and logged once (`relay: skipping a leftover frame before the Mac's reply`). Sealed frames start with a counter nonce, never `{`. The phone's cable and Wi-Fi paths are unchanged.
+- **Phone, cable and relay:** a frame that is not a plain JSON object with `err`, or with `ek` and `auth`, is skipped and logged once (`relay:` or `usb: skipping a leftover frame before the Mac's reply`). Sealed frames start with a counter nonce, never `{`. The phone's cable and Wi-Fi paths are unchanged.
 - **Phone, on its old relay session:** a plain handshake frame there (the Mac's answer to a newer hello, or its refusal) ends that session with "the Mac started a new relay session", not a cipher error.
 
 **Masked keys in pair mode.** The `ek` fields carry X25519 ephemeral public keys. In resume mode they are sent as they are. In pair mode each side masks its key with a pad derived from the code, as in EKE:
