@@ -89,7 +89,7 @@ public class MirrorService extends Service {
             holdScreen();
         } catch (Exception e) {
             Log.w(TAG, "mirror: start failed", e);
-            stopReason = "could not start: " + e.getMessage();
+            stopReason = "the phone couldn't start sharing its screen; try again";
             stopSelf();
         }
         return START_NOT_STICKY;
@@ -169,7 +169,7 @@ public class MirrorService extends Service {
                     .put2("ctl", FerryInput.on()));
         } catch (Exception e) {
             Log.w(TAG, "mirror: encoder failed", e);
-            stopReason = "encoder failed: " + e.getMessage();
+            stopReason = "the phone's video stopped; try again";
             stopSelf();
         }
     }

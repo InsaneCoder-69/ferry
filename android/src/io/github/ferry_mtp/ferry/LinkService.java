@@ -501,7 +501,7 @@ public class LinkService extends Service implements Link.Listener {
             session(l);
         } catch (Exception e) {
             Log.w(TAG, "pairing failed", e);
-            setStatus("Pairing didn't finish (" + e.getMessage() + "). Check the code shown on the Mac, then try again.");
+            setStatus("Pairing didn't finish. Check that the code matches the one on the Mac and that both are on the same Wi-Fi, then try again.");
             l.close();
         }
         worker.post(this::connectLoop);
@@ -1920,7 +1920,7 @@ public class LinkService extends Service implements Link.Listener {
             return;
         }
         if (to.trim().isEmpty() || text.isEmpty()) {
-            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "Number or message is empty"));
+            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "Add a number and a message, then send again"));
             return;
         }
         android.telephony.SmsManager sm = smsFor(sim);
@@ -1944,7 +1944,8 @@ public class LinkService extends Service implements Link.Listener {
         try { sm.sendMultipartTextMessage(to.trim(), null, parts, sent, null); Log.i(TAG, "sms: sending " + parts.size() + " part(s)"); }
         catch (Exception e) {
             unregisterReceiver(r);
-            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "The phone couldn't send it (" + e.getMessage() + "): send it again from the phone's Messages app"));
+            send(json("sms_result").put2("id", id).put2("ok", false).put2("error", "The phone couldn't send it. Send it again from the phone's Messages app"));
+            Log.w(TAG, "sms: send failed", e);
         }
     }
 

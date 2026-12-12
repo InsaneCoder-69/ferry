@@ -1417,7 +1417,7 @@ public class FerryInput extends AccessibilityService {
         if (root == null) {
             if (attempt < 3) { swipeUp(); h.postDelayed(() -> enterCode(code, attempt + 1), 800); return; }
             log("unlock: no keypad on the lock screen; " + shape());
-            sendUnlock(false, "Couldn't find the phone's keypad");
+            sendUnlock(false, "Couldn't find the phone's keypad. Unlock the phone by hand once, then try again.");
             return;
         }
         if (pw != null && !code.chars().allMatch(Character::isDigit) || pw != null && key(root, "5") == null) {
@@ -1432,7 +1432,7 @@ public class FerryInput extends AccessibilityService {
         final AccessibilityNodeInfo pad = root;
         for (int i = 0; i < code.length(); i++) {
             String d = String.valueOf(code.charAt(i));
-            if (key(pad, d) == null) { log("unlock: the keypad has no key for one of the characters; " + shape()); sendUnlock(false, "The phone's keypad doesn't match"); return; }
+            if (key(pad, d) == null) { log("unlock: the keypad has no key for one of the characters; " + shape()); sendUnlock(false, "The phone's keypad doesn't match. Unlock the phone by hand this time."); return; }
         }
         typeKeys(pad, code, 0);
     }
@@ -1463,7 +1463,7 @@ public class FerryInput extends AccessibilityService {
         if (!locked) LinkService.relockWhenDone = true;     // the Mac unlocked it: lock it again when the Mac is done
         log("unlock: " + (locked ? "still locked" : "unlocked"));
         if (locked) MirrorService.restoreBrightness(this);
-        sendUnlock(!locked, locked ? "Wrong PIN or password?" : "");
+        sendUnlock(!locked, locked ? "Wrong PIN or password? Check it and try again." : "");
         // P1.7 12-12: unlocked by the Mac's PIN box: start sharing here too (the unlock broadcast didn't on ColorOS).
         LinkService s = LinkService.instance;
         if (!locked && s != null && LinkService.macWantsMirror && MirrorService.instance == null) {
