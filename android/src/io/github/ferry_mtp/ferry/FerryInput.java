@@ -1411,6 +1411,12 @@ public class FerryInput extends AccessibilityService {
         log("unlock: " + (locked ? "still locked" : "unlocked"));
         if (locked) MirrorService.restoreBrightness(this);
         sendUnlock(!locked, locked ? "Wrong PIN or password?" : "");
+        // P1.7 12-12: unlocked by the Mac's PIN box: start sharing here too (the unlock broadcast didn't on ColorOS).
+        LinkService s = LinkService.instance;
+        if (!locked && s != null && LinkService.macWantsMirror && MirrorService.instance == null) {
+            log("mirror: unlocked from the Mac, sharing the screen");
+            h.postDelayed(() -> { if (LinkService.macWantsMirror && MirrorService.instance == null) s.askMirror(); }, 400);
+        }
     }
 
     private static void sendUnlock(boolean ok, String why) {

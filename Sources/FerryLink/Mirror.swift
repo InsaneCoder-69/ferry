@@ -277,7 +277,18 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
 
     func unlockResult(_ m: [String: Any]) {
         pinField.isEnabled = true; lockButton.isEnabled = true
-        if m["ok"] as? Bool == true { showLockPanel(false); return }
+        if m["ok"] as? Bool == true {
+            showLockPanel(false)
+            // P1.7 12-12: the phone unlocked but its "share again after the unlock" never ran, so the window stayed
+            // empty while touches worked. If no picture arrives within 3 s, ask for the screen again.
+            let before = framesShown
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, self.window != nil, self.framesShown == before else { return }
+                linkLog("mirror: no picture 3 s after the unlock; asking the phone again")
+                self.send(["t": "mirror_start"])
+            }
+            return
+        }
         lockLabel.stringValue = (m["why"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Still locked. Try again."
         window?.makeFirstResponder(pinField)
     }
