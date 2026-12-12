@@ -615,6 +615,16 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   punch on loopback IPv4/IPv6 won in 0–3 ms). Design and wiring steps: docs/P3.5-DIRECT.md. Left: relay frames need
   their class (today all class 2) before offers can ride them; the phone's STUN name lookup; the reliable sealed stream
   over the socket; wiring in LinkController / LinkService; then the real-network test above.
+- 12-12 🟡 part 2 built (649534d, off by default: Mac UserDefaults / phone pref `directPath`; test hook `direct:on|off`
+  sets both): class-1 relay notes for offer/answer, the phone's STUN lookup, a reliable sealed UDP stream (SACK, loss
+  detection, AIMD, keepalive), and the wiring (a direct session parks the relay one as its fallback). Loopback: harness
+  1101 checks, DirectStreamTest 56, Swift↔Java 5 MB each way at 10 % loss, hashes equal.
+  Live on the realme (0.4.176, home network, nearby link closed by `door:`; relay = the real Worker): direct path up in
+  1.1–2.0 s after the relay link, 3/3; round trips 13–115 ms (relay: 0.7–1.8 s). Fallback when the direct path ends:
+  first try the phone went back to the relay and the Mac didn't (its close handler lost the session, also breaking the
+  cable-drop Wi-Fi wake since who knows when); fixed (9877f1a), then both sides back on the relay in < 1 s.
+  Left: the real-network test (phone on mobile data, Mac at home), success rate per network; the decisions in
+  docs/P3.5-DIRECT.md (keep the relay parked, retry rule, timeouts, big files and Phone Screen over direct).
 
 **P3.6 Phones without Play services** (4 h) — 🟡 built 12-11/12 night: UnifiedPushReceiver (no library, token-checked,
   https endpoints only) in both builds. Left: emulator test with a distributor app (needs a download: owner OK), the
