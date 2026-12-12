@@ -132,6 +132,7 @@ public enum MTPError: Error, CustomStringConvertible, Equatable {
         case 0x2019: return "The phone is busy. Wait a moment, then try again."
         case 0x2009, 0x201A: return "That item changed on the phone. Refresh the list, then try again."
         case 0x2007, 0x201F: return "The transfer was cut off. Try again."
+        case 0x2005, 0x2006, 0x201D: return "This phone doesn't support that. Try copying the file another way, such as Send to Phone."
         case 0xA809: return "That file is too big for the phone's storage. Free some space or send a smaller file."
         default: return "The phone couldn't do that. Unlock it and try again; if it keeps happening, unplug the cable and plug it back in."
         }

@@ -123,6 +123,18 @@ func root() -> FolderRef { FolderRef(storage: S, handle: MTPSession.root) }
 
 // MARK: - Device states
 
+test("MTP refusals: every advice line is plain words (no \"error\"); unsupported and bad-parameter codes say so") {
+    let codes: [UInt16] = Array(0x2000...0x2020) + Array(0xA800...0xA80F) + [0xFFFF]
+    for c in codes {
+        let a = MTPError.advice(c)
+        check(!a.isEmpty && !a.lowercased().contains("error"), String(format: "0x%04X: %@", c, a))
+    }
+    for c: UInt16 in [0x2005, 0x2006, 0x201D] {
+        check(MTPError.advice(c).hasPrefix("This phone doesn't support that."), String(format: "0x%04X has its own words", c))
+    }
+    check(MTPError.advice(0x2002) == MTPError.advice(0xFFFF), "the rest keep the default")
+}
+
 test("connects and shows storages") {
     let (c, _) = ready()
     check(c.state == .ready("Pixel Fake"), "ready")

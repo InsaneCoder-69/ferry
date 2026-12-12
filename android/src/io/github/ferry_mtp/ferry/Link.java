@@ -123,19 +123,17 @@ final class Link {
                 .put("ek", Base64.encodeToString(code != null ? LinkCrypto.mask(ekPhone, code, "pw-p2m") : ekPhone, Base64.NO_WRAP))
                 .toString().getBytes(StandardCharsets.UTF_8);
         byte[] first;
-        int restarts = 0, skipped = 0;
-        long sentAt = 0;
-        boolean resend = true;
+        int skipped = 0;
+        // A burst of zero frames (the Mac clearing a stale session) is one reopen: re-send at most every 300 ms. A reopen
+        // inside those 300 ms re-sends when they end, from a timer: the cable read has no timeout, so waiting for the
+        // next frame there left the Mac waiting for a hello until its own 1.5 s check.
+        HelloResend hr = new HelloResend(300, () -> writeFrame(helloBytes));
+        try {
         while (true) {
-            // A burst of zero frames (the Mac clearing a stale session) is one reopen: re-send at most every 300 ms.
-            long now = android.os.SystemClock.elapsedRealtime();
-            if (resend && now - sentAt >= 300) {
-                if (++restarts > 8) throw new IOException("the Mac keeps reopening the cable");
-                writeFrame(helloBytes); sentAt = now; resend = false;
-            }
+            if (hr.sendIfDue(android.os.SystemClock.elapsedRealtime()) > 8) throw new IOException("the Mac keeps reopening the cable");
             if (sock != null) sock.setSoTimeout(helloWaitMs);
-            first = readFrame();
-            if (first == REOPENED) { resend = true; continue; }
+            first = readHandshakeFrame();
+            if (first == REOPENED) { hr.reopened(android.os.SystemClock.elapsedRealtime()); continue; }
             // Over the relay, frames the Mac sent on our old session were held for our next socket and come first
             // (12-12: "short frame", 13–20 s to relink, 4 times). They can't be the reply: skip them, at most 1000.
             // The cable too (12-12 18:04, after an update: the new copy read the Mac's old sealed frame as its reply,
@@ -146,6 +144,7 @@ final class Link {
             }
             break;
         }
+        } finally { hr.stop(); }
         JSONObject r = new JSONObject(new String(first, StandardCharsets.UTF_8));
         if (r.has("err")) throw new Exception(r.getString("err"));
         byte[] ekMac = Base64.decode(r.getString("ek"), Base64.DEFAULT);
@@ -312,6 +311,85 @@ final class Link {
         if (f == null || f.length < 2 || f[0] != '{' || f[f.length - 1] != '}') return false;
         String s = new String(f, StandardCharsets.UTF_8);
         return s.contains("\"err\"") || (s.contains("\"ek\"") && s.contains("\"auth\""));
+    }
+
+    /**
+     * When to (re)send the hello: at once, then after each reopen, at most once per {@code gapMs}. A reopen inside the
+     * gap schedules one re-send at its end (more reopens meanwhile join it), so a read that has no timeout can't leave
+     * the hello unsent. Sends are counted (the caller gives up after 8). Pure java.* (host-tested in LeftoverFrameTest).
+     */
+    static final class HelloResend {
+        interface Sender { void send() throws IOException; }
+        private final long gapMs; private final Sender sender;
+        private long sentAt = Long.MIN_VALUE / 2; private boolean pending = true, timerArmed, stopped; private int sends;
+        HelloResend(long gapMs, Sender sender) { this.gapMs = gapMs; this.sender = sender; }
+
+        /** Sends if a send is pending and the gap has passed; returns the number of sends so far. */
+        synchronized int sendIfDue(long now) throws IOException {
+            if (pending && !stopped && now - sentAt >= gapMs) {
+                if (sends >= 8) return sends + 1;            // the 9th would be one too many: the caller gives up
+                pending = false; sentAt = now; sends++;
+                sender.send();
+            }
+            return sends;
+        }
+
+        /** The Mac reopened its end: re-send now if the gap allows (the caller's next sendIfDue), else at its end. */
+        synchronized void reopened(long now) {
+            pending = true;
+            long wait = sentAt + gapMs - now;
+            if (wait <= 0 || timerArmed || stopped) return;
+            timerArmed = true;
+            Thread t = new Thread(() -> {
+                try { Thread.sleep(wait); } catch (InterruptedException e) { return; }
+                synchronized (this) {
+                    timerArmed = false;
+                    try { sendIfDue(sentAt + gapMs); } catch (IOException ignored) { }   // a failed write shows up on the read
+                }
+            }, "ferry-hello-resend");
+            t.setDaemon(true); t.start();
+        }
+
+        synchronized int sends() { return sends; }
+        synchronized void stop() { stopped = true; }
+    }
+
+    /**
+     * readFrame for the handshake. On the cable an impossible length here is the misaligned tail of the Mac's old
+     * session (cut mid-frame): look for the reply's start byte by byte, as the Mac does for our hello, instead of failing.
+     */
+    private byte[] readHandshakeFrame() throws IOException {
+        if (usb == null) return readFrame();
+        int n = in.readInt();
+        if (n == 0) return REOPENED;
+        if (n > 0 && n <= (2 << 20)) { byte[] b = new byte[n]; in.readFully(b); lastRx = android.os.SystemClock.elapsedRealtime(); return b; }
+        FerryInput.log("usb: leftover bytes from the Mac's previous session; looking for its reply");
+        byte[] b = resyncFrame(in, n, 64 << 10);
+        lastRx = android.os.SystemClock.elapsedRealtime();
+        return b;
+    }
+
+    /**
+     * After an impossible length {@code badLen} (its 4 bytes already read): slide forward one byte at a time until a
+     * plausible frame start, a length of 8 to 8192 followed by <code>{"</code>, and return that frame's body. Gives up
+     * with "bad length" after {@code maxScan} bytes. Pure (host-tested in LeftoverFrameTest).
+     */
+    static byte[] resyncFrame(DataInputStream in, int badLen, int maxScan) throws IOException {
+        byte[] w = ByteBuffer.allocate(6).putInt(badLen).array();
+        int have = 4, scanned = 0;
+        while (true) {
+            while (have < 6) { w[have++] = in.readByte(); }
+            int n = ByteBuffer.wrap(w, 0, 4).getInt();
+            if (n >= 8 && n <= 8192 && w[4] == '{' && w[5] == '"') {
+                byte[] body = new byte[n];
+                body[0] = '{'; body[1] = '"';
+                in.readFully(body, 2, n - 2);
+                return body;
+            }
+            if (++scanned > maxScan) throw new IOException("bad length " + badLen + " (no frame in " + maxScan + " bytes)");
+            System.arraycopy(w, 1, w, 0, 5);
+            have = 5;
+        }
     }
 
     private byte[] readFrame() throws IOException {
