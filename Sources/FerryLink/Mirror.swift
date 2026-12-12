@@ -143,8 +143,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     /// The phone is waiting for the person (a notification or Android's share box): keep that note, not "Starting…".
     private var waitsForTap = false
     private var startLabel: NSTextField?
-    func startNote(_ title: String, detail: String = "Android starts a fresh screen share every time Phone Screen opens. Ferry accepts it for you; the picture appears in a moment.") {
-        guard framesShown == 0 else { return }
+    func startNote(_ title: String, detail: String = "Android starts a fresh screen share every time Phone Screen opens. Ferry accepts it for you; the picture appears in a moment.", force: Bool = false) {
+        guard framesShown == 0 || force else { return }
         if let l = startLabel { l.attributedStringValue = Self.noteText(title, detail); return }
         let p = NSVisualEffectView()
         p.material = .hudWindow; p.blendingMode = .withinWindow; p.state = .active
@@ -163,6 +163,13 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         view.addSubview(p)
         NSLayoutConstraint.activate([p.centerXAnchor.constraint(equalTo: view.centerXAnchor), p.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
         startPanel = p; startLabel = label
+    }
+    /// P3.4: the stream is held while far apart: the last picture goes and the window says why (the next frame, on a
+    /// link that allows it, removes the note).
+    func holdNote(_ title: String, detail: String) {
+        phoneState(["state": "off", "reason": "waits until you're near"])
+        waitsForTap = false
+        startNote(title, detail: detail, force: true)
     }
     private func endStartNote() { startPanel?.removeFromSuperview(); startPanel = nil; startLabel = nil }
     private static func noteText(_ title: String, _ detail: String) -> NSAttributedString {

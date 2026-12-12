@@ -69,6 +69,16 @@ public final class TransferBoard {
         }
     }
 
+    /// P3.4: one line in Ferry's transfer bar for something that did not start (a big file held while far apart).
+    /// Only while no transfer runs: a running batch keeps its progress (the notification still says it).
+    var hubNotice: ((String) -> Void)?
+    func notice(_ title: String) {
+        q.async {
+            guard self.items.isEmpty else { return }
+            DispatchQueue.main.async { self.hubNotice?(title) }
+        }
+    }
+
     // MARK: -
 
     private func push(force: Bool) {

@@ -649,6 +649,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var relayWait: RelayTransport?
     /// P3.5: the direct-path draft's state (DirectWiring.swift); does nothing unless "directPath" is on.
     var direct = DirectWiring()
+    /// P3.4: Phone Screen and big files held while far apart (FarGuardWiring.swift).
+    var far = FarHold()
     /// Every 20 s (with the wake timer): no link and a relay set → keep one room open for the last phone. The phone
     /// tries the relay only after its nearby tries fail, and a nearby link replaces a relay session at once.
     func relayTick() {
@@ -717,7 +719,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if let v, let u = URL(string: v), RelayTransport.allowed(u) { d.set(u.absoluteString, forKey: "relayURL") } else { d.removeObject(forKey: "relayURL") }
         relayWait?.cancel(); relayWait = nil
         linkLog("relay: " + (relayBase == nil ? "off" : "set (\(relayBase!.scheme ?? "?"))"))
-        session?.send(["t": "relay", "url": relayBase?.absoluteString ?? ""])
+        session?.send(relayMessage())
         relayTick(); rebuildMenu()
     }
     @objc func askRelay() {
@@ -774,7 +776,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         session = s
         if s.transportKind != "direct" { direct.phoneWelcomes = false; direct.gap = 60 }    // P3.5: its info says again
         if s.transportKind != "relay", let w = relayWait { w.cancel(); relayWait = nil }
-        s.send(["t": "relay", "url": relayBase?.absoluteString ?? ""])
+        s.send(relayMessage())
         macBeacon.setLinkUp(true)
         phoneName = s.peerName
         family.sessionStarted(s)
@@ -803,7 +805,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         s.onVideo = { [weak self] flags, data, age in
             let arrived = CACurrentMediaTime()
             DispatchQueue.main.async {
-                if flags & 4 == 0 { self?.mirror?.video(flags: flags, data: data, age: age, arrived: arrived) }
+                if flags & 4 == 0, self?.far.mirrorHeld != true { self?.mirror?.video(flags: flags, data: data, age: age, arrived: arrived) }     // P3.4: held: a late frame keeps the note
             }
         }
         privnet.attached(s)
@@ -813,10 +815,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if let p = mirrorPhone, !p.isEmpty, !s.peerId.isEmpty, p != s.peerId {
                 linkLog("mirror: the window was for another phone; closed instead of asking \(s.peerName) to share")
                 m.close()
-            } else { s.send(MirrorWindowController.startMessage()) }
+            } else if farMirrorMayStart(m, on: s, stopIfLive: true) { s.send(MirrorWindowController.startMessage()) }     // P3.4: not far apart
         }
         if lockWhenAway { startPresence(s) }
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
+        farSendHeld()                               // P3.4: big files held while far apart go once the link allows them
         // A copy sent on a link that was then replaced (cable ↔ Wi-Fi) closes without onClose's resend: send it again here.
         if clipWaiting == nil, let t = clipUnconfirmed, -clipUnconfirmedAt.timeIntervalSinceNow < 60 { clipWaiting = t; clipUnconfirmed = nil }
         if let t = clipWaiting, NSPasteboard.general.string(forType: .string) == t {
@@ -1529,6 +1532,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     func send(file url: URL, clip: Bool, lane useLane: Bool = true, tries: Int = 0, moves: Int = 0, rid ridIn: String? = nil) {
         let rid = ridIn ?? UUID().uuidString.lowercased()
+        // P3.4: far apart, files over 20 MB wait for a link that allows them (re-sends too: a cut big send must not
+        // continue over the relay).
+        if let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
+           farHoldFile(url, clip: clip, size: sz) { return }
         // Step 4: no shared Wi-Fi and a big file: over the phone's private network (the re-sends and the fast lane's
         // fallback pass lane: false and never start a round).
         if !clip, useLane, let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
@@ -1617,8 +1624,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     @objc func openMirror() {
         if let m = mirror { m.show(); return }
         let m = MirrorWindowController(phoneName: phoneName.isEmpty ? "Phone" : phoneName, hid: hid,
-                                       send: { [weak self] msg in self?.session?.send(msg) },
-                                       onClosed: { [weak self] in self?.mirror = nil })
+                                       send: { [weak self] msg in
+                                           if self?.far.mirrorHeld == true, msg["t"] as? String == "mirror_start" { return }    // P3.4
+                                           self?.session?.send(msg) },
+                                       onClosed: { [weak self] in self?.mirror = nil; self?.far.mirrorHeld = false })
         mirror = m
         mirrorPhone = session?.peerId
         m.usbHidAllowed = { [weak self] in guard let self else { return false }; return self.usbLinkOn && !self.phoneInput }
@@ -1633,6 +1642,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             m.startNote("Reaching your phone directly…", detail: "There is no Wi-Fi you both share, so your Mac joins the phone's own network for Phone Screen. Its usual Wi-Fi comes back when you close this.")
             return linkLog("mirror: waiting for the phone's private network")
         }
+        if !farMirrorMayStart(m, on: session, stopIfLive: false) { return }        // P3.4: far apart, the window says why
         linkLog("mirror: over \(overUsb ? "the cable" : "Wi-Fi") (phone control \(phoneInput ? "on" : "off"))")
         session?.send(MirrorWindowController.startMessage())
         session?.matchClocks()
@@ -2755,7 +2765,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         switch s.transportKind {
         case "usb": return "Connected by cable"
         case "relay": return "Connected far apart, through the relay (Phone Screen and big files wait until you're near)"
-        case "direct": return "Connected far apart, directly (Phone Screen and big files wait until you're near)"
+        case "direct": return bigOverData ? "Connected far apart, directly (Phone Screen and big files use the phone's mobile data)"
+                                          : "Connected far apart, directly (Phone Screen and big files wait until you're near)"
         default: return privnet.isPrivate(s.peerHost) ? "Connected over the phone's own network (this Mac's Wi-Fi is set aside while it lasts)"
                                                       : "Connected over Wi-Fi"
         }
@@ -2870,6 +2881,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         ri.state = relayBase == nil ? .off : .on
         ri.toolTip = "Copies, notifications and texts when the phone is away from this Mac's Wi-Fi (through a relay you choose)."
         m.addItem(ri)
+        if relayBase != nil { farMenuItems().forEach(m.addItem) }         // P3.4 / P3.5 opt-in, with its data cost
         let l = NSMenuItem(title: "Lock Mac When Phone Leaves", action: #selector(toggleLock), keyEquivalent: ""); l.target = self
         l.state = lockWhenAway ? .on : .off; m.addItem(l)
         let q = NSMenuItem(title: "Receive with Quick Share", action: #selector(toggleQuickShare), keyEquivalent: ""); q.target = self

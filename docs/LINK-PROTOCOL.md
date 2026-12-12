@@ -89,6 +89,7 @@ The plaintext's first byte is its type:
 | `reply` | Mac→phone | `key`, `text` |
 | `dismiss` | Mac→phone | `key` |
 | `ring` | Mac→phone | |
+| `relay` | Mac→phone | `url` (the Mac's relay; "" = far apart off), `bigOverData` (bool, P3.4: the Mac's opt-in "Phone Screen and Big Files over Mobile Data"; absent = false). Sent on every session and when either changes |
 | `file` | both | `id`, `name`, `size`, `clip`; from 0.4.146 also `rid` (resume id, same for every try) and `from` (start offset); then 0x02 chunks |
 | `file_end` | both | `id` |
 | `file_q` | both | `rid`: how much of this resumable send already arrived (P4.4, 0.4.146) |

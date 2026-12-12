@@ -89,6 +89,8 @@ T="$W/classes:$W/test"
 java -cp "$T" io.github.ferry_mtp.ferry.MacTokenTest
 java -cp "$T" io.github.ferry_mtp.ferry.BleWireTest
 java -cp "$T" io.github.ferry_mtp.ferry.PrivNetRulesTest
+# P3.4/P3.5: Phone Screen and big files far apart (same table as ferry-harness farGuardTests).
+java -cp "$T" io.github.ferry_mtp.ferry.FarGuardTest
 # Same for the device keyring: pair secrets, join numbers and list text match the Mac's (ferry-harness vectors).
 java -cp "$T" io.github.ferry_mtp.ferry.KeyringTest
 # The bug-report log export removes the same personal fields as the Mac's (LogRedact vectors).

@@ -1,0 +1,91 @@
+import AppKit
+import LinkCore
+
+/// P3.4 / P3.5: Phone Screen and files over 20 MB stay on local links; far apart only over a direct path with the
+/// opt-in on; never the relay (the decisions are FarGuard's, in LinkCore). What is held here goes by itself once a
+/// link allows it: the Phone Screen window starts its stream, and waiting files are sent.
+final class FarHold {
+    /// Files to the phone held until a link allows them (sent in this order; each file once).
+    var files: [URL] = []
+    /// The Phone Screen window is open but its stream is held.
+    var mirrorHeld = false
+}
+
+extension LinkController {
+    var bigOverData: Bool { UserDefaults.standard.bool(forKey: FarGuard.defaultsKey) }
+
+    /// The `relay` message, with the opt-in the phone needs for its own big shares.
+    func relayMessage() -> [String: Any] {
+        ["t": "relay", "url": relayBase?.absoluteString ?? "", "bigOverData": bigOverData]
+    }
+
+    func farScreen(_ s: Session) -> FarGuard.Decision { FarGuard.screen(kind: s.transportKind, overData: bigOverData) }
+
+    /// openMirror and attach: true when the stream may start on s. Else the window says why and waits; stopIfLive:
+    /// the stream was running (or being asked for) on an earlier link, so the phone is told to stop.
+    func farMirrorMayStart(_ m: MirrorWindowController, on s: Session?, stopIfLive: Bool) -> Bool {
+        guard let s, case .wait(let w) = farScreen(s) else { far.mirrorHeld = false; return true }
+        if !far.mirrorHeld {
+            linkLog("mirror: held, the phone is far apart (\(s.transportKind)); it starts when a link allows it")
+            if stopIfLive { s.send(["t": "mirror_stop"]) }
+        }
+        far.mirrorHeld = true
+        let n = FarGuard.screenNote(w)
+        m.holdNote(n.title, detail: n.detail)
+        return false
+    }
+
+    /// send(file:): true when the file was held (or, for a copied file, not sent); the caller stops there.
+    func farHoldFile(_ url: URL, clip: Bool, size: Int64) -> Bool {
+        guard let s = session, !s.isClosed else { return false }
+        let d = FarGuard.file(kind: s.transportKind, overData: bigOverData, bytes: size, clip: clip)
+        let w: FarGuard.Why
+        switch d {
+        case .allow: return false
+        case .wait(let x): w = x; if !far.files.contains(url) { far.files.append(url) }
+        case .refuse(let x): w = x
+        }
+        let n = FarGuard.fileNote(name: url.lastPathComponent, bytes: size, w, clip: clip)
+        linkLog("file send: \(clip ? "copied file not sent" : "held until a link allows it") (\(s.transportKind), \(size) bytes)")
+        TransferBoard.shared.notice(n.title)
+        post(id: "far-\(url.lastPathComponent)", title: n.title, body: n.body)
+        return true
+    }
+
+    /// After attach and after the opt-in changes: held files go when the link now allows big files.
+    func farSendHeld() {
+        guard let s = session, !s.isClosed, !far.files.isEmpty,
+              FarGuard.why(kind: s.transportKind, overData: bigOverData) == nil else { return }
+        let files = far.files; far.files = []
+        linkLog("file send: \(files.count) held file(s) go now (\(s.transportKind))")
+        for u in files where FileManager.default.fileExists(atPath: u.path) { send(file: u) }
+    }
+
+    /// The menu's opt-in.
+    @objc func toggleBigOverData() {
+        UserDefaults.standard.set(!bigOverData, forKey: FarGuard.defaultsKey)
+        linkLog("far apart: Phone Screen and big files over a direct path \(bigOverData ? "allowed" : "not allowed")")
+        if let s = session, !s.isClosed {
+            s.send(relayMessage())
+            if let m = mirror {
+                if far.mirrorHeld, farScreen(s) == .allow {
+                    far.mirrorHeld = false
+                    linkLog("mirror: the held stream starts (\(s.transportKind))")
+                    s.send(MirrorWindowController.startMessage()); s.matchClocks()
+                } else if !far.mirrorHeld { _ = farMirrorMayStart(m, on: s, stopIfLive: true) }
+            }
+            farSendHeld()
+        }
+        rebuildMenu()
+    }
+
+    /// The menu item and, under it, what it costs.
+    func farMenuItems() -> [NSMenuItem] {
+        let i = NSMenuItem(title: FarGuard.settingName, action: #selector(toggleBigOverData), keyEquivalent: ""); i.target = self
+        i.state = bigOverData ? .on : .off
+        i.toolTip = "When the phone is far apart and a direct path to it forms, Phone Screen and files over 20 MB may use it. They never go through the relay. Off: they wait until the phone is on the same Wi-Fi or the cable."
+        let cost = NSMenuItem(title: FarGuard.costLine(), action: nil, keyEquivalent: "")
+        cost.indentationLevel = 1
+        return [i, cost]
+    }
+}

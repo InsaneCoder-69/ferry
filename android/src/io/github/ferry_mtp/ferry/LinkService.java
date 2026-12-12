@@ -1273,7 +1273,8 @@ public class LinkService extends Service implements Link.Listener {
             }
             case "relay": {                             // P3.4: the Mac's relay address ("" = far apart off)
                 String u = m.optString("url");
-                prefs(this).edit().putString("relayURL", relayAllowed(u) ? u : "").apply();
+                prefs(this).edit().putString("relayURL", relayAllowed(u) ? u : "")
+                        .putBoolean(FarGuard.PREF, m.optBoolean("bigOverData", false)).apply();     // P3.4: the Mac's opt-in
                 break;
             }
             case "open_url": {                          // P4.2: a page from the Mac's browser (web addresses only)
@@ -1500,9 +1501,20 @@ public class LinkService extends Service implements Link.Listener {
     /** usb, wifi or relay: what carries the link now (the picture's bitrate follows it). */
     String linkKind() { Link l = link; return l == null ? "wifi" : l.kind(); }
 
+    private volatile boolean farStopPosted;
     boolean sendVideo(int flags, long pts, byte[] data) {
         Link l = link;
         if (l == null || l.closed) return false;
+        // P3.4: the link moved far apart (relay, or direct without the Mac's opt-in): no screen frame goes; the share
+        // stops. (flags 4 = the camera stream, which this rule does not cover.)
+        if ((flags & 4) == 0 && (l.viaRelay || l.viaDirect) && FarGuard.screen(l.kind(), prefs(this).getBoolean(FarGuard.PREF, false)) != FarGuard.ALLOW) {
+            if (!farStopPosted) {
+                farStopPosted = true;
+                FerryInput.log("mirror: the link is now " + l.kind() + " (far apart); stopping the screen share");
+                main.post(() -> { MirrorService.stop(FarGuard.SCREEN_REASON); farStopPosted = false; });
+            }
+            return true;
+        }
         if (data.length > (2 << 20) - 64) { Log.w(TAG, "mirror: frame too big, skipped"); return true; }
         try { l.sendVideo(flags, pts, data); return true; }
         catch (Exception e) { Log.w(TAG, "video send failed: " + e); l.close(); return false; }
@@ -1517,6 +1529,11 @@ public class LinkService extends Service implements Link.Listener {
     private long inputAskedAt, mirrorAskedAt;
 
     void askMirror() {
+        if (FarGuard.screen(linkKind(), prefs(this).getBoolean(FarGuard.PREF, false)) != FarGuard.ALLOW) {      // P3.4
+            FerryInput.log("mirror: not over " + linkKind() + " (far apart); it starts when the phone is near");
+            send(json("mirror_state").put2("state", "off").put2("reason", FarGuard.SCREEN_REASON));
+            return;
+        }
         if (android.os.SystemClock.uptimeMillis() < FerryInput.expectInstallUntil) {      // an update prompt is up: don't cover it
             main.postDelayed(this::askMirror, 2000); return;
         }
@@ -1941,10 +1958,11 @@ public class LinkService extends Service implements Link.Listener {
         // opening the file again.
         String name = "file"; long size = -1;
         try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
-            if (c != null && c.moveToFirst()) { name = c.getString(0); size = c.getLong(1); }
+            if (c != null && c.moveToFirst()) { name = c.getString(0); size = c.isNull(1) ? -1 : c.getLong(1); }      // P3.4: no size is unknown, not 0
         } catch (Exception ignored) { }
         ParcelFileDescriptor pfd = null;
         try { pfd = getContentResolver().openFileDescriptor(u, "r"); } catch (Exception e) { Log.w(TAG, "file to Mac: no file handle, reading as a stream", e); }
+        if (size < 0 && pfd != null) size = pfd.getStatSize();     // -1 when it isn't a plain file
         try { sendFileTries(u, pfd, name, size, clip); }
         finally { if (pfd != null) try { pfd.close(); } catch (Exception ignored) { } }
     }
@@ -1963,6 +1981,13 @@ public class LinkService extends Service implements Link.Listener {
                 FerryInput.log("file to Mac: gave up on " + name + ", the Mac was not " + (attempt > 0 ? "back" : "connected") + " within 2 minutes", true);
                 // The person shared it and waited: say so on the phone instead of ending silently.
                 event(90, "Not sent: " + name, "Your Mac wasn't connected. Share it again when the Mac is nearby and awake.", null);
+                return;
+            }
+            // P3.4: far apart, files over 20 MB go only over a direct path with the Mac's opt-in on; never the relay.
+            int far = FarGuard.file(l.kind(), prefs(this).getBoolean(FarGuard.PREF, false), size);
+            if (far != FarGuard.ALLOW) {
+                FerryInput.log("file to Mac: not sent, far apart over " + l.kind() + " (" + size + " bytes)", true);
+                if (!clip) { String[] n = FarGuard.fileNote(name, size, far); event(90, n[0], n[1], null); }
                 return;
             }
             String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt, rid);

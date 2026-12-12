@@ -914,6 +914,7 @@ relayTransportTests() // P3.4: Mac relay transport through a stand-in relay (Rel
 namesTests()          // SECURITY fix 4: names only sealed; old/new phone and Mac (NamesTests.swift)
 directPathTests()     // P3.5: STUN, probes, candidates, loopback punch match the phone (DirectPathTests.swift)
 directStreamTests()   // P3.5 part 2: relay notes, DirectStream, a session over it (DirectStreamTests.swift)
+farGuardTests()       // P3.4/P3.5: Phone Screen and big files: local, direct with the opt-in, never relay (FarGuardTests.swift)
 
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

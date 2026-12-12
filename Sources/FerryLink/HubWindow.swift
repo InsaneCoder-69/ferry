@@ -180,6 +180,17 @@ final class HubWindowController: NSWindowController {
                 if TransferBoard.shared.isBusy == false { self?.transferRow.isHidden = true; self?.fitWindow() }
             }
         }
+        TransferBoard.shared.hubNotice = { [weak self] t in        // P3.4: a file that waits (nothing moved: empty bar)
+            guard let self, TransferBoard.shared.isBusy == false else { return }
+            if self.transferRow.isHidden { self.transferRow.isHidden = false; self.fitWindow() }
+            self.transferBar.doubleValue = 0
+            self.transferTitle.stringValue = "⚠︎ " + t
+            self.transferDetail.stringValue = ""
+            self.note(t)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                if TransferBoard.shared.isBusy == false { self?.transferRow.isHidden = true; self?.fitWindow() }
+            }
+        }
         needsBox.orientation = .vertical; needsBox.alignment = .leading; needsBox.spacing = 8
         needsBox.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         needsBox.wantsLayer = true; needsBox.layer?.cornerRadius = 10

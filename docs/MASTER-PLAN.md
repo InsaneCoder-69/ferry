@@ -600,7 +600,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   (`FERRY_STUBRELAY`, hook `relay:<url>`, `door:180`): door closed → relay session in 8 s; a request/answer over it;
   door open → the cable replaced the relay at once. Relay sessions ping every 5 min (frame quota); phone relay tries
   back off 30 s → 30 min (push resets); hand-overs under one lock; relay never replaces nearby. Left: the Wi-Fi way back
-  (nearby probe) with no cable, the mobile-data test of the bar once D1 exists, Phone Screen/big files rule (P3.5).
+  (nearby probe) with no cable, the mobile-data test of the bar once D1 exists.
+  12-12: Phone Screen / big files rule built both sides (FarGuard, 0.4.182): over the relay they wait (Mac files queue
+  and go when a local link comes; copied files and the phone's shares are refused with what to do); over direct only
+  with the new menu opt-in "Phone Screen and Big Files over Mobile Data" (off; cost shown). Tested: the decision
+  table both sides; wiring compile-only until the live check. Not guarded yet: Phone Files, big Recent Photos videos.
 - How: `LinkController` gains a relay session kind beside usb/wifi; it is used only when no local link exists; a local
   link replaces it at once (the way Wi-Fi replaces a stale cable session today). Phone Screen and files > 20 MB stay on
   local links by default; far apart they may use a direct path (P3.5) only if the person turns on "Phone Screen and

@@ -527,6 +527,10 @@ public class MainActivity extends Activity {
         if (s == null || !LinkService.status.startsWith("Connected")) {
             Toast.makeText(this, "Connect to your Mac first", Toast.LENGTH_SHORT).show(); return;
         }
+        if ("screen".equals(what)) {                // P3.4: far apart, say so here instead of opening a waiting window on the Mac
+            int far = FarGuard.screen(s.linkKind(), LinkService.prefs(this).getBoolean(FarGuard.PREF, false));
+            if (far != FarGuard.ALLOW) { Toast.makeText(this, FarGuard.screenToast(far), Toast.LENGTH_LONG).show(); return; }
+        }
         s.send(LinkService.json("mac_open").put2("what", what));
         Toast.makeText(this, "Opening on your Mac", Toast.LENGTH_SHORT).show();
     }
