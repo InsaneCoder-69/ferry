@@ -668,6 +668,10 @@ public class LinkService extends Service implements Link.Listener {
         backoff = 1000; macQuit = false; relayWait = 30_000;
         new Thread(() -> {
             session(l);
+            // 12-12 live: the next try was booked when this one started (30 s or more), so a session that ended sooner
+            // (a cut, or the Mac saying this session is over) waited out the rest: 25–62 s to relink. The Mac was there
+            // a moment ago: the next relay try may go at once (one try; if the Mac is gone, the back-off starts again).
+            relayNextTry = 0; relayWait = 30_000;
             if (link == null) { backoff = 1000; worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop); }
         }, "ferry-relay").start();
         return true;
