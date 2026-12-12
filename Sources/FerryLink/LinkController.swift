@@ -438,8 +438,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             DispatchQueue.main.async { self?.weLeftCableAt = Date(); self?.usbBusy = false; self?.usbNextTry = Date().addingTimeInterval(2) }
         }
     }
-    /// When an update went to the phone over the cable: its app restarts and can't reopen the old accessory.
+    /// When an update went to the phone over the cable (CableAfterUpdate: its new copy reopens the cable).
     private var updateOverUsbAt: Date?
+    /// The fallback: re-plug only if the cable isn't back (an older phone app that can't reopen the old accessory).
+    private func cableAfterUpdateCheck(after: TimeInterval, waitedOnce: Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+            guard let self else { return }
+            switch CableAfterUpdate.check(cableUp: self.overUsb, opening: self.usbPending != nil || self.usbBusy, waitedOnce: waitedOnce) {
+            case .done: linkLog("usb: the cable is back after the update without a re-plug")
+            case .waitMore(let t): self.cableAfterUpdateCheck(after: t, waitedOnce: true)
+            case .replug: self.replugInSoftware("the phone app restarted after its update and the cable didn't come back")
+            }
+        }
+    }
 
     /// A one-packet nudge to the phone's last address so it reconnects now (app start, Mac wake, and every 20 s while
     /// the phone is away), instead of when its own retry timer comes round.
@@ -848,9 +859,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog("clip to phone: not confirmed before the link closed; sending it again on the next link")
             }
             self.clipUnconfirmed = nil
-            if ended?.transportKind == "usb", let t = self.updateOverUsbAt, -t.timeIntervalSinceNow < 180 {
+            if ended?.transportKind == "usb", case .reopen(let wait) = CableAfterUpdate.onCableClosed(updateAt: self.updateOverUsbAt, now: Date()) {
+                // The new app copy already opened the accessory and sent its hello (the old session read it: "nonce out
+                // of order"). Reopen the cable now (the phone sends its hello again on the Mac's zero frame) instead
+                // of re-plugging, which tore that handshake down (12-12: ~12 s on Wi-Fi after every update).
                 self.updateOverUsbAt = nil
-                self.replugInSoftware("the phone app restarted after its update")     // was ~40 s of failed tries first
+                linkLog("usb: the phone app restarted after its update; reopening the cable (re-plug in \(Int(wait)) s if it isn't back)")
+                self.usbNextTry = Date()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.usbTick() }
+                self.cableAfterUpdateCheck(after: wait, waitedOnce: false)
             }
             self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
             self.macBeacon.setLinkUp(false)
