@@ -2216,6 +2216,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog("solo: \(soloPhone ?? "off"); paired: " + store.pairs.map { "\($0.key)=\($0.value["name"] ?? "")" }.joined(separator: ", "))
                 if let only = soloPhone, let s = session, s.peerId != only { s.send(["t": "bye"]); s.close("solo test") }
             }
+            else if c == "relaywake" {           // P3.3 test: ask the relay for a push wake now (no 10 min wait)
+                if let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = store.secret(for: id) { linkLog("test: asking the relay to wake the phone"); relayWake(lt) }
+                else { linkLog("test: no paired phone for a relay wake") }
+            }
             else if c.hasPrefix("relay:") { let v = String(c.dropFirst(6)); setRelay(v == "off" ? nil : v) }
             else if c == "battsetup" { linkLog("test: asking the phone for background run"); askPhoneBattery() }
             else if c == "fastlane:reset" { UserDefaults.standard.removeObject(forKey: "fastLaneFailed"); linkLog("fast lane: test reset") }
