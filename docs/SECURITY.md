@@ -161,6 +161,11 @@ Wire details are in [LINK-PROTOCOL.md](LINK-PROTOCOL.md).
    - Test hook: `keychain`. Harness: SecretVaultTests.
    - Not done: an ACL limited to Ferry's signature beyond the default, and the data-protection keychain (it needs a paid team id).
    - Originally: Move `pairs.json` secrets and the keyring private key into the Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, ACL limited to Ferry's signature).
+   **12-13: undone after a live night.** macOS ties a legacy Keychain item to the exact build of an app with no paid
+   Apple team id (its partition is the code hash), so the first Ferry update after the move waited behind a password
+   prompt on the locked Mac and no phone could link for the rest of the night. Ferry now reads anything it moved back
+   once (one prompt), returns it to the 0600 files, deletes the items and restarts; nothing goes into the Keychain.
+   Open: protect the files another way (a wall for a free, self-signed app; revisit with a team id).
 4. **Med: names in plaintext.** — 🟡 fixed 12-12 (0.4.146, not tested on a device).
    - Between a new phone and a new Mac, names go only sealed with the handshake's keys. See LINK-PROTOCOL "Names"; checked by the harness's NamesTests and the phone's NamesTest.
    - The Mac advertises Bonjour as `Ferry-xxxx`. The phone finds its Mac by TXT `id`.

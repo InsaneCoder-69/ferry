@@ -63,6 +63,14 @@ final class FileStore: LegacyPairStore {
             return out
         }
     }
+    /// The move back (fix 3 undone): secrets into the file again, markers off; pairings whose secret was lost are removed.
+    func restoreSecrets(_ got: [String: Data], forget gone: [String]) {
+        lock.withLock {
+            for (id, d) in got { if let n = _pairs[id]?["name"] { _pairs[id] = ["name": n, "secret": d.base64EncodedString()] } }
+            for id in gone { _pairs[id] = nil }
+            write()
+        }
+    }
     /// After the launch read: secrets now verified in the Keychain leave the file (the marker stays).
     func applyLoad(_ vault: SecretVault, _ outcomes: [String: SecretVault.Outcome]?) {
         lock.withLock {
@@ -536,59 +544,84 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     // MARK: SECURITY fix 3: secrets in the Keychain
 
-    /// The Keychain, read once at launch on `FileStore.keychainQueue`; afterwards secrets come only from memory.
-    let vault = SecretVault(keychain: KeychainStore())
-    /// The keyring key read from the Keychain at launch (nil: it is in the file, or couldn't be read).
+    /// SECURITY fix 3 UNDONE 12-13: macOS ties a Keychain item to the exact build of an app that has no paid Apple team
+    /// id, so every Ferry update asked for the Mac password before any phone could link (night 1: the Mac stayed
+    /// unlinked behind a prompt on a locked screen). Secrets live in their 0600 files again. A Mac that moved them
+    /// reads them back once (one prompt, answered whenever the person is there), writes them to the files, deletes the
+    /// Keychain items and restarts; nothing goes into the Keychain any more.
+    let vault = SecretVault(keychain: nil)
+    /// The keyring key read from the Keychain at launch (unused now: kept for DeviceFamily).
     var vaultIdentity: Data?
-    /// The keyring file says its key is in the Keychain, but this run couldn't read it: the keyring runs in memory and
-    /// leaves the file alone, so the next launch tries again. Safe by default until the launch read answers.
+    /// The keyring file says its key is in the Keychain and it hasn't come back yet: the keyring runs in memory and
+    /// leaves the file alone until the move back.
     var keyringFileUnsafe = false
 
-    /// Reads the Keychain off the main thread, then starts the link. With nothing moved yet the link starts at once
-    /// (file values) and the move runs behind it; with moved items it waits for the read, at most 60 s.
     public func start() {
         let kURL = DeviceFamily.keyringURL
         let fileId = Keyring.fileIdentity(kURL)
-        var entries = store.vaultEntries()
-        entries[SecretVault.identityAccount] = .init(file: fileId.key, marked: fileId.inKeychain && fileId.key == nil)
-        let marked = entries.values.contains { $0.marked }
-        keyringFileUnsafe = fileId.inKeychain && fileId.key == nil
-        let vault = self.vault, store = self.store
-        let doneLock = NSLock(); var finished = false
-        let apply: ([String: SecretVault.Outcome]?) -> Void = { [weak self] out in
-            guard let self else { return }
-            store.applyLoad(vault, out)
-            switch out?[SecretVault.identityAccount] {
-            case .keychain(let d)?:
-                if marked { self.vaultIdentity = d; self.keyringFileUnsafe = false }
-                else { self.family.keyring.markIdentityInKeychain(d) }
-            case .missing?: self.keyringFileUnsafe = false      // gone: a new key, as after losing the file
-            default: break
-            }
-            let sum = vault.summary
-            linkLog("keychain: secrets in \(sum.place) (\(sum.keychainItems) items)" + (vault.lastError.map { "; last error: \($0)" } ?? ""))
-        }
-        FileStore.keychainQueue.async {
-            let out = vault.load(entries)
-            DispatchQueue.main.async {
-                guard doneLock.withLock({ () -> Bool in defer { finished = true }; return !finished }) else {
-                    linkLog("keychain: answered after the launch gave up; used next launch"); return
+        let pairsMarked = store.vaultEntries().filter { $0.value.marked }.map { String($0.key.dropFirst(SecretVault.pairPrefix.count)) }
+        let keyMarked = fileId.inKeychain && fileId.key == nil
+        keyringFileUnsafe = keyMarked
+        store.applyLoad(vault, nil)
+        startLink()                     // never waits on the Keychain
+        guard keyMarked || !pairsMarked.isEmpty else { return }
+        linkLog("keychain: moving \(pairsMarked.count + (keyMarked ? 1 : 0)) secrets back to Ferry's files (macOS may ask once)")
+        moveBackFromKeychain(pairs: pairsMarked, key: keyMarked, keyringURL: kURL, attempt: 1)
+    }
+
+    /// Blocking reads on the Keychain queue (a prompt may wait for hours); retried every 5 min after a refusal.
+    private func moveBackFromKeychain(pairs: [String], key: Bool, keyringURL: URL, attempt: Int) {
+        let kc = KeychainStore(), store = self.store
+        FileStore.keychainQueue.async { [weak self] in
+            var got: [String: Data] = [:], gone: [String] = [], failed: String?
+            for id in pairs {
+                switch kc.read(SecretVault.pairPrefix + id) {
+                case .ok(let d): got[id] = d
+                case .missing: gone.append(id)
+                case .failed(let why): failed = why
                 }
-                apply(out)
-                if marked { self.startLink() }
+                if failed != nil { break }
             }
-        }
-        if marked {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
-                guard doneLock.withLock({ () -> Bool in defer { finished = true }; return !finished }) else { return }
-                linkLog("keychain: no answer in 60 s; secrets from the files this run, the move is tried at the next launch")
-                vault.gaveUp(entries)
-                store.applyLoad(vault, nil)
-                self?.startLink()
+            var keyRaw: Data?, keyGone = false
+            if failed == nil, key {
+                switch kc.read(SecretVault.identityAccount) {
+                case .ok(let d): keyRaw = d
+                case .missing: keyGone = true
+                case .failed(let why): failed = why
+                }
             }
-        } else {
-            startLink()
+            if let failed {
+                linkLog("keychain: couldn't read the secrets back (\(failed)); trying again in 5 min (try \(attempt))")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 300) {
+                    self?.moveBackFromKeychain(pairs: pairs, key: key, keyringURL: keyringURL, attempt: attempt + 1)
+                }
+                return
+            }
+            store.restoreSecrets(got, forget: gone)
+            if key {
+                let list = (try? Data(contentsOf: keyringURL)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: String] }?["list"]
+                var o: [String: String] = [:]
+                if let list { o["list"] = list }
+                if let keyRaw { o["identity"] = keyRaw.base64EncodedString() }      // missing: a new key next launch, as before
+                if let d = try? JSONSerialization.data(withJSONObject: o) {
+                    try? d.write(to: keyringURL, options: .atomic)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyringURL.path)
+                }
+            }
+            for id in got.keys { kc.delete(SecretVault.pairPrefix + id) }
+            if keyRaw != nil { kc.delete(SecretVault.identityAccount) }
+            linkLog("keychain: \(got.count + (keyRaw != nil ? 1 : 0)) secrets back in Ferry's files"
+                    + (gone.isEmpty && !keyGone ? "" : "; \(gone.count + (keyGone ? 1 : 0)) were not in the Keychain (pair again)")
+                    + "; restarting Ferry to use them")
+            DispatchQueue.main.async { Self.relaunch() }
         }
+    }
+
+    static func relaunch() {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sleep 2; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
+        try? p.run()
+        NSApp.terminate(nil)
     }
 
     /// The `keychain` test hook: where secrets live and the last error, never the values.
