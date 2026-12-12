@@ -700,6 +700,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   only for link drops, 1 min); no rebuild of the share screen when a cable's keyboard/mouse attaches (configChanges);
   "Modify system settings" asked once when first needed (no step ever asked for it, so new phones never dimmed).
   Left: the owner's look at sharpness and the dot on the CMF.
+- The CMF's morning stalls (p95 479 ms and 1395 ms) came in the 10 s after "usb control: on" twice out of 5; the other
+  3 (incl. both this afternoon) were 53–70 ms p95, and StallWatch logged no Mac stall all day. Not reproduced: watch
+  the first CMF session on 0.4.166+ before changing anything.
 
 **P4.12 Recent Photos (1.22)**
 - Needs: the owner opens it first (agents never look at photos). Test: owner confirms the 24 newest show and one
