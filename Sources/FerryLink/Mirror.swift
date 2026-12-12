@@ -125,7 +125,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         updateSubtitle()
         // Only a real wait gets the note: a warm start shows the picture in ~0.3 s, and a flash would be noise.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            guard let self, self.lockPanel == nil else { return }
+            guard let self, self.lockPanel == nil, !self.waitsForTap else { return }
             self.startNote("Starting your phone's screen…")
         }
     }
@@ -136,6 +136,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     /// Until the first frame the window would be a plain black box for a second or more (Android starts a new screen
     /// share each time, and over the phone's own network the Mac first has to join it): say what is happening instead.
     private var startPanel: NSVisualEffectView?
+    /// The phone is waiting for the person (a notification or Android's share box): keep that note, not "Starting…".
+    private var waitsForTap = false
     private var startLabel: NSTextField?
     func startNote(_ title: String, detail: String = "Android starts a fresh screen share every time Phone Screen opens. Ferry accepts it for you; the picture appears in a moment.") {
         guard framesShown == 0 else { return }
@@ -268,14 +270,19 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     private let lockLabel = NSTextField(wrappingLabelWithString: "")
     private let lockButton = NSButton(title: "Unlock", target: nil, action: nil)
     private var phoneLocked = false, phoneSecure = true
+    private var unlockSentAt: Date?
 
     func lockState(_ m: [String: Any]) {
         phoneLocked = m["locked"] as? Bool ?? false
         phoneSecure = m["secure"] as? Bool ?? true
+        // P1.7 12-12 (owner): while the PIN is being typed the phone still reports "locked"; redrawing the box then
+        // emptied it and read like "wrong PIN" for a second before the unlock. Wait for the phone's answer instead.
+        if phoneLocked, let t = unlockSentAt, Date().timeIntervalSince(t) < 6 { return }
         showLockPanel(phoneLocked)
     }
 
     func unlockResult(_ m: [String: Any]) {
+        unlockSentAt = nil
         pinField.isEnabled = true; lockButton.isEnabled = true
         if m["ok"] as? Bool == true {
             showLockPanel(false)
@@ -337,6 +344,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         pinField.stringValue = ""
         pinField.isEnabled = false; lockButton.isEnabled = false
         lockLabel.stringValue = "Unlocking…"
+        unlockSentAt = Date()
         send(["t": "unlock", "code": code])
     }
 
@@ -378,6 +386,16 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         case "asking": phoneState = m["via"] as? String == "notification"
                 ? "On the phone, tap Ferry's notification “… wants to show your screen”, then Start"
                 : airControl ? "Starting…" : "Allow sharing on your phone"
+            // CMF 12-12: the window said "Ferry accepts it for you" while the phone waited for a tap on a notification.
+            if m["via"] as? String == "notification" {
+                waitsForTap = true
+                startNote("Tap Ferry's notification on your phone",
+                          detail: "Android asks before every screen share. Pull down the phone's notifications, tap Ferry's, then Start. "
+                                + "With “Ferry: use from Mac” turned on in the phone's Accessibility settings, Ferry taps Start for you.")
+            } else if !airControl {
+                waitsForTap = true
+                startNote("Tap Start on your phone", detail: "Android asks before every screen share. With “Ferry: use from Mac” turned on, Ferry taps it for you.")
+            }
         case "on":
             coverState(false)
             phoneState = "Live"
