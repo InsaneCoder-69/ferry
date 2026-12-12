@@ -588,9 +588,14 @@ public class MainActivity extends Activity {
             String ver = "?";
             try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) { }
             String text;
-            try { text = LogRedact.header(ver) + "Names, addresses, numbers and anything in quotes are removed. Read it before you share it.\n\n"
-                    + LogRedact.clean(LogRedact.ownLog(), Settings.Global.getString(getContentResolver(), "device_name"),
-                            LinkService.prefs(this).getString("macName", null)); }
+            try {
+                // Every name this phone knows: its own, the paired Mac's, and each device in the shared device list (P6.7 gap).
+                java.util.List<String> names = new java.util.ArrayList<>();
+                names.add(Settings.Global.getString(getContentResolver(), "device_name"));
+                names.add(LinkService.prefs(this).getString("macName", null));
+                try { for (Keyring.Member m : LinkService.keyring(this).list().live()) names.add(m.name); } catch (Throwable ignored) { }
+                text = LogRedact.header(ver) + "Names, addresses, numbers and anything in quotes are removed. Read it before you share it.\n\n"
+                    + LogRedact.clean(LogRedact.ownLog(), names.toArray(new String[0])); }
             catch (Throwable e) {        // never crash the app over a bug report
                 Log.w(LinkService.TAG, "log share failed", e);
                 runOnUiThread(() -> Toast.makeText(this, "Ferry couldn't prepare the log. Try again in a minute.", Toast.LENGTH_LONG).show());

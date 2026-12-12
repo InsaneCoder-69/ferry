@@ -17,6 +17,9 @@ public class LogRedactTest {
             {"sms from +91 98765 43210 and 9876543210, mail a.b@example.com", "", "sms from <number> and <number>, mail <email>"},
             {"saved /Users/someone/Downloads/x.txt; hotspot AndroidShare_1234 up", "", "saved /Users/<user>/Downloads/x.txt; hotspot <net> up"},
             {"battery: 87%, charge 4123 mAh, current -312 mA; ble rssi -61", "", "battery: 87%, charge 4123 mAh, current -312 mA; ble rssi -61"},
+            {"file received: Holiday Plan (final).pdf (52311 bytes); file sent: My Notes 2026.txt 0.9 MB in 0.45 s (2.0 MB/s)", "", "file received: <file> (52311 bytes); file sent: <file> 0.9 MB in 0.45 s (2.0 MB/s)"},
+            {"file send: the phone couldn't keep Scan 3.png; sending it whole again; file send: resuming big video.mov at 1048576 of 9000000 bytes", "", "file send: the phone couldn't keep <file>; sending it whole again; file send: resuming <file> at 1048576 of 9000000 bytes"},
+            {"file DISCARDED: report.docx got 10 of 20 bytes; files: resuming IMG_0042.HEIC", "", "file DISCARDED: <file> got 10 of 20 bytes; files: resuming <file>"},
         };
         int bad = 0;
         for (String[] t : v) {

@@ -19,6 +19,7 @@ final class LogRedact {
         {"live: [^\\n]*? (started|ended)", "live: <app> $1"},
         {"(code found in) [\\w.]+", "$1 <app>"},
         {"(clip to phone: file|half-received file left from before:) [^\\n]*", "$1 <file>"},
+        {"(file sent:|file received:|file DISCARDED:|file send: the phone couldn't keep|file send: resuming|file send gave up: the link changed 6 times:|file send[^:\\n]{0,40}:|file: could not name|file: no half of|file: resuming|file to Mac failed:|file to Mac: gave up on|file to Mac: resuming|file to Mac: can't skip ahead in|file to Mac: the Mac couldn't (?:continue|keep)|files: couldn't resume|files: resuming|partial file kept for a resume:|clip from phone: file) (?:[^\\n]+?)(?= \\d+(?:\\.\\d+)? [KMG]?B in| \\(\\d| got \\d| at \\d|; |\\n|$)", "$1 <file>"},
         {"(?<![\\w:])(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}(?![\\w:])", "<hw>"},
         {"(?<![\\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:%\\w+)?", "<ip6>"},
         {"(?<![\\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%\\w+)?", "<ip6>"},
