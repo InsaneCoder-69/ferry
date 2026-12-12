@@ -912,6 +912,7 @@ relayTokenTests()     // P3.2: relay room id and token match the phone (RelayTok
 wakeTagTests()        // SECURITY fix 7: UDP wake tag matches the phone (WakeTagTests.swift)
 relayTransportTests() // P3.4: Mac relay transport through a stand-in relay (RelayTransportTests.swift)
 namesTests()          // SECURITY fix 4: names only sealed; old/new phone and Mac (NamesTests.swift)
+directPathTests()     // P3.5: STUN, probes, candidates, loopback punch match the phone (DirectPathTests.swift)
 
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
