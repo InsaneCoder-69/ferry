@@ -13,6 +13,10 @@ final class PrivNetRules {
     static final long PERMISSION_WAIT_MS = 60_000;
 
     /** Why to turn the hotspot off now, or null to keep it. Times are elapsed-realtime ms. */
+    /** A stop names its round ("rd"); one from an earlier round (late over Bluetooth) must not end this one.
+     *  Either side without "rd" (an older Mac or phone) keeps the old rule: every stop counts. */
+    static boolean stopIsForThisRound(long stopRd, long currentRd) { return stopRd == 0 || currentRd == 0 || stopRd == currentRd; }
+
     static String stopReason(long now, long lastWord, boolean hadSession, boolean sessionUp, long sessionEndedAt) {
         if (hadSession && !sessionUp && sessionEndedAt > 0 && now - sessionEndedAt >= MAC_GONE_MS) return "mac_left";
         if (now - lastWord >= IDLE_MS) return "idle";

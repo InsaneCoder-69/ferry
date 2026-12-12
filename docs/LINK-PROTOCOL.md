@@ -163,7 +163,7 @@ When the Mac and the phone share no Wi-Fi and the person asks for a big job (a f
 | `privnet_ready` | phone→Mac | `ssid`, `pass` (never logged), `sec` (`wpa2`, `wpa3-transition`, `wpa3`, `open`), `band` (`2.4`, `2.4+5`, … or `any`) |
 | `privnet_fail` | phone→Mac | `why`: `permission`, `unsupported`, `incompatible` (the phone's own hotspot is on), `background` (Android refused: not in the foreground), `disallowed`, `no_channel`, `generic` |
 | `privnet_busy` | Mac→phone | the Mac still uses the hotspot; sent every 30 s from joining until it leaves |
-| `privnet_stop` | Mac→phone | the Mac is done (sent just before it leaves): turn the hotspot off |
+| `privnet_stop` | Mac→phone | the Mac is done (sent just before it leaves): turn the hotspot off. Sent over the link and Bluetooth; `rd` (from 0.4.157) is the round's id from `privnet_start`'s `rd`, and a phone ignores a stop for another round. On a re-ask with the network still up the phone forgets the last round's session state |
 | `privnet_stopped` | phone→Mac | `why`: `idle` (no `privnet_start`/`privnet_busy` for 2 min), `mac_left` (the Mac's link over the hotspot ended and didn't come back in 10 s), `system` (Android stopped it). The Mac goes home. |
 
 Wake: once joined, the Mac sends the UDP datagram `ferry-wake privnet <nonce> <tag>` (SECURITY fix 7, format in WakeTag.swift) to port 47131 of its router on that network (the phone) every second until the link is up. The phone, with its hotspot on, connects back to the sender (closing a Wi-Fi session it still holds to the Mac's old address). A session from that address never becomes the Mac's saved phone address.

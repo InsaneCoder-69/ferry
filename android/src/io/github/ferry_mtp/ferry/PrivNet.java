@@ -37,6 +37,7 @@ final class PrivNet {
     private static String ssid, pass, sec, band, chans = "auto";
     private static long lastWord, sessionEndedAt;
     private static boolean hadSession, sessionUp;
+    private static long round;              // the Mac's "rd" of the round now running (0: an older Mac sends none)
     /** The Mac's address on the hotspot (the source of its privnet wake). */
     private static volatile String peer;
     private static volatile boolean on;
@@ -55,16 +56,19 @@ final class PrivNet {
         main.post(() -> {
             if (r != null) reply = r;
             switch (t) {
-                case "privnet_start": lastWord = SystemClock.elapsedRealtime(); start(app, m.optString("why")); break;
+                case "privnet_start": lastWord = SystemClock.elapsedRealtime(); round = m.optLong("rd", 0); start(app, m.optString("why")); break;
                 case "privnet_busy": lastWord = SystemClock.elapsedRealtime(); break;
-                case "privnet_stop": stop("the Mac is done"); break;
+                case "privnet_stop":                 // the same stop may come twice (link and Bluetooth), or late
+                    if (!PrivNetRules.stopIsForThisRound(m.optLong("rd", 0), round)) { log("a stop for an earlier round; ignored"); break; }
+                    stop("the Mac is done"); break;
                 default: break;
             }
         });
     }
 
     private static void start(Context c, String why) {
-        if (res != null) { log("the Mac asked again (" + why + "); same network"); sendReady(); return; }
+        // A new round on the same network: forget the last round's session, or its "the Mac left" fires at once (P1.5 12-12).
+        if (res != null) { hadSession = false; sessionUp = false; sessionEndedAt = 0; log("the Mac asked again (" + why + "); same network"); sendReady(); return; }
         if (starting || asking) return;                       // the answer follows
         if (c.checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) != 0) { askPermission(c, why); return; }
         starting = true; on = true;

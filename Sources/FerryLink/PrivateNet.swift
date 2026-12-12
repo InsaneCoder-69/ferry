@@ -27,6 +27,7 @@ final class PrivateNet: NSObject {
     private var joiner: HotspotJoin?
     /// Step 2 sets this: sends one privnet_* message to the phone when there is no link; true when it went out.
     var sideChannel: (([String: Any]) -> Bool)?
+    private var round = 0                   // "rd" on privnet_start/stop: a stop that arrives late can't end a newer round
     /// The person can switch it off: defaults write io.github.ferry-mtp.Ferry privnetOff -bool YES (privnet:test still runs).
     var enabled: Bool { !UserDefaults.standard.bool(forKey: "privnetOff") }
 
@@ -130,7 +131,7 @@ final class PrivateNet: NSObject {
     /// has checked that the Mac really is home.
     func quit() {
         guard m.active else { return }
-        _ = send(["t": "privnet_stop"])
+        _ = send(["t": "privnet_stop", "rd": round])
         guard m.leftHome, let mk = marker else { return }
         Thread.sleep(forTimeInterval: 0.2)
         guard let i = HotspotJoin.wifiInterface() else { return }
@@ -240,7 +241,9 @@ final class PrivateNet: NSObject {
             case .askPhone:
                 let why: String = { switch m.job { case .file: return "file"; case .screen: return "screen"; case .test: return "test" } }()
                 let viaLink = link?.session.map { !$0.isClosed } ?? false
-                if !send(["t": "privnet_start", "why": why]) { log("couldn't reach the phone to ask") }
+                round = Int(Date().timeIntervalSince1970 * 1000) % 1_000_000_000      // ties a late stop to its own round
+                let rd = round
+                if !send(["t": "privnet_start", "why": why, "rd": rd]) { log("couldn't reach the phone to ask") }
                 // A link that is dying (12-11: the phone's Wi-Fi switched off seconds before) swallows the ask and
                 // the round waited 25 s for nothing: with no answer in 3 s, ask once more over Bluetooth.
                 askSeq += 1
@@ -248,7 +251,7 @@ final class PrivateNet: NSObject {
                     let seq = askSeq
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                         guard let self, self.askSeq == seq, self.m.state == .asking else { return }
-                        if self.sideChannel?(["t": "privnet_start", "why": why]) == true { self.log("no answer in 3 s over the link; asked again over Bluetooth") }
+                        if self.sideChannel?(["t": "privnet_start", "why": why, "rd": rd]) == true { self.log("no answer in 3 s over the link; asked again over Bluetooth") }
                     }
                 }
             case .notice:
@@ -267,7 +270,10 @@ final class PrivateNet: NSObject {
             case .keepPhone:
                 send(["t": "privnet_busy"])
             case .stopPhone:
-                send(["t": "privnet_stop"])
+                // P1.5 12-12: after the owner picked another Wi-Fi the session over the phone's network still looked open,
+                // so the stop went nowhere and the phone kept its network up into the next round. Bluetooth as well.
+                let msg: [String: Any] = ["t": "privnet_stop", "rd": round]
+                if send(msg) { _ = sideChannel?(msg) }
             case .goHome:
                 goHomeNow()
             case .finish(let failure):

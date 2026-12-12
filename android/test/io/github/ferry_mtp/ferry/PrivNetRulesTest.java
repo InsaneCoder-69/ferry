@@ -42,6 +42,10 @@ public final class PrivNetRulesTest {
         check(!"ask".equals(PrivNetRules.notifRegain(true, false, false, true)), "asked once, still off: never again");
         check(!"ask".equals(PrivNetRules.notifRegain(false, false, true, true)), "refused: never again");
         check(!"ask".equals(PrivNetRules.notifRegain(false, false, false, false)), "no helper to press Allow: wait for Ferry's screen");
+        check(PrivNetRules.stopIsForThisRound(42, 42), "stop for this round: stop");
+        check(!PrivNetRules.stopIsForThisRound(41, 42), "late stop from the round before (Bluetooth): ignore");
+        check(PrivNetRules.stopIsForThisRound(0, 42), "older Mac sends no rd: every stop counts");
+        check(PrivNetRules.stopIsForThisRound(41, 0), "round started by an older Mac: every stop counts");
         if (failed > 0) { System.out.println("PrivNetRulesTest: " + failed + " failed"); System.exit(1); }
         System.out.println("PrivNetRulesTest: ok");
     }
