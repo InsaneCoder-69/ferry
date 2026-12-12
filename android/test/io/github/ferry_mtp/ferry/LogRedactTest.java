@@ -17,6 +17,7 @@ public class LogRedactTest {
             {"sms from +91 98765 43210 and 9876543210, mail a.b@example.com", "", "sms from <number> and <number>, mail <email>"},
             {"saved /Users/someone/Downloads/x.txt; hotspot AndroidShare_1234 up", "", "saved /Users/<user>/Downloads/x.txt; hotspot <net> up"},
             {"battery: 87%, charge 4123 mAh, current -312 mA; ble rssi -61", "", "battery: 87%, charge 4123 mAh, current -312 mA; ble rssi -61"},
+            {"handoff: phone is on shop.example.co.in; handoff: phone is on a page", "", "handoff: phone is on <site>; handoff: phone is on <site> page"},
             {"file saved: Trip Photos.zip (925496 bytes); can't save Budget 2027.xlsx; can't keep clip My Plan.pdf", "", "file saved: <file> (925496 bytes); can't save <file>; can't keep clip <file>"},
             {"file received: Holiday Plan (final).pdf (52311 bytes); file sent: My Notes 2026.txt 0.9 MB in 0.45 s (2.0 MB/s)", "", "file received: <file> (52311 bytes); file sent: <file> 0.9 MB in 0.45 s (2.0 MB/s)"},
             {"file send: the phone couldn't keep Scan 3.png; sending it whole again; file send: resuming big video.mov at 1048576 of 9000000 bytes", "", "file send: the phone couldn't keep <file>; sending it whole again; file send: resuming <file> at 1048576 of 9000000 bytes"},

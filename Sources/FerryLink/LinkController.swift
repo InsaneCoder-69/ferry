@@ -954,10 +954,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             default: break
             }
         case "handoff":
-            // The page open in the phone's browser. Only the site is logged, never the address.
+            // The page open in the phone's browser. Neither the address nor the site is logged: the log is kept on disk
+            // and shared for bug reports, and a list of sites is browsing history (seen 12-12).
             if let u = (m["url"] as? String).flatMap(URL.init(string:)), ["http", "https"].contains(u.scheme?.lowercased() ?? "") {
+                let changed = phonePage.map { $0.url.host != u.host } ?? true
                 phonePage = (u, Date())
-                linkLog("handoff: phone is on \(u.host ?? "a page")")
+                if changed { linkLog("handoff: the phone's browser is on a new site") }
                 rebuildMenu()
             }
         case "open_url_result":             // P4.2: the phone opened the page, or showed a notification to open it

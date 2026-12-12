@@ -14,6 +14,7 @@ public enum LogRedact {
         (#"notification from [^(\n]*\("#, "notification from <app> ("),
         (#"live: [^\n]*? (started|ended)"#, "live: <app> $1"),
         (#"(code found in) [\w.]+"#, "$1 <app>"),
+        (#"(handoff: phone is on) [^\s;]+"#, "$1 <site>"),
         (#"(clip to phone: file|half-received file left from before:) [^\n]*"#, "$1 <file>"),
         // 12-12 (P6.7 gap): file names in transfer lines, up to the size, "(", " got", " at", ";" or the line end.
         (#"(file sent:|file received:|file saved:|can't save|can't keep clip|file DISCARDED:|file send: the phone couldn't keep|file send: resuming|file send gave up: the link changed 6 times:|file send[^:\n]{0,40}:|file: could not name|file: no half of|file: resuming|file to Mac failed:|file to Mac: gave up on|file to Mac: resuming|file to Mac: can't skip ahead in|file to Mac: the Mac couldn't (?:continue|keep)|files: couldn't resume|files: resuming|partial file kept for a resume:|clip from phone: file) (?:[^\n]+?)(?= \d+(?:\.\d+)? [KMG]?B in| \(\d| got \d| at \d|; |\n|$)"#, "$1 <file>"),
@@ -68,6 +69,7 @@ public enum LogRedact {
         ("sms from +91 98765 43210 and 9876543210, mail a.b@example.com", [], "sms from <number> and <number>, mail <email>"),
         ("saved /Users/someone/Downloads/x.txt; hotspot AndroidShare_1234 up", [], "saved /Users/<user>/Downloads/x.txt; hotspot <net> up"),
         ("battery: 87%, charge 4123 mAh, current -312 mA; ble rssi -61", [], "battery: 87%, charge 4123 mAh, current -312 mA; ble rssi -61"),
+        ("handoff: phone is on shop.example.co.in; handoff: phone is on a page", [], "handoff: phone is on <site>; handoff: phone is on <site> page"),
         ("file saved: Trip Photos.zip (925496 bytes); can't save Budget 2027.xlsx; can't keep clip My Plan.pdf", [], "file saved: <file> (925496 bytes); can't save <file>; can't keep clip <file>"),
         ("file received: Holiday Plan (final).pdf (52311 bytes); file sent: My Notes 2026.txt 0.9 MB in 0.45 s (2.0 MB/s)", [], "file received: <file> (52311 bytes); file sent: <file> 0.9 MB in 0.45 s (2.0 MB/s)"),
         ("file send: the phone couldn't keep Scan 3.png; sending it whole again; file send: resuming big video.mov at 1048576 of 9000000 bytes", [], "file send: the phone couldn't keep <file>; sending it whole again; file send: resuming <file> at 1048576 of 9000000 bytes"),
