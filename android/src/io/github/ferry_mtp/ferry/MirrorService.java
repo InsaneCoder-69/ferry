@@ -29,7 +29,11 @@ import java.nio.ByteBuffer;
 public class MirrorService extends Service {
     static final String TAG = LinkService.TAG;
     static volatile MirrorService instance;
-    static final int MAX_SIDE = 1920, BITRATE = 6_000_000;
+    static final int MAX_SIDE = 1920;
+    /** 12-12 (owner: "a low grade screen recording"): 6 Mbit/s blurred moving text. Nearby links get 16, the internet relay 4. */
+    static int bitrateFor(String kind) { return "relay".equals(kind) ? 4_000_000 : 16_000_000; }
+    /** The Mac's screen refresh (it says so in mirror_start): 60 on most Macs, 120 on ProMotion ones. */
+    static volatile int macFps = 60;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
@@ -93,7 +97,30 @@ public class MirrorService extends Service {
 
     /** (Re)starts the encoder at the display's current size and rotation. Called at start and on every display change. */
     /** Frames per second the encoder is fed; lowered by drainLoop while frames wait in the encoder. */
-    private volatile float fpsCap = 60;
+    private volatile float fpsCap = 120;
+    private int bitrate;
+    private String bitrateKind = "";
+
+    /** Frames per second to aim for: the Mac's screen, the phone's own screen and the encoder at this size, whichever is lowest. */
+    private int targetFps(Display d, MediaCodec c) {
+        float phone = d.getRefreshRate();
+        for (Display.Mode m : d.getSupportedModes()) phone = Math.max(phone, m.getRefreshRate());
+        int t = Math.max(30, Math.min(Math.min(macFps, 120), Math.round(phone)));
+        // Above 60 only if the encoder says it can at this size (its tables are often too modest, so never below 60:
+        // 60 ran well on every phone tried; the drain loop lowers it if frames queue).
+        if (t > 60) try {
+            android.util.Range<Double> r = c.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    .getVideoCapabilities().getSupportedFrameRatesFor(w, h);
+            t = (int) Math.max(60, Math.min(t, Math.floor(r.getUpper())));
+        } catch (Exception ignored) { t = 60; }
+        return t;
+    }
+
+    private int clampBitrate(MediaCodec c, int want) {
+        try {
+            return c.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).getVideoCapabilities().getBitrateRange().clamp(want);
+        } catch (Exception e) { return want; }
+    }
 
     private void reconfigureIfNeeded() {
         if (projection == null || stopping || paused) return;
@@ -107,10 +134,16 @@ public class MirrorService extends Service {
         stopEncoder();
         w = nw; h = nh; rot = r;
         try {
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            int fps = targetFps(d, codec);
+            if (fpsCap > fps) fpsCap = fps;
+            LinkService ls = LinkService.instance;
+            bitrateKind = ls != null ? ls.linkKind() : "wifi";
+            bitrate = clampBitrate(codec, bitrateFor(bitrateKind));
             MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            f.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE);
-            f.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
+            f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+            f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
             f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
             f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000);   // a still screen still refreshes the Mac
             f.setInteger(MediaFormat.KEY_PRIORITY, 0);                         // realtime
@@ -119,7 +152,6 @@ public class MirrorService extends Service {
             // the screen (up to 120 Hz) feeds it faster than it encodes. Frames past this cap are dropped before encoding,
             // so the picture stays current instead of queueing; the cap drops further if the encoder still falls behind.
             f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fpsCap);
-            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             Surface in = codec.createInputSurface();
             codec.start();
@@ -130,7 +162,8 @@ public class MirrorService extends Service {
             draining = true;
             drain = new Thread(() -> drainLoop(c), "mirror-drain");
             drain.start();
-            FerryInput.log("mirror: encoding " + w + "x" + h + " rotation " + rot);
+            FerryInput.log("mirror: encoding " + w + "x" + h + " rotation " + rot + ", up to " + fps + " fps (Mac screen " + macFps
+                    + " Hz), " + bitrate / 1_000_000 + " Mbit/s over " + bitrateKind);
             FerryInput.recheckCover();      // the Mac clears its "panel open" note on a new picture: say it again if still open
             send(LinkService.json("mirror_state").put2("state", "on").put2("w", w).put2("h", h).put2("rot", rot)
                     .put2("ctl", FerryInput.on()));
@@ -186,6 +219,14 @@ public class MirrorService extends Service {
                         main.post(() -> { w = 0; reconfigureIfNeeded(); });
                     }
                 }
+                LinkService ls = LinkService.instance;
+                String kind = ls != null ? ls.linkKind() : bitrateKind;
+                if (!kind.equals(bitrateKind)) {
+                    int want = clampBitrate(c, bitrateFor(kind));
+                    Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
+                    try { c.setParameters(p); bitrate = want; FerryInput.log("mirror: now over " + kind + ": " + want / 1_000_000 + " Mbit/s"); } catch (Exception ignored) { }
+                    bitrateKind = kind;
+                }
                 frames = 0; bytes = 0; t0 = now; n = 0; warmup = false;
             }
         }
@@ -239,11 +280,13 @@ public class MirrorService extends Service {
         FerryInput.log("mirror: paused (" + why + "), capture kept for next time");
         send(LinkService.json("mirror_state").put2("state", "off").put2("reason", why));
         notifyState("Ready to show your screen on your Mac");
-        // Kept warm so reopening is instant; after 5 idle minutes let go of the capture completely.
+        // Kept warm so a dropped link picks up again at once; let go of the capture after a minute.
         main.removeCallbacks(idleStop);
-        main.postDelayed(idleStop, 5 * 60_000);
+        main.postDelayed(idleStop, 60_000);
     }
-    private final Runnable idleStop = () -> { if (paused && !stopping) stop("closed on the Mac for 5 minutes"); };
+    // 12-12 (owner): closing on the Mac ends sharing at once (LinkService: mirror_stop → stop). Only a dropped link
+    // pauses, so a Wi-Fi ↔ cable switch carries on; if the Mac doesn't come back for it in a minute, sharing ends.
+    private final Runnable idleStop = () -> { if (paused && !stopping) stop("the Mac didn't come back for 1 minute"); };
 
     /** True when it was paused and is now streaming again. */
     boolean resume() {
@@ -252,7 +295,7 @@ public class MirrorService extends Service {
         main.removeCallbacks(idleStop);
         userHere = false;
         w = h = 0;
-        fpsCap = 60;                  // each viewing starts at full speed; a slow start earlier doesn't stick
+        fpsCap = 120;                 // each viewing starts at full speed (capped to the target in reconfigure); a slow start earlier doesn't stick
         notifyState("Showing your screen on your Mac");
         reconfigureIfNeeded();
         holdScreen();
@@ -288,21 +331,23 @@ public class MirrorService extends Service {
 
     private void dim() {
         if (android.provider.Settings.System.canWrite(this)) { dimScreen(this); return; }
-        if (!android.provider.Settings.System.canWrite(this)) {
-            main.postDelayed(() -> { if (!paused && !stopping && android.provider.Settings.System.canWrite(this)) dim(); }, 3000);
-            return;
-        }
-        android.content.SharedPreferences p = LinkService.prefs(this);
-        android.content.ContentResolver r = getContentResolver();
-        try {
-            if (!p.contains("savedBrightness")) {
-                p.edit().putInt("savedBrightness", android.provider.Settings.System.getInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128))
-                        .putInt("savedBrightnessMode", android.provider.Settings.System.getInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, 1)).apply();
+        // 12-12 CMF: dimming needs Android's "Modify system settings" for Ferry, and no step ever asked for it, so a
+        // new phone stayed bright. Ask once, when it is first needed: Ferry flips it itself when its control switch is
+        // on; otherwise one quiet notification. It dims within 3 s of the switch going on.
+        android.content.SharedPreferences pr = LinkService.prefs(this);
+        if (!pr.getBoolean("writeSettingsAsked", false)) {
+            pr.edit().putBoolean("writeSettingsAsked", true).apply();
+            if (FerryInput.on()) { FerryInput.log("mirror: asking Android to let Ferry dim the screen (its switch, pressed by Ferry)"); FerryInput.allowWriteSettings(this); }
+            else {
+                FerryInput.log("mirror: can't dim the screen yet; a notification asks for \"Modify system settings\"");
+                Intent go = new Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:" + getPackageName()));
+                PendingIntent pi = PendingIntent.getActivity(this, 115, go, PendingIntent.FLAG_IMMUTABLE);
+                getSystemService(android.app.NotificationManager.class).notify(115, new Notification.Builder(this, LinkService.CH_EVENTS)
+                        .setSmallIcon(android.R.drawable.ic_menu_slideshow).setContentTitle("Keep this screen dark while your Mac shows it")
+                        .setContentText("Tap, then turn on \"Modify system settings\" for Ferry").setContentIntent(pi).setAutoCancel(true).build());
             }
-            android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
-            android.provider.Settings.System.putInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 0);
-            FerryInput.log("mirror: phone screen dimmed while the Mac uses it");
-        } catch (Exception e) { FerryInput.log("mirror: could not dim: " + e); }
+        }
+        main.postDelayed(() -> { if (!paused && !stopping && !userHere && android.provider.Settings.System.canWrite(this)) dim(); }, 3000);
     }
 
     /** Lowest backlight, remembering the user's own setting once (restoreBrightness puts it back). */

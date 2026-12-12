@@ -326,6 +326,8 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
         if (oemKiller() != null) step(LinkService.prefs(this).getBoolean("oemAutostartDone", false),
                 "Only if Ferry keeps disconnecting: let it run by itself (" + oemKiller() + " phones stop apps in the background)", v -> openAutostart());
+        step(Settings.System.canWrite(this), "Keep this screen dark while the Mac shows it (Modify system settings)", v ->
+                startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + getPackageName()))));
         step(Settings.canDrawOverlays(this), "Let the Mac open screen sharing directly", v ->
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
         step(has(Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS), "Text messages: codes to the Mac, send texts from it", v ->

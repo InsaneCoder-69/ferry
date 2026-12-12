@@ -16,6 +16,9 @@ public class MirrorActivity extends Activity {
         super.onCreate(b);
         if (MirrorService.instance != null || (asking != null && asking != this && !asking.isFinishing())) { finish(); return; }
         asking = this;
+        // 12-12 CMF: a cable's keyboard/mouse attaching rebuilt this screen while Android's box was up, and the rebuilt one
+        // asked again (two boxes). The manifest keeps it from being rebuilt; if it still is, the first box's answer comes here.
+        if (b != null) return;
         MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
         // Whole screen only: the Mac maps clicks onto the full display, so a single-app capture would misplace them.
         Intent ask = android.os.Build.VERSION.SDK_INT >= 34

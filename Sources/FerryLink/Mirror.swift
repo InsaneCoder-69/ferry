@@ -80,6 +80,10 @@ final class H264Feed {
 
 /// The phone's screen in a Mac window. Click, drag, scroll and type to use the phone (over USB, see UsbHid).
 final class MirrorWindowController: NSWindowController, NSWindowDelegate {
+    /// The phone aims its frame rate at the Mac's screen (60 Hz on most Macs, 120 on ProMotion ones): no point sending more.
+    static func startMessage() -> [String: Any] {
+        ["t": "mirror_start", "fps": NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60]
+    }
     let view = MirrorView()
     let feed = H264Feed()
     let hid: UsbHid
@@ -292,7 +296,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 guard let self, self.window != nil, self.framesShown == before else { return }
                 linkLog("mirror: no picture 3 s after the unlock; asking the phone again")
-                self.send(["t": "mirror_start"])
+                self.send(MirrorWindowController.startMessage())
             }
             return
         }

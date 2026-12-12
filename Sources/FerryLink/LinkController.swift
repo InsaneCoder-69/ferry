@@ -800,7 +800,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         }
         privnet.attached(s)
-        if mirror != nil { s.send(["t": "mirror_start"]) }       // the window stayed open across a reconnect
+        if mirror != nil { s.send(MirrorWindowController.startMessage()) }       // the window stayed open across a reconnect
         if lockWhenAway { startPresence(s) }
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
         if let t = clipWaiting, NSPasteboard.general.string(forType: .string) == t {
@@ -1602,7 +1602,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             return linkLog("mirror: waiting for the phone's private network")
         }
         linkLog("mirror: over \(overUsb ? "the cable" : "Wi-Fi") (phone control \(phoneInput ? "on" : "off"))")
-        session?.send(["t": "mirror_start"])
+        session?.send(MirrorWindowController.startMessage())
         session?.matchClocks()
         // A 0.4.5+ phone brings up its control switch itself before asking to share; older ones need the nudge.
         if !phoneInput && !hid.available && phoneAppOld { session?.send(["t": "input_setup"]) }

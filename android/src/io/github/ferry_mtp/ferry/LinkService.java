@@ -1125,7 +1125,8 @@ public class LinkService extends Service implements Link.Listener {
                 break;
             }
             case "file_end": closeIncoming(m.optInt("id")); break;
-            case "mirror_start": macWantsMirror = true; main.post(this::askMirror); break;
+            case "mirror_start": macWantsMirror = true; if (m.has("fps")) MirrorService.macFps = Math.max(30, Math.min(240, m.optInt("fps", 60)));
+                main.post(this::askMirror); break;
             case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y"), m.optInt("probe")); break;
             case "in_key": FerryInput.key(m.optString("k")); break;
             case "uc": FerryInput.pointer(m.optInt("on"), m.optDouble("x"), m.optDouble("y")); break;
@@ -1186,7 +1187,8 @@ public class LinkService extends Service implements Link.Listener {
             case "tether": { boolean on = m.optBoolean("on", true); main.post(() -> FerryInput.usbTether(this, on)); break; }
             case "input_setup": main.post(this::openInputSetup); break;
             case "battery_setup": main.post(this::openBatterySetup); break;
-            case "mirror_stop": macWantsMirror = false; main.post(() -> { MirrorService.pause("closed on the Mac"); relockIfMacUnlocked("Mac closed the phone screen"); }); break;
+            // 12-12 (owner): ✕ on the Mac ends everything, the phone's "sharing" dot included.
+            case "mirror_stop": macWantsMirror = false; main.post(() -> { MirrorService.stop("closed on the Mac"); relockIfMacUnlocked("Mac closed the phone screen"); }); break;
             case "mirror_key": { MirrorService ms = MirrorService.instance; if (ms != null) ms.requestKeyframe(); break; }
             case "hotspot_prompt": main.post(() -> {
                 FerryInput.log("hotspot: asked by the Mac (hotspot " + (HotspotHelper.isHotspotOn(this) ? "already on" : "off") + ", control service " + (FerryInput.on() ? "on" : "off") + ")");
@@ -1437,6 +1439,9 @@ public class LinkService extends Service implements Link.Listener {
     // ---------------------------------------------------------------- screen mirror
 
     /** Video goes out on the encoder's own thread. Returns false when there is no link (the mirror then stops). */
+    /** usb, wifi or relay: what carries the link now (the picture's bitrate follows it). */
+    String linkKind() { Link l = link; return l == null ? "wifi" : l.kind(); }
+
     boolean sendVideo(int flags, long pts, byte[] data) {
         Link l = link;
         if (l == null || l.closed) return false;
