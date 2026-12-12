@@ -827,7 +827,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
         }
         s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
-            guard let self, self.session === s else { return }
+            guard let self, s != nil, self.session === s else { return }    // review 12-12: nil === nil passed
             // Held for this whole block: `self.session = nil` below drops the last strong hold, and the weak `s` was
             // nil by the time the P3.5 fallback ran (12-12, realme: the Mac never went back to the parked relay).
             let ended = s
