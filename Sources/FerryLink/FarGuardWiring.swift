@@ -6,7 +6,8 @@ import LinkCore
 /// link allows it: the Phone Screen window starts its stream, and waiting files are sent.
 final class FarHold {
     /// Files to the phone held until a link allows them (sent in this order; each file once).
-    var files: [URL] = []
+    /// Held sends keep their resume id (12-12: a 200 MB send cut at 30 MB went whole again after the hold, not resumed).
+    var files: [(url: URL, rid: String, moves: Int)] = []
     /// The Phone Screen window is open but its stream is held.
     var mirrorHeld = false
 }
@@ -41,13 +42,13 @@ extension LinkController {
     }
 
     /// send(file:): true when the file was held (or, for a copied file, not sent); the caller stops there.
-    func farHoldFile(_ url: URL, clip: Bool, size: Int64) -> Bool {
+    func farHoldFile(_ url: URL, clip: Bool, size: Int64, rid: String, moves: Int) -> Bool {
         guard let s = session, !s.isClosed else { return false }
         let d = FarGuard.file(kind: s.transportKind, overData: bigOverData, bytes: size, clip: clip)
         let w: FarGuard.Why
         switch d {
         case .allow: return false
-        case .wait(let x): w = x; if !far.files.contains(url) { far.files.append(url) }
+        case .wait(let x): w = x; if !far.files.contains(where: { $0.url == url }) { far.files.append((url, rid, moves)) }
         case .refuse(let x): w = x
         }
         let n = FarGuard.fileNote(name: url.lastPathComponent, bytes: size, w, clip: clip)
@@ -63,7 +64,8 @@ extension LinkController {
               FarGuard.why(kind: s.transportKind, overData: bigOverData) == nil else { return }
         let files = far.files; far.files = []
         linkLog("file send: \(files.count) held file(s) go now (\(s.transportKind))")
-        for u in files where FileManager.default.fileExists(atPath: u.path) { send(file: u) }
+        // A cut send (moves > 0) asks the phone what arrived and continues from there.
+        for f in files where FileManager.default.fileExists(atPath: f.url.path) { send(file: f.url, clip: false, moves: f.moves, rid: f.rid) }
     }
 
     /// handle("file"): an older phone app (without its own check) offers a file over 20 MB far apart. Refused at the

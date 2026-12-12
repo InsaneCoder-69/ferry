@@ -1687,7 +1687,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // P3.4: far apart, files over 20 MB wait for a link that allows them (re-sends too: a cut big send must not
         // continue over the relay).
         if let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
-           farHoldFile(url, clip: clip, size: sz) { return }
+           farHoldFile(url, clip: clip, size: sz, rid: rid, moves: moves + (tries > 0 ? 1 : 0)) { return }
         // Step 4: no shared Wi-Fi and a big file: over the phone's private network (the re-sends and the fast lane's
         // fallback pass lane: false and never start a round).
         if !clip, useLane, let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
