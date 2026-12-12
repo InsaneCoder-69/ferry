@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
         title.setAccessibilityHeading(true);
 
         // Connection card: which Mac, and whether it's live.
-        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); statusCard = card;
         card.setBackground(rounded(night ? 0xFF22302A : 0xFFE6F2EC)); card.setPadding(pad, pad * 3 / 4, pad, pad * 3 / 4);
         status = new TextView(this); status.setTextSize(17); card.addView(status);
         statusDetail = new TextView(this); statusDetail.setTextSize(13); statusDetail.setAlpha(0.75f); card.addView(statusDetail);
@@ -275,6 +275,15 @@ public class MainActivity extends Activity {
         }
         if (setup == null) return;
         if (LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) pairBox.setVisibility(View.GONE);
+        if (!LinkService.isPaired(this)) {
+            // Unpaired while open (removed from the devices, or "Forget every Mac"): the way back comes first, under the
+            // status card, and an offer meant for a paired Mac goes away.
+            if (companionDialog != null && companionDialog.isShowing()) { companionDialog.dismiss(); Companion.cancel(); }
+            if (pairBox.getParent() == col && statusCard != null && col.indexOfChild(pairBox) != col.indexOfChild(statusCard) + 1) {
+                col.removeView(pairBox); col.addView(pairBox, col.indexOfChild(statusCard) + 1);
+            }
+            pairBox.setVisibility(View.VISIBLE);
+        }
         setup.removeAllViews(); extras.removeAllViews(); into = setup;
         PowerManager pm = getSystemService(PowerManager.class);
         boolean listener = getSystemService(android.app.NotificationManager.class)
@@ -438,6 +447,7 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout col;
+    private LinearLayout statusCard;
     private LinearLayout extras, into;
     private Button extrasHeader;
     private boolean extrasOpen;
