@@ -342,7 +342,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   listed it; the live scan slot now alternates name probe / full scan (3ae2334; round 3 found it on the full scan).
   Left: join time is set by the 10 s live-scan rule (20 s worst); trying the full scan first would cut ~10 s.
 
-**P1.5 The phone's private network sometimes invisible for a few seconds (item 11)** — 🟡 12-12 morning: 12/12 joined, median 8.05 s (bar 8), worst 10.4 s
+**P1.5 The phone's private network sometimes invisible for a few seconds (item 11)** — ✅ 12-12: with the first look at 2 s, 12/12 joined: median 7.3 s, worst 13.7 s (bars 8 / 15 s) s
 - 12-11 night: 🟡 built (phone sends the requested channels with `privnet_ready`; the Mac's first look waits until 3 s after
   "up"; defaults key `privnetFirstLook` sets it for A/B rounds, 0 = old behaviour). Needs the 12 rounds.
 - Before: one join took 21.3 s because the first live scan missed it (R22).
@@ -362,6 +362,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   session, the phone kept its network, and the next round's re-ask reused it with stale "Mac left" state (stopped 1 s
   in). Fixed in 0.4.157: stop over link + Bluetooth with the round's `rd`, phone ignores stops for other rounds and
   resets session state on a re-ask (PrivNetRulesTest +4). The second set ran on the fix with no stray stop.
+- 12-12 late morning, A/B of the first-look wait (realme 0.4.162, cable out, 6 rounds each): 1 s, Wi-Fi on not
+  joined: 8.5 / 14.0 / 7.3 / 7.3 / 7.2 / 7.3 (one miss); 2 s, Wi-Fi on not joined: 7.1 / 7.3 / 7.3 / 7.2 / 7.3 / 13.7
+  (one miss); 2 s, Wi-Fi off: 7.5 / 7.3 / 7.6 / 7.2 / 7.3 / 7.3. ✅ At 2 s (now the default, da0392a), 12 rounds:
+  median 7.3 s, worst 13.7 s. A miss costs one extra 10 s scan slot; it comes when the phone's network starts
+  beaconing just after the first look.
 
 **P1.6 Battery mode flipped to "optimised" after updates (item 10)**
 - 12-11 night: 🟡 built (`battery_mode` at session start, unlock and Ferry's screen; Mac Needs-you line with Show on Phone →
