@@ -821,9 +821,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             clipWaiting = nil; lastSentHash = t.hashValue; clipUnconfirmed = t; clipUnconfirmedAt = Date()
             s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
         }
-        s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
+        s.onClose = { [weak self, weak s] _ in
+            let wasDirect = s?.transportKind == "direct"
+            if wasDirect { linkLog("direct: the direct session's close reached the controller") }
+            DispatchQueue.main.async {
             guard let self, self.session === s else {
-                if s?.transportKind == "direct" { linkLog("direct: closed session was not the current one (\(self?.session?.transportKind ?? "none") is)") }
+                if wasDirect { linkLog("direct: closed session was not the current one (\(s == nil ? "it is gone" : "\(self?.session?.transportKind ?? "none") is"))") }
                 return
             }
             self.privnet.closed(s)
