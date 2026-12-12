@@ -304,6 +304,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - 06:10–06:33 on 0.4.152 (balanced): 8/8 delivered, 5/8 ≤ 3 s, median 2.61 s: no gain, so 0.4.153 goes back to low
   power. **Status: 🟡 delivery fixed (16/16 since 0.4.151), speed 11/16 ≤ 3 s, worst 4.3 s.** Left: the Mac side's ask
   latency (macOS advertising interval) and the realme battery exemption (P1.6), then rerun 10 with the phone unplugged.
+- 12-12 14:33–15:01 realme 0.4.168, relay off and door closed (re-armed every 4 copies), Bluetooth the only way:
+  **10/10 delivered, 10/10 ≤ 3 s** (0.30–1.15 s, median 0.6 s), all on a held channel; clipboard, relay and door
+  restored after. Proves the copy path and today's resend fix (92cd54c) over Bluetooth; the cold case (channel
+  dropped after long idle) still needs the night run with the phone face down.
 - Now: all earlier runs were held with the screen on.
 - Needs: night or the phone face down, unplugged, 30 min idle.
 - How: 10 Mac→phone copies 3 min apart with the Wi-Fi door closed (`door:<s>`), phone receipts counted.
@@ -572,6 +576,11 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: record how often a direct path forms on the owner's carrier and home router, and on a second carrier
   (P1.12's phone, if the owner chooses); success rate and setup time are logged per network, never names.
 - Pass: direct path ≤ 3 s when it forms; fallback never slower than without P3.5.
+- 12-12 🟡 part 1 built (ecc19a9, not wired): STUN client, candidate list and an authenticated hole punch on one UDP
+  socket, Mac and phone byte-compatible (shared vectors; harness 1021 checks, DirectPathTest 67; a Swift-against-Java
+  punch on loopback IPv4/IPv6 won in 0–3 ms). Design and wiring steps: docs/P3.5-DIRECT.md. Left: relay frames need
+  their class (today all class 2) before offers can ride them; the phone's STUN name lookup; the reliable sealed stream
+  over the socket; wiring in LinkController / LinkService; then the real-network test above.
 
 **P3.6 Phones without Play services** (4 h) — 🟡 built 12-11/12 night: UnifiedPushReceiver (no library, token-checked,
   https endpoints only) in both builds. Left: emulator test with a distributor app (needs a download: owner OK), the
