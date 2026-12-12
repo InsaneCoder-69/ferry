@@ -35,6 +35,8 @@ public class LeftoverFrameTest {
         frames.add(reply);
         check(firstReply(frames) == frames.size() - 1, "reply found behind leftovers");
         check(Link.looksLikeReply("{\"err\":\"no\"}".getBytes(StandardCharsets.UTF_8)), "refusal is a reply");
+        byte[] stale = "{\"stale\":1}".getBytes(StandardCharsets.UTF_8);       // the Mac's RelayTransport.staleFrame
+        check(Link.isStale(stale) && !Link.looksLikeReply(stale) && Link.skipLeftover(stale, 0), "the Mac's stale frame: ends an old session, skipped in a handshake");
         // Bounded: after 1000 skips the next frame is taken (and fails as before).
         List<byte[]> many = new ArrayList<>();
         for (int i = 0; i < 1100; i++) many.add(new byte[30]);

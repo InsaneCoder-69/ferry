@@ -247,6 +247,8 @@ final class Link {
             // Over the relay a plain handshake frame here means the Mac started a new session (its answer to a newer
             // hello, or its refusal): this one is over. Say so instead of a cipher error ("short frame").
             if (viaRelay && looksLikeReply(f)) throw new IOException("the Mac started a new relay session");
+            // The Mac's "this session is over" (it got our old session's frames where it waited for a hello): reconnect.
+            if (viaRelay && isStale(f)) throw new IOException("the Mac ended this relay session; linking again");
             byte[] p = rx.open(f);
             if (p.length == 0) continue;
             if (p[0] == 1) {
@@ -300,6 +302,10 @@ final class Link {
      */
     static boolean skipLeftover(byte[] f, int skippedSoFar) {
         return skippedSoFar < 1000 && !looksLikeReply(f);
+    }
+
+    static boolean isStale(byte[] f) {
+        return f != null && "{\"stale\":1}".equals(new String(f, StandardCharsets.UTF_8));
     }
 
     static boolean looksLikeReply(byte[] f) {

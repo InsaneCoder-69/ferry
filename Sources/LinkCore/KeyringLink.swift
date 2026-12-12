@@ -140,6 +140,14 @@ public final class KeyringClient {
         conn = transport; self.queue = queue; self.keyring = keyring
     }
 
+    /// The Mac's reply to a hello; its "stale" frames (RelayTransport.staleFrame, for an old relay session) are skipped.
+    func readReply(_ done: @escaping (Data?) -> Void, skipped: Int = 0) {
+        readFrame { [weak self] b in
+            if let b, b == RelayTransport.staleFrame, skipped < 1000, let self { return self.readReply(done, skipped: skipped + 1) }
+            done(b)
+        }
+    }
+
     func readFrame(_ done: @escaping (Data?) -> Void) {
         conn.receive(exactly: 4) { [weak self] d, _ in
             guard let self, let d, !self.closed else { return done(nil) }
@@ -189,7 +197,7 @@ public final class KeyringClient {
             var hello: [String: Any] = ["v": 1, "mode": "resume", "id": keyring.selfId, "name": keyring.selfName, "ek": ek.base64EncodedString()]
             if let kind { hello["kind"] = kind }
             writeFrame(encode(hello))
-            readFrame { [self] b in
+            readReply { [self] b in
                 guard let r = json(b) else { close(); return done(.failed("no answer")) }
                 if let e = r["err"] as? String { close(); return done(.failed(e)) }
                 guard let id = r["id"] as? String, let ekS = (r["ek"] as? String).flatMap({ Data(base64Encoded: $0) }),
@@ -236,7 +244,7 @@ public final class KeyringClient {
             let hello = encode(["v": 1, "mode": "join", "id": keyring.selfId, "name": keyring.selfName, "kind": kind,
                                 "commit": KeyringJoin.commit(ek: ek, idk: keyring.publicKey).base64EncodedString()])
             writeFrame(hello)
-            readFrame { [self] b in
+            readReply { [self] b in
                 guard let b, let r = json(b) else { return finish(.failed("no answer")) }
                 if let e = r["err"] as? String { return finish(.failed(e)) }
                 guard let id = r["id"] as? String, let ekS = (r["ek"] as? String).flatMap({ Data(base64Encoded: $0) }),

@@ -111,6 +111,16 @@ public final class RelayTransport: LinkTransport {
 
     public func send(_ d: Data, done: @escaping (String?) -> Void) { send(d, class: Self.classMailbox, done: done) }
 
+    /// A frame the Mac sends when a frame of the phone's old session comes before its hello (12-12 live: the phone's
+    /// old session was still open and never sent a new hello; both sides waited). A phone's open session can't open it
+    /// (too short to be sealed: "short frame"; 0.4.183 names it), so it ends and the phone sends a fresh hello; a phone
+    /// in a fresh handshake skips it (not a reply). Plain JSON, no secret in it.
+    public static let staleFrame = Data(#"{"stale":1}"#.utf8)
+    public func endStalePeer() {
+        var len = UInt32(Self.staleFrame.count).bigEndian
+        send(Data(bytes: &len, count: 4) + Self.staleFrame) { _ in }
+    }
+
     /// P3.5: one class-1 message (a sealed DirectNote; at most 64 KB − 1), outside the link's byte stream.
     public func sendNote(_ note: Data, done: @escaping (String?) -> Void) {
         guard note.count < Self.maxMessage else { return done("note too big") }
