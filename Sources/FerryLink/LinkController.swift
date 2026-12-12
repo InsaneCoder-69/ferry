@@ -796,7 +796,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if !directPark(s) { session?.close("replaced by \(s.transportKind)") }            // P3.5: a direct session parks the relay one
         dropPartialDownloads()
         session = s
-        if s.transportKind != "direct" { direct.phoneWelcomes = false; direct.gap = 60 }    // P3.5: its info says again
+        if s.transportKind != "direct" { direct.phoneWelcomes = false; direct.gap = 15 }    // P3.5: its info says again
         if s.transportKind != "relay", let w = relayWait { w.cancel(); relayWait = nil }
         s.send(relayMessage())
         macBeacon.setLinkUp(true)
@@ -1671,6 +1671,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // Not while held far apart (12-12: "usb control: on" for a held window, then the relay session dropped 6 s later).
         m.usbHidAllowed = { [weak self] in guard let self else { return false }; return self.usbLinkOn && !self.phoneInput && !self.far.mirrorHeld }
         m.viaCable = { [weak self] in self?.overUsb ?? false }
+        m.viaKind = { [weak self] in self?.session?.transportKind ?? "" }
         m.airControl = phoneInput
         m.phoneAppOld = phoneAppOld
         if let l = phoneLock { m.lockState(l) }

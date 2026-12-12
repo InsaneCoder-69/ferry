@@ -617,6 +617,10 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   (0.4.188), the phone's tile toast cut to 2 lines (now a box), USB control switched on for a held window and the relay
   session dropped 6 s later (now off while held; the next two held windows kept the relay up), the note named a menu
   setting the owner couldn't find (now a button that also turns the direct path on), its text centring lost on a click.
+  22:51 button → direct path (owner): first try "the phone did not dial", retry 2 min later (now 15 s, doubling), then
+  up in 2.8 s (IPv6 local); Phone Screen over direct, no share prompt: ✅ works but 🐞 laggy (owner): phone sent 4.9
+  Mbit/s into a 4 Mbit/s cap; frame age 166 ms median, 888 ms p95 (Wi-Fi ~55 ms). DirectStream has no latency bound
+  for video: with the helper (bounded video queue / back-pressure to the encoder).
 - How: `LinkController` gains a relay session kind beside usb/wifi; it is used only when no local link exists; a local
   link replaces it at once (the way Wi-Fi replaces a stale cable session today). Phone Screen and files > 20 MB stay on
   local links by default; far apart they may use a direct path (P3.5) only if the person turns on "Phone Screen and

@@ -494,6 +494,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     // Delay, measured all the time (owner, 12-09: "way laggier than before"): how old each frame is when it reaches the
     // Mac (phone capture, encode, link), and how long it then waits for the Mac's main thread. Logged every 10 s.
     var viaCable: (() -> Bool)?
+    var viaKind: (() -> String)?
     private var ages: [Double] = [], bigAges: [Double] = [], odd = 0, waits: [Double] = [], statT0 = CACurrentMediaTime(), statFrames = 0
     private func noteDelay(age: Double?, arrived: CFTimeInterval, size: Int) {
         let now = CACurrentMediaTime()
@@ -509,7 +510,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             : "\(pct(ages, 0.5)) ms median, \(pct(ages, 0.95)) ms p95 (changed frames: \(bigAges.isEmpty ? "none" : "\(pct(bigAges, 0.5)) ms median, \(pct(bigAges, 0.95)) ms p95"))"
             + (odd > 0 ? ", \(odd) frames with an unmatched clock" : "")
         linkLog(String(format: "mirror: %.0f fps over %@; frame age on arrival %@; then waits for the Mac %d ms median, %d ms worst",
-                       Double(statFrames) / (now - statT0), (viaCable?() ?? false) ? "the cable" : "Wi-Fi", agePart,
+                       Double(statFrames) / (now - statT0), { switch viaKind?() ?? "" { case "usb": return "the cable"; case "direct": return "a direct path"; case "relay": return "the relay"
+                         default: return (viaCable?() ?? false) ? "the cable" : "Wi-Fi" } }(), agePart,
                        pct(waits, 0.5), Int(waits.max() ?? 0)))
         ages.removeAll(keepingCapacity: true); bigAges.removeAll(keepingCapacity: true); odd = 0
         waits.removeAll(keepingCapacity: true); statFrames = 0; statT0 = now

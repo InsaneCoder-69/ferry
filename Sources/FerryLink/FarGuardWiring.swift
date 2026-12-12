@@ -94,6 +94,7 @@ extension LinkController {
         // On: a direct path must be tried at all for this to mean anything (its switch was off by default).
         let directWasOff = bigOverData && !UserDefaults.standard.bool(forKey: "directPath")
         if directWasOff { UserDefaults.standard.set(true, forKey: "directPath"); linkLog("direct: switch on (with the mobile-data setting)") }
+        if bigOverData { direct.lastTry = .distantPast; direct.gap = 15 }       // try as soon as the phone says it welcomes it
         if let s = session, !s.isClosed {
             if directWasOff { s.send(["t": "direct_switch", "on": true]) }
             s.send(relayMessage())

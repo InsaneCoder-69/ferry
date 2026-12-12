@@ -14,7 +14,7 @@ final class DirectWiring {
     /// The phone said (in "info") that it welcomes offers, for the current session.
     var phoneWelcomes = false
     /// Gap before the next try after a loss: 1 min, doubling to 15 min; back to 1 min after a win or a new session.
-    var gap: TimeInterval = 60
+    var gap: TimeInterval = 15        // 12-12 owner: a first miss waited 2 min; now 15 s, doubling to 15 min
 }
 
 extension LinkController {
@@ -33,7 +33,7 @@ extension LinkController {
         a.onTransport = { [weak self, weak a] t in
             guard let self else { return t.cancel() }
             linkLog(String(format: "direct: path up in %.1f s over a %@ address; the session moves off the relay", Date().timeIntervalSince(started), a?.wonKind ?? "?"))
-            DispatchQueue.main.async { self.direct.gap = 60 }
+            DispatchQueue.main.async { self.direct.gap = 15 }
             self.server.accept(t)
             DispatchQueue.main.async { self.direct.attempt = nil }
         }
@@ -41,8 +41,8 @@ extension LinkController {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.direct.attempt = nil
-                linkLog("direct: no path (\(why)); staying on the relay, next try in \(Int(self.direct.gap / 60)) min")
-                self.direct.gap = min(self.direct.gap * 2, 900)
+                self.direct.gap = min(self.direct.gap * 2, 900)       // logged as it will be (it said 1 min, then waited 2)
+                linkLog("direct: no path (\(why)); staying on the relay, next try in \(Int(self.direct.gap)) s")
             }
         }
         linkLog("direct: trying a direct path")
