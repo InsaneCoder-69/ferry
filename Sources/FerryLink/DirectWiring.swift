@@ -30,9 +30,9 @@ extension LinkController {
         rt.onNote = { [weak a] in a?.noteArrived($0) }
         rt.onNoteRefused = { [weak a] in a?.cancel("the relay is busy") }
         let started = Date()
-        a.onTransport = { [weak self] t in
+        a.onTransport = { [weak self, weak a] t in
             guard let self else { return t.cancel() }
-            linkLog(String(format: "direct: path up in %.1f s; the session moves off the relay", Date().timeIntervalSince(started)))
+            linkLog(String(format: "direct: path up in %.1f s over a %@ address; the session moves off the relay", Date().timeIntervalSince(started), a?.wonKind ?? "?"))
             DispatchQueue.main.async { self.direct.gap = 60 }
             self.server.accept(t)
             DispatchQueue.main.async { self.direct.attempt = nil }

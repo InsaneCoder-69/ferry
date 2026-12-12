@@ -409,6 +409,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   on the network) and the code → linked. Then the "reconnects by itself" box (explained) → Android's device search,
   which on the emulator ends in "turn Bluetooth on" → Cancel → Android's "run in background" box (dismissed; stays
   reachable under Extras). Notifications: 3 taps. Control switch: 4 taps. Setup about 4 minutes, 0 dead ends.
+  Fixed after (0.4.177–178): no box at first open; after pairing Android's notification box, then the background box,
+  one at a time (they had stacked), both named in the pair section first; checked on a fresh virtual phone.
   Still to do: the browser download (restricted settings), every feature once (P1.11), a fresh Mac.
   - Side finding: the control service is unhooked briefly by uiautomator's screen dump (test tooling only). Made the
     service's cleanup clear only its own copy, so a new copy bound before the old one is gone can't be lost.
@@ -432,7 +434,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
     0.4.172). Fixed (bfab2f5): a pending cable answer holds an update for 12 s at most. Check: the test phone was sent
     the update 10 s after linking with the realme on the cable; it asked for "Install unknown apps" (one switch), then
     installed and restarted in 1 s. No confirm box came up, so fix 2's auto-press was not exercised (Android 14 lets
-    an app update itself silently once allowed).
+    an app update itself silently once allowed). Android 13 (16:25) the same, even with Ferry's installer of record set
+    to another store. The CMF's real confirm box (08:17, Android 16, after fix 2 landed) was gone and the new version
+    running 3 s later, but no "pressed" line survived the restart: ambiguous, not a pass. Fix 2 stays unexercised.
   - Log export read from the share preview: Mac and Wi-Fi names, addresses and ids hidden, but received file names on
     "file saved:" lines were not. Fixed in 0.4.174 (51e3218), same rule and vector on both sides.
 
@@ -623,11 +627,16 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   1.1–2.0 s after the relay link, 3/3; round trips 13–115 ms (relay: 0.7–1.8 s). Fallback when the direct path ends:
   first try the phone went back to the relay and the Mac didn't (its close handler lost the session, also breaking the
   cable-drop Wi-Fi wake, which never fired); fixed (9877f1a), then both sides back on the relay in < 1 s.
-  12-12 17:39, realme on mobile data (owner turned Wi-Fi off), Mac at home: ✅ direct path through the carrier up in
-  1.5 s; round trips 76–166 ms (relay 515–1082 ms); cut → both back on the relay in < 1 s. Found: the phone listened for
-  offers only if its switch was on when its relay link opened, and the Mac never tried again after a loss; fixed
-  (retry from relayTick, 1 min doubling to 15 min, reset on a win or a new session). Seen once, not chased: a relay
-  reconnect right after a door cut gave "bad hello" on the Mac and "short frame" on the phone (relinked 13 s later).
+  12-12 17:33–17:45, realme on mobile data (owner turned Wi-Fi off; it came back on Wi-Fi at 17:45), Mac at home: a
+  direct path formed in 1.5 s; round trips 76–166 ms (relay 515–1082 ms); cut → both back on the relay in < 1 s. Which
+  address kind won (IPv4 public vs IPv6) was not logged then; now it is (no addresses), so the next run says whether it
+  was a punch through the carrier's NAT. Found: the phone listened for offers only if its switch was on when its relay
+  link opened, and the Mac never tried again after a loss. Built in 0.4.179, not yet exercised on a device: the phone
+  checks the switch per offer; the Mac retries from relayTick (1 min doubling to 15 min, reset on a win or new session).
+  🐞 Open, blocks turning the switch on by default ("fallback never slower"): 4 times today (11:17, 11:23, 11:29,
+  12:06 UTC), a relay relink right after a cut got "bad hello" on the Mac and "short frame" on the phone, costing
+  13–20 s. Likely the relay's held frames of the old session reaching the new one (hold.js keeps them for a
+  reconnecting side). Affects plain relay relinks too (P3.4), not only direct.
   Left: more networks and carriers (success rate per network); the decisions in
   docs/P3.5-DIRECT.md (keep the relay parked, retry rule, timeouts, big files and Phone Screen over direct).
 

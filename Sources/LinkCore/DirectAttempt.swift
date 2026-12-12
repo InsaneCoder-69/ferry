@@ -20,6 +20,8 @@ public final class DirectAttempt {
     private var transport: DirectTransport?
     private var mine: DirectCandidates?
     private var answered = false, offered = false, ended = false, handedOver = false
+    /// What kind of address won, for the log (never the address): "IPv4 public", "IPv6 local", "IPv4 other"…
+    public private(set) var wonKind: String?
 
     /// The transport, once the other side's first data arrived (Mac) or this side won (phone). Hand it to the link.
     public var onTransport: ((DirectTransport) -> Void)?
@@ -91,7 +93,11 @@ public final class DirectAttempt {
         path.punch(peer: theirs.addresses, punchSecret: ps, budget: budget) { [weak self] win in
             guard let self else { return }
             self.q.async {
-                if let w = win { t.setPeer(w.address) }
+                if let w = win {
+                    t.setPeer(w.address)
+                    let k = theirs.list.first(where: { $0.address == w.address })?.kind
+                    self.wonKind = (w.address.ip.contains(":") ? "IPv6 " : "IPv4 ") + (k == .host ? "local" : k == .mapped ? "public" : "other")
+                }
                 self.q.asyncAfter(deadline: .now() + self.dataGrace) { if !self.handedOver { self.end(win == nil ? "no direct path" : "the phone did not dial") } }
             }
         }
