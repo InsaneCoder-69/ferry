@@ -12,7 +12,7 @@ enum StallWatch {
         let t = Thread {
             var lastSample = Date.distantPast
             while true {
-                let sent = Date()
+                let sent = ProcessInfo.processInfo.systemUptime      // stops while the Mac sleeps: a sleep is not a stall
                 let answered = DispatchSemaphore(value: 0)
                 DispatchQueue.main.async { answered.signal() }
                 if answered.wait(timeout: .now() + 1.0) == .timedOut {
@@ -29,7 +29,7 @@ enum StallWatch {
                         linkLog("stall: main thread busy over 1 s; sampling to \((out as NSString).lastPathComponent)")
                     }
                     answered.wait()
-                    linkLog(String(format: "stall: the main thread was blocked %.1f s", Date().timeIntervalSince(sent)))
+                    linkLog(String(format: "stall: the main thread was blocked %.1f s", ProcessInfo.processInfo.systemUptime - sent))
                 }
                 Thread.sleep(forTimeInterval: 0.5)
             }

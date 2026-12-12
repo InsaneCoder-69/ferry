@@ -70,7 +70,12 @@ final class Link {
      * P3.4: the same handshake over the relay (resume mode only; {@link RelaySocket#connect}). The relay socket stands in
      * for the TCP socket, so timeouts and close() work as on Wi-Fi; peer() is null, as on the cable.
      */
-    void openRelay(RelaySocket rs, String phoneId, String phoneName, byte[] lt) throws Exception {
+    /** How long to wait for the Mac's answer to the hello. Over the relay after a push wake the Mac's room may open
+     *  up to 20 s later (the relay holds the hello meanwhile), so that case waits 25 s (12-12: 8 s gave up, 45 s to link). */
+    private int helloWaitMs = 8000;
+
+    void openRelay(RelaySocket rs, String phoneId, String phoneName, byte[] lt, int helloWaitMs) throws Exception {
+        this.helloWaitMs = helloWaitMs;
         sock = rs;
         viaRelay = true;
         in = new DataInputStream(rs.getInputStream());
@@ -114,7 +119,7 @@ final class Link {
                 if (++restarts > 8) throw new IOException("the Mac keeps reopening the cable");
                 writeFrame(helloBytes); sentAt = now;
             }
-            if (sock != null) sock.setSoTimeout(8000);
+            if (sock != null) sock.setSoTimeout(helloWaitMs);
             first = readFrame();
             if (first != REOPENED) break;
         }

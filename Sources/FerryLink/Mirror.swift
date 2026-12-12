@@ -398,6 +398,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             }
         case "on":
             coverState(false)
+            waitsForTap = false
             phoneState = "Live"
             // Android stops sharing while the phone is locked, so a live picture means it is unlocked.
             if phoneLocked { phoneLocked = false; showLockPanel(false) }

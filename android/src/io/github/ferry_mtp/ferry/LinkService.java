@@ -650,8 +650,8 @@ public class LinkService extends Service implements Link.Listener {
             l.keyring = keyring(this);
             // 12-12: woken 7 s before the Mac's room opened, an 8 s wait gave up just as the Mac came (45 s to link).
             boolean woken = pushWokeAt != 0 && now - pushWokeAt < 60_000;
-            RelaySocket rs = RelaySocket.connect(u, lt, "phone", woken ? 25_000 : 8000);
-            l.openRelay(rs, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, lt);
+            RelaySocket rs = RelaySocket.connect(u, lt, "phone", 8000);
+            l.openRelay(rs, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, lt, woken ? 25_000 : 8000);
         } catch (Exception e) {
             FerryInput.log("relay: no link (" + e.getMessage() + ")");
             l.close();
@@ -1451,7 +1451,7 @@ public class LinkService extends Service implements Link.Listener {
      */
     /** Set while the Mac waits for the control switch to be turned on; mirroring then starts by itself. */
     volatile boolean mirrorAfterInput;
-    private long inputAskedAt;
+    private long inputAskedAt, mirrorAskedAt;
 
     void askMirror() {
         if (android.os.SystemClock.uptimeMillis() < FerryInput.expectInstallUntil) {      // an update prompt is up: don't cover it
@@ -1484,6 +1484,9 @@ public class LinkService extends Service implements Link.Listener {
             return;
         }
         mirrorAfterInput = false;
+        // 12-12: the unlock path and the Mac's "no picture in 3 s" retry can both ask within a moment: one share box only.
+        if (mirrorAskedAt != 0 && now - mirrorAskedAt < 5000) { FerryInput.log("mirror: already asking the phone; not asking twice"); return; }
+        mirrorAskedAt = now;
         send(json("mirror_state").put2("state", "asking"));
         Intent ask = new Intent(this, MirrorActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent pi = PendingIntent.getActivity(this, 5, ask, PendingIntent.FLAG_IMMUTABLE);
