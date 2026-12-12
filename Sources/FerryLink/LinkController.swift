@@ -661,6 +661,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             return
         }
         if let w = relayWait, !w.isDead { return }
+        // 12-12 live: a room whose handshake had started was replaced by the next tick's room (8 s lost): let it finish.
+        if let h = relayShaking, !h.isDead, Date().timeIntervalSince(relayShakingAt) < 15 { return }
+        relayShaking = nil
         // A room that died with no phone (relay down, network gone): wait longer each time, 20 s up to 10 min (review #6).
         if relayWait != nil { relayWait = nil; relayOpenGap = min(relayOpenGap * 2, 600); relayNextOpen = Date().addingTimeInterval(relayOpenGap) }
         if Date() < relayNextOpen { return }
@@ -672,9 +675,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         t.open(onFirstData: { [weak self] in
             guard let self else { return }
             self.server.accept(t)
-            DispatchQueue.main.async { if self.relayWait === t { self.relayWait = nil; self.relayOpenGap = 20 } }
+            DispatchQueue.main.async { if self.relayWait === t { self.relayWait = nil; self.relayOpenGap = 20; self.relayShaking = t; self.relayShakingAt = Date() } }
         })
+        // 12-12 live: the Mac has no session here, so any relay session the phone still holds is over. Tell it now
+        // (it waited ~19 s for the phone to say something first); a phone in a fresh handshake skips this frame.
+        t.endStalePeer()
     }
+    private weak var relayShaking: RelayTransport?
+    private var relayShakingAt = Date.distantPast
     private var relayWokeAt = Date.distantPast
     private var relayOpenGap: TimeInterval = 20
     private var relayNextOpen = Date.distantPast
