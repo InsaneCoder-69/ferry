@@ -315,6 +315,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - How: `kit/batthour.sh` with µAh, no probes inside the hour; one hour Wi-Fi link held, one hour Bluetooth only.
 - Test: ≤ 1 %/h of the phone's capacity in each mode; report mAh/h.
 
+- 12-12 11:10–12:12, realme 0.4.162, unplugged, Bluetooth only (Wi-Fi and cable refused), owner's normal light use:
+  5004.0 → 4964.0 mAh = 40 mAh in 62 min (≈0.8 %/h). P0.3's precise reading works for both ends.
 **P1.4 Hotspot tile: the unexplained 10 s (R23)** — ✅ 12-12 morning: 3 rounds pass on the realme (details below)
 - 12-12 night: rounds blocked by a macOS Keychain password prompt: a new Ferry build can't read the saved hotspot
   password without the Mac's password (likely part of the 10 s). Fixed (0.4.146): with the phone connected, the tap asks the phone first
@@ -377,6 +379,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   button that opens `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (already declared); never repeated within 24 h.
 - Test: flip the setting on an emulator → one Mac line within 10 s; flip back → the line goes.
 
+- 12-12: "unrestricted" reported before and after the 0.4.162, 0.4.163 and 0.4.164 updates (no flip seen on the realme).
 **P1.7 Phone Screen on a locked phone, PIN typed on the Mac (1.3)** — ✅ 12-12 (one minor bug open, below)
 - Needs: owner break A; the owner types their own PIN on the Mac.
 - Test: unlock works, the phone's screen stays dark, relocks when the window closes.
@@ -419,6 +422,8 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: incoming call shows on the Mac; answer and decline from the Mac; dial from the Mac (Contacts tile); text in and
   reply from the Mac; text sent from the Messages window. Voice stays on the phone (1.13 wall).
 
+- 12-12: ✅ dial from the Mac (owner's named number): the realme placed the call, voice on the phone as designed.
+  Left: incoming answer/decline from the Mac, texts (owner names the words), after lunch.
 **P1.13 Backlog left from the tally (ECOSYSTEM R3)** — (b) and (c) 🟡 built in 0.4.138 ((b): after an unlock, an invisible
   activity asks once, the helper presses Allow; never again after a refusal or a second off; rule host-tested in
   `PrivNetRulesTest`. (c): Ferry's own page with a fallback to the list). (a) needs the cable.
@@ -467,6 +472,9 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Needs: D9. How: `SMAppService.mainApp.register()` behind a menu switch, on by default; at login FERRY_QUIET behaviour
   (no window). Test: restart the Mac; `session open` within 60 s of the desktop appearing, no window.
 
+- 12-12 restart: ✅ Ferry started by itself (login item) ~1 min after boot and took the cable; link timing not
+  measurable (a login start kept no log). Since 22e076d/924f216 Ferry keeps ~/Library/Logs/Ferry/ferry.log, so the
+  next ordinary restart gives the number. Owner declined a second restart today.
 **P1.18 Payments keep working (D10)** — 🟡 built 12-11 night (0.4.139+): control switch is an optional extra; payment
   pause verified on the Android 14 emulator with a test bank app (pauses ≈ 0.6 s after it opens, quiet notification,
   back on → "back on after a payment pause", notification gone); the Mac is told "paused" (also after a reconnect);
