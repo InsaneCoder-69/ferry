@@ -336,14 +336,17 @@ final class UniversalControl {
         if wheelEvents > 0 { linkLog("universal control: scrolling \(wheelEvents) events, \(Int(wheelRaw)) points, \(wheelSent) wheel notches sent"); wheelEvents = 0; wheelRaw = 0; wheelSent = 0 }
         send(["t": "uc", "on": 0])
         stopTap()
-        CGAssociateMouseAndMouseCursorPosition(1)
         if let s = screen {
             // Back on the Mac where it left, just inside the edge (CG coordinates start at the top of the main screen).
             let top = NSScreen.screens.first?.frame.maxY ?? s.frame.maxY
             let y = edgeSeen && edgeIn ? edgeY : py / h        // where Android's own pointer really is, when the phone says
             let nsY = s.frame.maxY - max(0, min(1, y)) * s.frame.height
+            // 12-12 (owner: "the trackpad feels laggy"): after a warp macOS ignores the mouse for 0.25 s by default, so
+            // every return from the phone stuck for a moment. No pause: the cursor moves on at once.
+            CGEventSource(stateID: .combinedSessionState)?.localEventsSuppressionInterval = 0
             CGWarpMouseCursorPosition(CGPoint(x: s.frame.maxX - 8, y: top - nsY))
         }
+        CGAssociateMouseAndMouseCursorPosition(1)
         hideCursor(false)
         linkLog("universal control: off")
     }
