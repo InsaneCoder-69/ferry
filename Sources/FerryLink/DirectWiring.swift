@@ -11,6 +11,10 @@ final class DirectWiring {
     /// The relay session kept while a direct one runs.
     var standby: Session?
     var lastTry = Date.distantPast
+    /// The phone said (in "info") that it welcomes offers, for the current session.
+    var phoneWelcomes = false
+    /// Gap before the next try after a loss: 1 min, doubling to 15 min; back to 1 min after a win or a new session.
+    var gap: TimeInterval = 60
 }
 
 extension LinkController {
@@ -18,7 +22,7 @@ extension LinkController {
     func directMaybeStart(_ s: Session) {
         guard DirectWiring.on, s === session, s.transportKind == "relay", let rt = s.transport as? RelayTransport,
               let keys = s.directNoteKeys, direct.attempt == nil,
-              Date().timeIntervalSince(direct.lastTry) > 60 else { return }
+              Date().timeIntervalSince(direct.lastTry) > direct.gap else { return }
         direct.lastTry = Date()
         let lt = rt.pairSecret                  // the secret both sides opened the room with (the phone's "lt")
         let a = DirectAttempt(role: .mac, pairSecret: lt, noteKeys: keys, sendNote: { rt.sendNote($0) { _ in } })
@@ -29,12 +33,17 @@ extension LinkController {
         a.onTransport = { [weak self] t in
             guard let self else { return t.cancel() }
             linkLog(String(format: "direct: path up in %.1f s; the session moves off the relay", Date().timeIntervalSince(started)))
+            DispatchQueue.main.async { self.direct.gap = 60 }
             self.server.accept(t)
             DispatchQueue.main.async { self.direct.attempt = nil }
         }
         a.onEnd = { [weak self] why in
-            linkLog("direct: no path (\(why)); staying on the relay")
-            DispatchQueue.main.async { self?.direct.attempt = nil }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.direct.attempt = nil
+                linkLog("direct: no path (\(why)); staying on the relay, next try in \(Int(self.direct.gap / 60)) min")
+                self.direct.gap = min(self.direct.gap * 2, 900)
+            }
         }
         linkLog("direct: trying a direct path")
         a.start()
@@ -58,6 +67,12 @@ extension LinkController {
         }
         linkLog("direct: path ended; back on the relay session")
         attach(r)
+    }
+
+    /// Every 20 s (relayTick): on a relay session whose phone welcomes offers, try again once the gap has passed.
+    func directRetryTick() {
+        guard DirectWiring.on, direct.phoneWelcomes, let s = session, s.transportKind == "relay" else { return }
+        directMaybeStart(s)
     }
 
     /// A nearby session came: the parked relay session and any try end.

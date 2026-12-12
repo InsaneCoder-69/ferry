@@ -623,7 +623,12 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   1.1–2.0 s after the relay link, 3/3; round trips 13–115 ms (relay: 0.7–1.8 s). Fallback when the direct path ends:
   first try the phone went back to the relay and the Mac didn't (its close handler lost the session, also breaking the
   cable-drop Wi-Fi wake, which never fired); fixed (9877f1a), then both sides back on the relay in < 1 s.
-  Left: the real-network test (phone on mobile data, Mac at home), success rate per network; the decisions in
+  12-12 17:39, realme on mobile data (owner turned Wi-Fi off), Mac at home: ✅ direct path through the carrier up in
+  1.5 s; round trips 76–166 ms (relay 515–1082 ms); cut → both back on the relay in < 1 s. Found: the phone listened for
+  offers only if its switch was on when its relay link opened, and the Mac never tried again after a loss; fixed
+  (retry from relayTick, 1 min doubling to 15 min, reset on a win or a new session). Seen once, not chased: a relay
+  reconnect right after a door cut gave "bad hello" on the Mac and "short frame" on the phone (relinked 13 s later).
+  Left: more networks and carriers (success rate per network); the decisions in
   docs/P3.5-DIRECT.md (keep the relay parked, retry rule, timeouts, big files and Phone Screen over direct).
 
 **P3.6 Phones without Play services** (4 h) — 🟡 built 12-11/12 night: UnifiedPushReceiver (no library, token-checked,

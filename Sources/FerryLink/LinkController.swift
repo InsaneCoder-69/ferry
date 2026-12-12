@@ -652,6 +652,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Every 20 s (with the wake timer): no link and a relay set → keep one room open for the last phone. The phone
     /// tries the relay only after its nearby tries fail, and a nearby link replaces a relay session at once.
     func relayTick() {
+        directRetryTick()                   // P3.5
         guard let base = relayBase, session == nil, !sleeping, !soloActive,
               let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = store.secret(for: id) else {
             if session != nil || relayBase == nil, let w = relayWait { w.cancel(); relayWait = nil }
@@ -771,6 +772,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if !directPark(s) { session?.close("replaced by \(s.transportKind)") }            // P3.5: a direct session parks the relay one
         dropPartialDownloads()
         session = s
+        if s.transportKind != "direct" { direct.phoneWelcomes = false; direct.gap = 60 }    // P3.5: its info says again
         if s.transportKind != "relay", let w = relayWait { w.cancel(); relayWait = nil }
         s.send(["t": "relay", "url": relayBase?.absoluteString ?? ""])
         macBeacon.setLinkUp(true)
@@ -877,7 +879,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "keyring", "keyring_log": family.message(m)
         case "info":
             linkLog("phone: \(m["model"] ?? "") Android \(m["android"] ?? "")")
-            if m["direct"] as? Int == 1, let s = session { directMaybeStart(s) }      // P3.5: the phone welcomes offers
+            direct.phoneWelcomes = m["direct"] as? Int == 1                     // P3.5: the phone welcomes offers
+            if direct.phoneWelcomes, let s = session { directMaybeStart(s) }
             phoneInput = m["input"] as? Bool ?? false
             phonePaused = !phoneInput && m["inputPaused"] as? Bool == true      // a pause survives a reconnect (review #3)
             phoneFiles = m["files"] as? Bool

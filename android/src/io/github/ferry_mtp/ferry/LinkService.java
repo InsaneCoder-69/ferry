@@ -652,7 +652,7 @@ public class LinkService extends Service implements Link.Listener {
             boolean woken = pushWokeAt != 0 && now - pushWokeAt < 60_000;
             RelaySocket rs = RelaySocket.connect(u, lt, "phone", 8000);
             l.openRelay(rs, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, lt, woken ? 25_000 : 8000);
-            if (directOn(this)) { final Link rl = l; rs.onNote = note -> directOffer(rl, rs, note); }      // P3.5
+            { final Link rl = l; rs.onNote = note -> directOffer(rl, rs, note); }      // P3.5: directOffer checks the switch, so turning it on mid-link works
         } catch (Exception e) {
             FerryInput.log("relay: no link (" + e.getMessage() + ")");
             l.close();
