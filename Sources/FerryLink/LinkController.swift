@@ -821,14 +821,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             clipWaiting = nil; lastSentHash = t.hashValue; clipUnconfirmed = t; clipUnconfirmedAt = Date()
             s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
         }
-        s.onClose = { [weak self, weak s] _ in
-            let wasDirect = s?.transportKind == "direct"
-            if wasDirect { linkLog("direct: the direct session's close reached the controller") }
-            DispatchQueue.main.async {
-            guard let self, self.session === s else {
-                if wasDirect { linkLog("direct: closed session was not the current one (\(s == nil ? "it is gone" : "\(self?.session?.transportKind ?? "none") is"))") }
-                return
-            }
+        s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
+            guard let self, self.session === s else { return }
+            // Held for this whole block: `self.session = nil` below drops the last strong hold, and the weak `s` was
+            // nil by the time the P3.5 fallback ran (12-12, realme: the Mac never went back to the parked relay).
+            let ended = s
             self.privnet.closed(s)
             self.universal.stop()
             // A copy sent just before the link died (12-12: one sent on a dead relay socket was lost): the next link sends it again.
@@ -838,14 +835,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog("clip to phone: not confirmed before the link closed; sending it again on the next link")
             }
             self.clipUnconfirmed = nil
-            if s?.transportKind == "usb", let t = self.updateOverUsbAt, -t.timeIntervalSinceNow < 180 {
+            if ended?.transportKind == "usb", let t = self.updateOverUsbAt, -t.timeIntervalSinceNow < 180 {
                 self.updateOverUsbAt = nil
                 self.replugInSoftware("the phone app restarted after its update")     // was ~40 s of failed tries first
             }
             self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
             self.macBeacon.setLinkUp(false)
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
-            if s?.transportKind == "usb" {
+            if ended?.transportKind == "usb" {
                 self.wakePhone()      // UDP over the phone's Wi-Fi can be lost (power save): several tries
                 for i in 1...13 { let d = Double(i) * 1.5; DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.wakePhone() } }
             }
@@ -856,7 +853,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             TransferBoard.shared.endAll(prefix: "in:", ok: false)
             self.rebuildMenu()
             self.armLock()
-            self.directFallBack(s)                  // P3.5: a direct path that ended goes back to the parked relay session
+            self.directFallBack(ended)              // P3.5: a direct path that ended goes back to the parked relay session
         } }
         rebuildMenu()
     }
