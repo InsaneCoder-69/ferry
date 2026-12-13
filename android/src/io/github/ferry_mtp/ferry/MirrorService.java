@@ -31,7 +31,19 @@ public class MirrorService extends Service {
     static volatile MirrorService instance;
     static final int MAX_SIDE = 1920;
     /** 12-12 (owner: "a low grade screen recording"): 6 Mbit/s blurred moving text. Nearby links get 16, the internet relay 4. */
-    static int bitrateFor(String kind) { return "relay".equals(kind) || "direct".equals(kind) ? 4_000_000 : 16_000_000; }
+    static int bitrateFor(String kind) { return far(kind) ? 4_000_000 : 16_000_000; }
+    static boolean far(String kind) { return "relay".equals(kind) || "direct".equals(kind); }
+    /** Far apart Phone Screen starts here, not at the 4 Mbit/s ceiling: a mobile uplink often carries 1-2 Mbit/s, and
+     *  starting high stalled the picture for seconds (12-13 16:42: 3.7 s behind, 3 fps). The quiet 10 s ramp (×1.25)
+     *  takes a good path up to the ceiling. */
+    static final int FAR_START = 1_500_000;
+    /** The rate the far path last settled at (VideoGate's drops and the quiet ramp): an encoder restart (rotation, a
+     *  new size) starts there, not back at the top (12-13 16:43: a restart went back to 4 Mbit/s and stalled again). */
+    static volatile int farLearned = 0;
+    private void learn() { if (far(bitrateKind)) farLearned = bitrate; }
+    private int startRate(MediaCodec c, String kind) {
+        return clampBitrate(c, far(kind) ? (farLearned > 0 ? farLearned : FAR_START) : bitrateFor(kind));
+    }
     /** The Mac's screen refresh (it says so in mirror_start): 60 on most Macs, 120 on ProMotion ones. */
     static volatile int macFps = 60;
 
@@ -140,7 +152,7 @@ public class MirrorService extends Service {
             if (fpsCap > fps) fpsCap = fps;
             LinkService ls = LinkService.instance;
             bitrateKind = ls != null ? ls.linkKind() : "wifi";
-            bitrate = clampBitrate(codec, bitrateFor(bitrateKind));
+            bitrate = startRate(codec, bitrateKind);
             MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
@@ -230,14 +242,14 @@ public class MirrorService extends Service {
                     if (ep == gateEpisodes && bitrate < full && "direct".equals(bitrateKind) && !dl.gate.dropping()) {
                         int want = Math.min(full, (int) (bitrate * 1.25));
                         Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
-                        try { c.setParameters(p); bitrate = want; FerryInput.log("mirror: direct path quiet: " + want / 1000 + " kbit/s"); } catch (Exception ignored) { }
+                        try { c.setParameters(p); bitrate = want; learn(); FerryInput.log("mirror: direct path quiet: " + want / 1000 + " kbit/s"); } catch (Exception ignored) { }
                     }
                     gateEpisodes = ep;
                 }
                 if (!kind.equals(bitrateKind)) {
-                    int want = clampBitrate(c, bitrateFor(kind));
+                    int want = startRate(c, kind);
                     Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
-                    try { c.setParameters(p); bitrate = want; FerryInput.log("mirror: now over " + kind + ": " + want / 1_000_000 + " Mbit/s"); } catch (Exception ignored) { }
+                    try { c.setParameters(p); bitrate = want; FerryInput.log("mirror: now over " + kind + ": " + want / 1000 + " kbit/s"); } catch (Exception ignored) { }
                     bitrateKind = kind;
                 }
                 frames = 0; bytes = 0; t0 = now; n = 0; warmup = false;
@@ -266,7 +278,7 @@ public class MirrorService extends Service {
         int want = Math.max(MIN_DIRECT_BITRATE, (int) (bitrate * 0.7));
         if (want >= bitrate) return;
         Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
-        try { c.setParameters(p); bitrate = want; FerryInput.log("mirror: frames queued " + queuedMs + " ms on the direct path: dropping to a keyframe, " + want / 1000 + " kbit/s"); }
+        try { c.setParameters(p); bitrate = want; learn(); FerryInput.log("mirror: frames queued " + queuedMs + " ms on the direct path: dropping to a keyframe, " + want / 1000 + " kbit/s"); }
         catch (Exception ignored) { }
     }
 

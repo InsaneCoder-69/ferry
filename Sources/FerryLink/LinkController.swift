@@ -2156,7 +2156,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             return linkLog("mirror: waiting for the phone's private network")
         }
         if !farMirrorMayStart(m, on: session, stopIfLive: false) { return }        // P3.4: far apart, the window says why
-        linkLog("mirror: over \(overUsb ? "the cable" : "Wi-Fi") (phone control \(phoneInput ? "on" : "off"))")
+        let route = ["usb": "the cable", "wifi": "Wi-Fi", "direct": "a direct path (mobile data)", "relay": "the relay"][session?.transportKind ?? ""] ?? (session?.transportKind ?? "no link")
+        linkLog("mirror: over \(route) (phone control \(phoneInput ? "on" : "off"))")
         session?.send(MirrorWindowController.startMessage())
         session?.matchClocks()
         // A 0.4.5+ phone brings up its control switch itself before asking to share; older ones need the nudge.
