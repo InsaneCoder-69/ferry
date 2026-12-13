@@ -1028,6 +1028,9 @@ public class LinkService extends Service implements Link.Listener {
         sendBatteryMode();
         nightEnded("a link came up"); nightSend();
         pushTokenChanged(this);                 // P3.3: every session, so a token that came while no Mac was linked isn't lost
+        // P3.6: no wake address yet (the UnifiedPush app wasn't running when Ferry first asked, or FCM hadn't answered):
+        // ask again; distributors answer a repeat request with the same address.
+        if (Push.kind(this).isEmpty()) { try { Push.start(getApplicationContext()); } catch (Throwable t) { FerryInput.log("push: retry failed (" + t + ")"); } }
         Companion.ensureObserving(this);
         // The person's File transfer pick: the link it was first sent on often dies in the same instant (that pick is
         // what ends the cable link), so every new session hears it again while the phone is still in file mode.

@@ -35,6 +35,17 @@ public struct WalkAwayLock {
 
 /// The phone the Mac's relay room is for (1cb7747): with no session, the main phone if it has a secret, else the
 /// beacon phone; while another phone holds the Mac, the main phone only.
+/// 12-13: when the link is lost, reasons the walk-away lock must hold off even though the linked phone's beacon is gone.
+public enum WalkAwayHold {
+    /// nil = lock. `otherPhoneNearAgo`: seconds since another paired phone was last turned away on Wi-Fi or the cable.
+    public static func reason(otherPhoneNearAgo: TimeInterval?, soloTest: Bool, phoneOnCable: Bool = false) -> String? {
+        if phoneOnCable { return "a phone is plugged into this Mac" }
+        if soloTest { return "a one-phone test is on" }
+        if let a = otherPhoneNearAgo, a >= 0, a < 90 { return "another paired phone is here (heard \(Int(a)) s ago)" }
+        return nil
+    }
+}
+
 public enum RelayRoomFor {
     public static func id(sessionPeer: String?, primary: String?, beacon: String?, hasSecret: (String) -> Bool) -> String? {
         if let p = sessionPeer {

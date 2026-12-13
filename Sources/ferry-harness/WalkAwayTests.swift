@@ -40,5 +40,12 @@ func walkAwayTests() {
         check(RelayRoomFor.id(sessionPeer: "B", primary: nil, beacon: "A", hasSecret: has) == nil, "linked, no main phone: no room")
         check(RelayRoomFor.id(sessionPeer: "B", primary: "keyonly", beacon: "A", hasSecret: has) == nil, "linked, main phone without a secret: no room")
         check(RelayRoomFor.id(sessionPeer: nil, primary: "", beacon: "", hasSecret: has) == nil, "empty ids: no room")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: nil, soloTest: false) == nil, "no other phone, no test: lock")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: 1e9, soloTest: false) == nil, "other phone heard long ago: lock")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: 120, soloTest: false) == nil, "other phone heard 2 min ago: lock")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: 40, soloTest: false) != nil, "other phone heard 40 s ago: no lock")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: nil, soloTest: true) != nil, "one-phone test on: no lock (12-13 the Mac locked mid-test)")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: -5, soloTest: false) == nil, "clock went back: lock as before")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: nil, soloTest: false, phoneOnCable: true) != nil, "phone plugged in, link stuck: no lock (12-13 21:40 live)")
     }
 }

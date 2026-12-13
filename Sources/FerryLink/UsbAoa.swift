@@ -97,6 +97,12 @@ final class UsbAoa {
         return out
     }
 
+    /// 12-13: a phone is plugged into this Mac (in Ferry's cable mode or as a normal phone): it is next to the Mac.
+    static func phoneOnCable() -> Bool {
+        if let i = findAccessoryInterface() { IOObjectRelease(i); return true }
+        return !candidates().isEmpty
+    }
+
     static func candidates() -> [String] {
         var it: io_iterator_t = 0, out: [String] = []
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return [] }

@@ -136,6 +136,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var waitingResends = Set<String>()
     var lockTimer: Timer?
     var lockDryRun = false
+    /// 12-13: when a paired phone other than the linked one was last turned away nearby (Wi-Fi or cable, not the relay).
+    /// Waiting phones retry about once a minute, so one heard in the last 90 s is in the room: walk-away lock holds off.
+    var otherPhoneNearAt = Date.distantPast
+    func noteOtherPhone(_ s: Session) { if !["relay", "direct"].contains(s.transportKind) { otherPhoneNearAt = Date() } }
     var testFarUntil = Date.distantPast      // test hook blefar:<s>: Bluetooth reads "far" until then
     /// Notification key -> content already shown on the Mac. Kept across launches, or every restart re-banners everything.
     /// The last one-time code bannered, so the SMS path and the notification path show it once.
@@ -1218,6 +1222,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         if soloActive, let only = soloPhone, s.peerId != only {
             linkLog("solo: turned away \(s.peerName) (\(s.transportKind)) while testing another phone")
+            noteOtherPhone(s)
             keepWaitingPhoneLogs(s)
             s.send(["t": "bye"]); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { s.close("solo test") }
             return
@@ -1237,7 +1242,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 busyLogged[s.peerId] = Date()
                 linkLog("phones: \(s.peerName) waits its turn; the Mac is serving \(cur.peerName) (\(s.transportKind))")
             }
-            keepWaitingPhoneLogs(s)
+            keepWaitingPhoneLogs(s); noteOtherPhone(s)
             s.send(["t": "bye", "why": "busy", "with": cur.peerName]); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { s.close("busy with another phone") }
             return
         }
@@ -2933,6 +2938,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         switch walkAway.tick(near: Date() < testFarUntil ? false : ble.isNear(), now: Date()) {
         case .watching: linkLog("ble: phone seems far, watching")
         case .lock:
+            // 12-13 21:40: the realme was plugged in and the Mac still locked. A phone on the cable is next to the Mac.
+            if UsbAoa.phoneOnCable() { linkLog("ble: phone seems far for 30 s, but a phone is plugged into this Mac: not locking"); break }
             linkLog("ble: phone far for 30 s: locking")
             if !lockDryRun { LinkController.lockScreen() }
         case .rearmed: linkLog("ble: phone near again for 10 s: walk-away lock armed")
@@ -2945,6 +2952,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         lockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
             guard self?.session == nil else { return }
             if self?.ble.isNear() == true { linkLog("link lost but the phone is near over Bluetooth: not locking"); return }
+            // 12-13: a solo test turned the owner's realme away, the test phone left, and the Mac locked with the realme on
+            // the desk. Same with two phones in real use: the one holding the link leaves, the other one is still here.
+            if let self, let why = WalkAwayHold.reason(otherPhoneNearAgo: Date().timeIntervalSince(self.otherPhoneNearAt), soloTest: self.soloActive, phoneOnCable: UsbAoa.phoneOnCable()) {
+                linkLog("link lost but \(why): not locking"); return
+            }
             linkLog("phone gone 30 s: locking")
             if self?.lockDryRun == true { return }
             LinkController.lockScreen()
