@@ -489,6 +489,12 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - 3.4: cable overnight. 3.13: 8 cable mid-read cuts, relink ≤ 2 s. 3.26: File transfer picked during the cable link →
   Phone Files falls back to the link. Fast lane: 1 GB to the phone, hash identical. 3.9: cut loop for an hour, no decrypt error.
 - If drops continue on the new cable, it is no longer "the cable": open a Ferry bug with the port logs.
+- 12-13 09:32–09:43 IST, realme 0.4.194 on the USB-C cable, owner present: ✅ fast lane 1 GB to the phone in 71 s
+  (14 MB/s), read back 24 MB/s, sha256 identical (test file deleted both sides). ✅ 5 unplug/replug cuts and 2 File
+  transfer picks: Wi-Fi took over within 1 s every time, no session lost; File transfer kept until unplug.
+  ❌ cable back after a replug or after leaving File transfer: 4–14 s (bar ≤ 2 s). Causes in the log: the Mac polls
+  USB every 5 s, then waits 2–7 s before the accessory switch, once "Failed to create IOUSBHostInterface". Fix in
+  progress (IOKit matching notifications, cut the waits). Mode-change loop (10) and Wired Internet hour not run.
 - 12-12 22:16 (0.4.187, eb63d60): after a phone update over the cable the Mac reopens the cable instead of
   re-plugging: ✅ cable back in 1 s ("back after the update without a re-plug"; was 12 s on Wi-Fi every update).
 - 12-12 17:59 (old cable, after the close-handler fix 9877f1a that re-enabled the Wi-Fi wake on a cable drop):
