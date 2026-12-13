@@ -4,6 +4,13 @@ This is the checklist for every release, and the list of platform changes to che
 
 ## Release checklist
 
+**Short version:** `scripts/release.sh <version>` is a dry run of steps 1–3 and 7 (no key needed, nothing published):
+it checks the versions, runs the tests, builds and checks both apps, writes `build/release/` (`Ferry.zip`,
+`Ferry.apk`, `Ferry-no-google.apk`, `SHA256SUMS`, `NOTES.md` from `git log` since the last tag) and prints the exact
+`git tag` and `gh release create` commands. Every problem a real release would stop on is listed as "WOULD REFUSE"
+(exit 3). `--bump` writes the version into the manifest (versionName, versionCode + 1). `--for-real` (with the
+release key, step 3) makes every check refuse. The owner then runs the printed commands.
+
 ### 1. Bump the version on both sides
 
 - **Phone:** in `android/AndroidManifest.xml`, raise `android:versionCode` by 1 and set `android:versionName`, for example `0.5.0`.
@@ -40,22 +47,13 @@ FERRY_RELEASE_KS=… FERRY_RELEASE_KS_PASS=… android/build.sh
 VERSION=0.5.0 scripts/bundle.sh            # copies that APK into Ferry.app
 ```
 
-- Check the signer of both copies: `android/build/Ferry.apk` and `build/Ferry.app/Contents/Resources/Ferry.apk`. Run `apksigner verify --print-certs` (in build-tools 36.0.0) on each. The SHA-256 digest must be the release certificate's, and the owner must be anything but `CN=Android Debug`.
+- Check the signer: `scripts/check-apk-signer.sh android/build/Ferry.apk build/Ferry.app/Contents/Resources/Ferry.apk`. It prints each signer's SHA-256 and DN and fails on `CN=Android Debug`, on this machine's `~/.android/debug.keystore` certificate, and (once `docs/release-cert.sha256` pins the release certificate) on any other certificate. `scripts/release.sh` runs it on both release APKs.
+- After the first release-key build, pin its certificate: `echo <sha256> > docs/release-cert.sha256` (committed), so a changed key can never ship by accident.
 - **Mac signature:** `scripts/bundle.sh` signs with "Ferry Self-Signed" when `~/.ferry-signing/` exists (`scripts/make-signing-identity.sh`), and ad hoc otherwise.
   - A release must use the self-signed identity, so macOS privacy grants survive updates and the root helper checks the certificate rather than the path (SECURITY.md, finding 8).
   - Check with `codesign -dv build/Ferry.app 2>&1 | grep Authority`. It must show "Ferry Self-Signed".
 - **First release with the release key:** phones that run a debug-signed build can't update in place. The phone reports `update_result` with `key: true`, and the Mac asks for one reinstall. Say so in the release notes.
-- **CI guard (to add):** on tag builds, fail if the APK is debug-signed. Add a step after the phone build in `.github/workflows/ci.yml`:
-
-```yaml
-      - name: Release APK must not be debug-signed
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs android/build/Ferry.apk > certs.txt
-          ! grep -q "CN=Android Debug" certs.txt
-```
-
-  CI has no release key, so this step fails every tag build until signed builds are made outside CI. That is intended: release APKs are built locally (step 3) and attached by hand.
+- **CI guard (in `.github/workflows/ci.yml`, job `release-apk-signer`):** when a release is published or edited, CI downloads every `.apk` asset and runs `scripts/check-apk-signer.sh` on them. A debug-signed APK (or, once pinned, one with another certificate) fails the run: delete that asset at once and attach the right one. CI holds no release key, so release APKs are always built on the owner's Mac (`scripts/release.sh --for-real`) and attached by hand.
 
 ### 4. Test a fresh install
 
@@ -82,13 +80,21 @@ Use a Mac account that never ran Ferry (a new macOS user is enough) and a phone 
 
 ### 7. Publish the GitHub release with both apps
 
-- **The Mac app as `Ferry.zip`:** `ditto -c -k --keepParent build/Ferry.app Ferry.zip`.
+- **The Mac app as `Ferry.zip`:** `ditto -c -k --keepParent build/Ferry.app Ferry.zip` (`scripts/release.sh` makes it and checks that `Ferry.app` sits at the zip's root, as `install.sh` expects).
   - The name matters: `install.sh` downloads `releases/latest/download/Ferry.zip`. The `link-preview-1` release used `Ferry-mac.zip`, which the installer can't find.
 - **The phone app as `Ferry.apk`**, the release-signed copy.
 - **Release notes:** what changed, the minimum versions (macOS 13, Android 13), the reinstall note if the signing key changed, and the SHA-256 of both files (`shasum -a 256`).
 - **Mark it "latest"**, so the one-line installer and the README badge pick it up.
 
 ### 8. Check `install.sh` against the published release
+
+Before publishing, test the installer on the built zip without touching /Applications or a running Ferry:
+
+```bash
+FERRY_ZIP="$PWD/build/release/Ferry.zip" FERRY_DEST="$(mktemp -d)" FERRY_NO_OPEN=1 bash install.sh
+```
+
+`FERRY_ZIP` takes a path, a `file://` or an https URL; `FERRY_DEST` installs into that folder; `FERRY_NO_OPEN` skips opening it. Check `xattr -l <dest>/Ferry.app` shows no `com.apple.quarantine`. After publishing:
 
 1. Run `curl -fsSL https://raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.sh | bash` on a Mac.
 2. Check that the installed version is the new one: `defaults read /Applications/Ferry.app/Contents/Info.plist CFBundleShortVersionString`.

@@ -4,9 +4,13 @@ on:
   push:
     branches: [main, feature/continuity-link]
   pull_request:
+  # SECURITY.md fix 6 / P6.8: every APK attached to a release is checked; a debug-signed one fails the run.
+  release:
+    types: [published, edited]
 
 jobs:
   build-and-test:
+    if: github.event_name != 'release'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -30,6 +34,7 @@ jobs:
 
   # MASTER-PLAN P6.5: the phone app builds with the bare SDK tools and its host tests (the Mac's test vectors) run.
   phone:
+    if: github.event_name != 'release'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -49,3 +54,30 @@ jobs:
         with:
           name: Ferry.apk
           path: android/build/Ferry.apk
+
+  # SECURITY.md fix 6 / P6.8. CI holds no release key, so release APKs are built and signed on the owner's Mac
+  # (scripts/release.sh) and attached by hand. This job runs when a release is published or edited: it downloads
+  # every .apk asset and fails if any is signed with an Android debug certificate or differs from
+  # docs/release-cert.sha256 (when pinned). A failed run means: delete that asset at once and attach the right one.
+  release-apk-signer:
+    if: github.event_name == 'release'
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android build-tools 36.0.0 (apksigner)
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" > /dev/null
+      - name: Release APKs must not be debug-signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir assets || true
+          ls assets/*.apk > /dev/null 2>&1 || { echo "no APK attached to $TAG: nothing to check"; exit 0; }
+          scripts/check-apk-signer.sh assets/*.apk

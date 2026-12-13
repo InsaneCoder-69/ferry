@@ -17,7 +17,10 @@ public enum LogRedact {
         (#"(handoff: phone is on) [^\s;]+"#, "$1 <site>"),
         (#"(clip to phone: file|half-received file left from before:) [^\n]*"#, "$1 <file>"),
         // 12-12 (P6.7 gap): file names in transfer lines, up to the size, "(", " got", " at", ";" or the line end.
-        (#"(file sent:|file received:|file saved:|can't save|can't keep clip|file DISCARDED:|file send: the phone couldn't keep|file send: resuming|file send gave up: the link changed 6 times:|file send[^:\n]{0,40}:|file: could not name|file: no half of|file: resuming|file to Mac failed:|file to Mac: gave up on|file to Mac: resuming|file to Mac: can't skip ahead in|file to Mac: the Mac couldn't (?:continue|keep)|files: couldn't resume|files: resuming|partial file kept for a resume:|clip from phone: file) (?:[^\n]+?)(?= \d+(?:\.\d+)? [KMG]?B in| \(\d| got \d| at \d|; |\n|$)"#, "$1 <file>"),
+        (#"(file sent:|file received:|file saved:|can't save|can't keep clip|file DISCARDED:|file send: the phone couldn't keep|file send: resuming|file send gave up: the link changed 6 times:|file send[^:\n]{0,40}:|file: could not name|file: no half of|file: resuming|file to Mac failed:|file to Mac: gave up on|file to Mac: resuming|file to Mac: can't skip ahead in|file to Mac: the Mac couldn't (?:continue|keep)|files: couldn't resume|files: resuming|partial file kept for a resume:|half file kept for a resume:|clip from phone: file) (?:[^\n]+?)(?= \d+(?:\.\d+)? [KMG]?B in| \(\d| got \d| at \d|; |\n|$)"#, "$1 <file>"),
+        // 12-13 (P6.7 check over that day's logs): phone file paths in the Mac's fs lines, and Android storage paths.
+        (#"(fs (?:get|put|deleted|delete|list|read|mkdir|rename)) [^\n]+?(?=: [0-9A-Za-z]|; |\n|$)"#, "$1 <file>"),
+        (#"/(?:storage/emulated/\d+|sdcard)(?:/[^\s:;]+)+"#, "<path>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}(?![\w:])"#, "<hw>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:%\w+)?"#, "<ip6>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%\w+)?"#, "<ip6>"),
@@ -74,6 +77,7 @@ public enum LogRedact {
         ("file received: Holiday Plan (final).pdf (52311 bytes); file sent: My Notes 2026.txt 0.9 MB in 0.45 s (2.0 MB/s)", [], "file received: <file> (52311 bytes); file sent: <file> 0.9 MB in 0.45 s (2.0 MB/s)"),
         ("file send: the phone couldn't keep Scan 3.png; sending it whole again; file send: resuming big video.mov at 1048576 of 9000000 bytes", [], "file send: the phone couldn't keep <file>; sending it whole again; file send: resuming <file> at 1048576 of 9000000 bytes"),
         ("file DISCARDED: report.docx got 10 of 20 bytes; files: resuming IMG_0042.HEIC", [], "file DISCARDED: <file> got 10 of 20 bytes; files: resuming <file>"),
+        ("fs get Download/My Plan.pdf: 2.0 MB in 0.50 s (4.0 MB/s); fs get /sdcard/Download/a b.bin: /storage/emulated/0/sdcard/Download/a b.bin: open failed; fs deleted Download/x y.bin; files: half file kept for a resume: Trip 1.mov (10 of 20 bytes); saved to /storage/emulated/0/DCIM/IMG_1.jpg", [], "fs get <file>: 2.0 MB in 0.50 s (4.0 MB/s); fs get <file>: open failed; fs deleted <file>; files: half file kept for a resume: <file> (10 of 20 bytes); saved to <path>"),
     ]
 }
 

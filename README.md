@@ -71,12 +71,15 @@ Ferry never pretends to be an iPhone and uses no Apple account: each feature goe
 
 | | Supported | Tested on |
 |---|---|---|
-| Phone | Android 13 or newer (any maker) | realme GT 6T and Nothing CMF Phone (both Android 16); Android 13, 14 and 16 emulators |
-| Mac | macOS 13 Ventura or newer, Apple silicon | a MacBook Air with Apple silicon, macOS 27.2.1 |
+| Phone | Android 13 or newer (any maker) | realme GT 6T (RMX3853, Android 16) and Nothing CMF Phone 1 (A015, Android 16); Android 13, 14 and 16 emulators |
+| Mac | macOS 13 Ventura or newer, Apple silicon | a MacBook Air with Apple silicon, macOS 27.2 (27.2.1) |
 
 Other makers and real Android 13–15 phones aren't tested yet; [compatibility reports](https://github.com/InsaneCoder-69/ferry/issues) are welcome.
 
 Known walls (Android or macOS doesn't allow it, so Ferry does something else):
+- No direct Wi-Fi while both stay on their home network (Apple's AWDL): an Android app can't send raw Wi-Fi frames. Ferry uses the same Wi-Fi, Bluetooth LE for small things, the phone's own private network for big jobs, and its relay when apart.
+- Universal Control, Sidecar and Handoff need the same Apple Account, so Ferry builds its own versions over its link.
+- The phone's camera can't be offered to other Mac apps (that needs a paid Apple developer team).
 - Call audio stays on the phone.
 - A locked phone's screen can't be mirrored. You type its PIN on the Mac instead.
 - The phone's clipboard reaches the Mac only when you send it: by the tile, the share sheet or the notification action.

@@ -22,6 +22,7 @@ public class LogRedactTest {
             {"file received: Holiday Plan (final).pdf (52311 bytes); file sent: My Notes 2026.txt 0.9 MB in 0.45 s (2.0 MB/s)", "", "file received: <file> (52311 bytes); file sent: <file> 0.9 MB in 0.45 s (2.0 MB/s)"},
             {"file send: the phone couldn't keep Scan 3.png; sending it whole again; file send: resuming big video.mov at 1048576 of 9000000 bytes", "", "file send: the phone couldn't keep <file>; sending it whole again; file send: resuming <file> at 1048576 of 9000000 bytes"},
             {"file DISCARDED: report.docx got 10 of 20 bytes; files: resuming IMG_0042.HEIC", "", "file DISCARDED: <file> got 10 of 20 bytes; files: resuming <file>"},
+            {"fs get Download/My Plan.pdf: 2.0 MB in 0.50 s (4.0 MB/s); fs get /sdcard/Download/a b.bin: /storage/emulated/0/sdcard/Download/a b.bin: open failed; fs deleted Download/x y.bin; files: half file kept for a resume: Trip 1.mov (10 of 20 bytes); saved to /storage/emulated/0/DCIM/IMG_1.jpg", "", "fs get <file>: 2.0 MB in 0.50 s (4.0 MB/s); fs get <file>: open failed; fs deleted <file>; files: half file kept for a resume: <file> (10 of 20 bytes); saved to <path>"},
         };
         int bad = 0;
         for (String[] t : v) {
