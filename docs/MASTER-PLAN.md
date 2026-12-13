@@ -506,6 +506,14 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
     - realme: "Charging" is file mode with data locked (USB broadcast `mtp` without `unlocked`), so the phone counts
       File transfer only with `unlocked` (0.4.199). The Mac infers a pick from the cable only with no link up.
     - A copy cut by the pick goes on over File transfer (resend waits 2.5 s for the pick message).
+  - **F. The person chooses the lane (owner 12-13, replaces the automatic 300 MB rule in B and the D offer;
+    0.4.202, `LaneAsk`).** A copy of 50 MB or more over the cable asks: Fast lane (~40 MB/s; the rest moves to
+    Wi-Fi, or pauses with no Wi-Fi in common) or Cable link (~15 MB/s; everything stays). Fast lane: Ferry switches
+    the phone itself where it can; when it can't, fails, or the files stay closed, it opens the phone's USB options,
+    tells the person on the phone and the Mac to tap File transfer (and unlock / fingerprint), and waits 2 min. The
+    cable link is used then only if the person picks it or nothing is tapped. Own tests 12-13 16:24–16:28: ✅ fast
+    (auto) 40.8 MB/s, ✅ cable link 15.2 MB/s with no switching, ✅ person path: menu opened, no tap by Ferry, after
+    the tap files open in ~1 s, 40.9 MB/s. Pick timing fix (0.4.201): 3/3 + 1 fast after, vs 4/9 slow before.
   - **B. Plugged in, no pick.** Everything runs on the cable link, files included. One exception, unchanged: files of 300 MB and up use the fast lane when the phone shares a Wi-Fi with the Mac.
   - **C. Wired Internet on.** The link runs over the tether.
     - With no session, the Mac wakes the phone on its tether address.
