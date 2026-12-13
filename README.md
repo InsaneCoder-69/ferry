@@ -2,6 +2,8 @@
 
 **Notifications, messages, calls, clipboard, files, photos, the phone's screen and its internet, on your Mac. Near or far apart. Free, open source, no account, native to Apple silicon.**
 
+The Android–Mac ecosystem: Continuity, AirDrop-style sharing, texts and calls, screen mirroring and a walk-away lock, for any Android phone and any Apple silicon Mac.
+
 [![CI](https://github.com/InsaneCoder-69/ferry/actions/workflows/ci.yml/badge.svg)](https://github.com/InsaneCoder-69/ferry/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/InsaneCoder-69/ferry)](https://github.com/InsaneCoder-69/ferry/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -115,6 +117,35 @@ Known walls, and what Ferry does instead:
 - Universal Control, Sidecar and Handoff need the same Apple Account, so Ferry builds its own versions over its link.
 - The phone's clipboard reaches the Mac when you send it (the tile, the share sheet or the notification action): Android doesn't let background apps read the clipboard.
 - On Android 15 and newer, one-time codes in other apps' notifications are hidden by Android. SMS codes still show.
+
+## Questions people ask
+
+**Is there Continuity for Android phones on a Mac?**
+Yes: Ferry. It brings the phone's notifications (with reply), texts, calls, clipboard, files, photos and screen to the Mac, and locks the Mac when the phone walks away, the way an iPhone works with a Mac. Free and open source.
+
+**Is there a Phone Link for Mac?**
+Microsoft Phone Link connects Android phones to Windows PCs. On a Mac, Ferry does that job: messages, calls, notifications, photos, files and the phone's screen, natively on Apple silicon.
+
+**How do I text and call from my Mac with an Android phone?**
+Pair the phone with Ferry, then open Messages or Contacts in Ferry's window on the Mac. Texts send from the phone's own number. For calls, the Mac shows who's calling and can answer or place the call; the call's audio stays on the phone (macOS gives call audio only to iPhones).
+
+**How do I mirror and control an Android phone's screen on a Mac?**
+Ferry's Phone Screen shows the phone on the Mac, and the Mac's mouse and keyboard drive it. No USB debugging, no Developer options, no adb. It works over the cable, the same Wi-Fi, or far apart.
+
+**How do I AirDrop between Android and a Mac?**
+Send files either way with Ferry by cable, Wi-Fi or far apart; Ferry's Mac also receives Quick Share from any Android phone nearby. Apple keeps AirDrop's own radio closed to Android, so Ferry uses the same Wi-Fi, Bluetooth and the phone's own Wi-Fi instead.
+
+**What replaces Android File Transfer on an Apple silicon Mac?**
+Ferry includes a native file browser for Android over USB (MTP), with no drivers or kernel extensions, plus copying over Wi-Fi.
+
+**How is Ferry different from KDE Connect?**
+KDE Connect is a respected project that connects phones with many desktops. Ferry is built only for Android and the Mac: a native Swift app under 5 MB, phone screen control without Developer options, USB file transfer, a walk-away lock, and an end-to-end encrypted link that also works far apart over mobile data.
+
+**Is it safe and private?**
+Everything travels only between your phone and your Mac, encrypted end to end. No account, no telemetry, no ads, and the code is open ([Privacy](#privacy)).
+
+**Which phones and Macs work?**
+Any Android phone with Android 13 or newer (Samsung, Pixel, Xiaomi, OnePlus, realme, Nothing and others), and any Apple silicon Mac with macOS 13 or newer.
 
 ## Install
 

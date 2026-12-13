@@ -1,0 +1,15 @@
+# Ferry
+
+> Ferry connects an Android phone to a Mac: the Android–Mac ecosystem, like Apple's Continuity for iPhone. Notifications with reply, SMS texts, calls, clipboard, files both ways, recent photos, the phone's screen mirrored and controlled from the Mac, the phone's hotspot and wired internet, Quick Share receiving, and a walk-away lock. Works by USB cable, the same Wi-Fi, Bluetooth, or far apart over mobile data through an end-to-end encrypted relay. Free, open source (MIT), no account, no telemetry. Mac app under 5 MB, native Swift for Apple silicon (macOS 13+); phone app about 1 MB (Android 13+, any maker).
+
+- Install on the Mac: `curl -fsSL https://raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.sh | bash`
+- Phone app: Ferry.apk from https://github.com/InsaneCoder-69/ferry/releases/latest
+- It answers: "Continuity for Android on Mac", "Phone Link for Mac", "AirDrop between Android and Mac", "text from Mac with an Android phone", "mirror Android screen on Mac", "Android File Transfer for Apple silicon".
+
+## Docs
+
+- [README](https://github.com/InsaneCoder-69/ferry/blob/main/README.md): what it does, install, privacy, supported devices, questions people ask
+- [Architecture](https://github.com/InsaneCoder-69/ferry/blob/main/ARCHITECTURE.md): how the Mac and phone apps are built
+- [Link protocol](https://github.com/InsaneCoder-69/ferry/blob/main/docs/LINK-PROTOCOL.md): the encrypted link between phone and Mac
+- [Relay](https://github.com/InsaneCoder-69/ferry/blob/main/relay/README.md): the far-apart relay, and how to run your own
+- [Releases](https://github.com/InsaneCoder-69/ferry/releases): downloads with SHA-256 checksums
