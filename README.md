@@ -6,7 +6,9 @@
 [![Latest release](https://img.shields.io/github/v/release/InsaneCoder-69/ferry)](https://github.com/InsaneCoder-69/ferry/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![Ferry's window on the Mac: every feature is one click](docs/link-window.png)
+![Ferry's window on the Mac, in dark and light: every feature is one click, on Liquid Glass cards](docs/link-window.png)
+
+![The phone app, in dark and light: pairing in three steps, setup steps, and every feature as a card](docs/phone-app.png)
 
 iPhone owners get Continuity: copy on one device, paste on the other; texts and calls on the Mac; AirDrop; the Mac unlocked and locked by the phone nearby. Android owners on a Mac get none of it. Ferry builds that ecosystem for any Android phone, with its own encrypted link between your phone and your Mac, and nothing in between that can read it.
 
@@ -78,7 +80,15 @@ Ferry never pretends to be an iPhone and uses no Apple account: each feature goe
 curl -fsSL https://raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.sh | bash
 ```
 
-**Phone: coming to Google Play.** Ferry uses permissions that Android rightly guards: notification access, Accessibility (to control the phone from the Mac) and SMS (texts from the Mac). Google Play Protect may warn about, or in some countries block, apps with these permissions when they are installed from a file. We won't ask anyone to switch off Play Protect or to tap past a warning, so the phone app will be installed from Google Play, where Google reviews it first. Until then, the Mac app works on its own for file transfer over the cable, with any Android phone in **File transfer** mode.
+**Phone:** download **Ferry.apk** from the [latest release](https://github.com/InsaneCoder-69/ferry/releases/latest) and open it on the phone (Android 13 or newer). After that the Mac keeps the phone app up to date by itself. Phones without Google services: take **Ferry-no-google.apk** instead.
+
+What Android shows when you install an app from a file, so nothing comes as a surprise:
+
+- **"Install unknown apps."** Android asks once to let your browser or Files app install an app. This is Android's normal rule for any app that isn't from a store.
+- **Google Play Protect** may ask to scan Ferry, or warn about it, because it isn't from the Play Store and asks for powerful permissions (below). You never need to turn Play Protect off. Each release lists the SHA-256 of every file and of the phone app's signing certificate, so you can check you have the real Ferry.
+- **"Restricted setting."** Notification access and Accessibility ("Ferry: use from Mac") are locked for apps installed from a file until you allow them once. Ferry explains this before Android does and walks you through it.
+
+Why those permissions: notification access mirrors notifications to the Mac, Accessibility lets you control the phone from the Mac, and SMS brings texts and one-time codes to the Mac. Everything they touch travels only between your phone and your Mac, encrypted end to end ([Privacy](#privacy)). Ferry is open source, so you can read exactly what it does.
 
 **Pair:** on the Mac, Ferry → Pair a Phone. On the phone, open Ferry, tap your Mac and type the 6-digit code.
 
