@@ -8,15 +8,23 @@ final class HubTile: NSControl {
     private let icon = NSImageView(), title = NSTextField(labelWithString: ""), detail = NSTextField(labelWithString: "")
     private let badge = NSView(), card: NSView
     private let tint: NSColor
+    private var isGlass = false
+
+    /// Liquid Glass (NSGlassEffectView) when the running macOS has it, looked up at run time: Ferry then still builds
+    /// with older SDKs (GitHub's macOS 15 runners) and gets the plain card on macOS 13–15. Interactive where offered (27+).
+    private static func glass() -> NSView? {
+        guard let cls = NSClassFromString("NSGlassEffectView") as? NSObject.Type, let g = cls.init() as? NSView else { return nil }
+        g.setValue(18.0, forKey: "cornerRadius")
+        if g.responds(to: NSSelectorFromString("setEffectIsInteractive:")) { g.setValue(true, forKey: "effectIsInteractive") }
+        return g
+    }
     private var hovering = false { didSet { updateLook() } }
     override var isEnabled: Bool { didSet { updateLook() } }
 
     init(_ t: String, _ d: String, symbol: String, tint: NSColor, target: AnyObject?, action: Selector) {
         self.tint = tint
-        if #available(macOS 26, *) {
-            let g = NSGlassEffectView(); g.cornerRadius = 18; g.style = .regular
-            if #available(macOS 27, *) { g.effectIsInteractive = true }
-            card = g
+        if let g = HubTile.glass() {
+            card = g; isGlass = true
         } else {
             card = NSView(); card.wantsLayer = true; card.layer?.cornerRadius = 14; card.layer?.borderWidth = 1
         }
@@ -40,7 +48,7 @@ final class HubTile: NSControl {
         let content = NSView(); content.addSubview(s)
         NSLayoutConstraint.activate([s.leadingAnchor.constraint(equalTo: content.leadingAnchor), s.trailingAnchor.constraint(equalTo: content.trailingAnchor),
                                      s.topAnchor.constraint(equalTo: content.topAnchor), s.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor)])
-        if #available(macOS 26, *), let g = card as? NSGlassEffectView { g.contentView = content }
+        if isGlass { card.setValue(content, forKey: "contentView") }
         else { content.translatesAutoresizingMaskIntoConstraints = false; card.addSubview(content)
             NSLayoutConstraint.activate([content.leadingAnchor.constraint(equalTo: card.leadingAnchor), content.trailingAnchor.constraint(equalTo: card.trailingAnchor),
                                          content.topAnchor.constraint(equalTo: card.topAnchor), content.bottomAnchor.constraint(equalTo: card.bottomAnchor)]) }
@@ -67,8 +75,8 @@ final class HubTile: NSControl {
         let on = hovering && isEnabled
         effectiveAppearance.performAsCurrentDrawingAppearance {
             badge.layer?.backgroundColor = tint.withAlphaComponent(on ? 0.26 : 0.16).cgColor
-            if #available(macOS 26, *), let g = card as? NSGlassEffectView {
-                g.tintColor = on ? tint.withAlphaComponent(0.14) : nil
+            if isGlass {
+                card.setValue(on ? tint.withAlphaComponent(0.14) : nil, forKey: "tintColor")
             } else {
                 let base = NSColor.controlBackgroundColor.blended(withFraction: on ? 0.10 : 0, of: tint) ?? .controlBackgroundColor
                 card.layer?.backgroundColor = base.cgColor
