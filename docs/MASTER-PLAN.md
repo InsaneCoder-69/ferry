@@ -289,6 +289,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   delivered ≤ 60 s; link back ≤ 60 s after the Mac wake; 5 of 5 nights. Record the phone's "network lost/back" lines.
 - If it fails: if the phone logs its network cut at night, the phone maker's night standby is the cause: add the
   universal hint to setup (3.25 c). If the network stayed up but no reconnect happened, read the alarm lines.
+- Night 1, 12-12→13, 0.4.189: uncounted. Wi-Fi link dropped 00:58 IST ("timeout"), relinked 07:25 (6 h 27 min); 02:48–07:22 the Mac itself was blocked by a Keychain prompt after a mid-night deploy. The phone sent no held lines from the gap, so the cause is unknown.
 
 **P1.2 Cold Bluetooth copies (screen off, phone idle)**
 - 12-12 04:34–05:08 realme 0.4.149, screen off, idle (but on the cable, charging), door closed: **FAIL 3/10 ≤ 3 s**
