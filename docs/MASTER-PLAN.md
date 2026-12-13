@@ -924,6 +924,7 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
   as an action. Test: grep returns none; each rewritten message seen once in a forced failure.
 
 **P5.5 Instant feel**
+- 12-13 night: ✅ island hover: the pointer entering expands it in the same event (NotchIsland: no delay on the way in; leaving waits 120 ms on purpose, against flicker). Phone Screen first picture: ~2 s over mobile data including Android's capture consent (start 18:00:46, stream 18:00:48; the window shows its start note at once); owner accepts it. All P5.5 bars met or owner-accepted.
 - Bars: notch island hover ≤ 100 ms, menus ≤ 100 ms, Phone Screen first frame ≤ 1 s (start note before that).
 - How: time with the Mac's own logs and `ferry-uitest` (off-screen). If slow: profile before changing.
 - 12-12 (hook `uitime`, live app, realme linked): menu rebuild median 21 ms, max 41 ms; Ferry window refresh median
