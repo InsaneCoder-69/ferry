@@ -731,6 +731,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   docs/P3.5-DIRECT.md (keep the relay parked, retry rule, timeouts, big files and Phone Screen over direct).
 
 **P3.6 Phones without Play services** (4 h) — 🟡 built 12-11/12 night: UnifiedPushReceiver (no library, token-checked,
+- 12-13 night: ✅ on an Android 14 emulator with no Google services, F-Droid build + ntfy 1.25.2: relay wake → ntfy → Ferry in ~1 s ("push: wake (unifiedpush)"). The link also survives deep Doze (2.5 min) and Android restarts a killed Ferry in 2 s. Fixed: a first ask missed while ntfy was not running is re-sent on every link try (0.4.216; got the address 1 s after ntfy started).
   https endpoints only) in both builds. Left: emulator test with a distributor app (needs a download: owner OK), the
   connector's extra names checked against the spec, distributor chosen by the person (review: any app declaring the action is picked).
 - How: UnifiedPush receiver (distributor app chosen by the user) as an alternative wake; if none, far apart is shown
@@ -835,6 +836,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   owner's list. Test: owner sign-off.
 
 **P4.6 Lock when the phone leaves (1.20)**
+- 12-13 night: three false locks found in the log and fixed (0.4.216, WalkAwayHold, harness): a phone plugged into the Mac with a stuck cable link (21:40), a one-phone test, another paired phone turned away nearby in the last 90 s.
 - Needs: owner walking away with the phone. How: re-run the BLE distance lock with the rotating token.
 - Test: 5/5 walk-aways lock ≤ 30 s; 0 false locks in 1 h at the desk. If false locks: raise the threshold, never
   shorten the delay.

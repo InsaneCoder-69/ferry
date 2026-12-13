@@ -150,7 +150,7 @@ Wire details are in [LINK-PROTOCOL.md](LINK-PROTOCOL.md).
 
 ## Fix before release
 
-1. **High: permission auto-Allow (`FerryInput.permAllow`).** — 🟡 fixed 12-11 night (phone 0.4.138, not tested on a device): armed for 20 s by `FerryInput.expectPermission()`, which every Ferry permission request calls first (`MainActivity.askPermissions`, `NotifAskActivity`); 3 s more after each answer for chained boxes. Originally: Arm it only for a few seconds after Ferry itself calls `requestPermissions`. Also require the dialog text to name Ferry as a whole word ("Allow Ferry to"), not a substring.
+1. **High: permission auto-Allow (`FerryInput.permAllow`).** — ✅ fixed 12-11 night; device-tested 12-13 night on an Android 14 emulator (0.4.216): Ferry's own box answered, ntfy's box 2 s later (window still armed) left alone, permission stayed off: armed for 20 s by `FerryInput.expectPermission()`, which every Ferry permission request calls first (`MainActivity.askPermissions`, `NotifAskActivity`); 3 s more after each answer for chained boxes. Originally: Arm it only for a few seconds after Ferry itself calls `requestPermissions`. Also require the dialog text to name Ferry as a whole word ("Allow Ferry to"), not a substring.
 2. **Med: install auto-press (`FerryInput.pressInstall`).** — 🟡 fixed 12-11 night (untested): still inside `Updater`'s window, and now only when a node's whole text is exactly "Ferry"; a screen that merely mentions Ferry is logged and left alone. Originally: Press only inside the confirm activity that `Updater` itself launched, matched by its PackageInstaller session id. Also require the app label to be exactly "Ferry".
 3. **Med: secrets in plain files.** — 🟡 built 12-12 night (Mac only, harness-tested with a fake Keychain, not yet run on the owner's Mac).
    - The code-pairing secrets from `pairs.json` and the keyring identity key from `keyring.json` move to the login keychain as generic passwords (service "Ferry link secrets"; accounts `pair:<id>` and `keyring-identity`; default ACL, so the Ferry build that made them may read them). Ferry is signed with the stable "Ferry Self-Signed" certificate (`scripts/bundle.sh`), so updates keep access.
@@ -166,7 +166,7 @@ Wire details are in [LINK-PROTOCOL.md](LINK-PROTOCOL.md).
    prompt on the locked Mac and no phone could link for the rest of the night. Ferry now reads anything it moved back
    once (one prompt), returns it to the 0600 files, deletes the items and restarts; nothing goes into the Keychain.
    Open: protect the files another way (a wall for a free, self-signed app; revisit with a team id).
-4. **Med: names in plaintext.** — 🟡 fixed 12-12 (0.4.146, not tested on a device).
+4. **Med: names in plaintext.** — 🟡 fixed 12-12 (0.4.146); 12-13 night the emulator's pairing screen listed the Mac as "Ferry-9bda", not its computer name.
    - Between a new phone and a new Mac, names go only sealed with the handshake's keys. See LINK-PROTOCOL "Names"; checked by the harness's NamesTests and the phone's NamesTest.
    - The Mac advertises Bonjour as `Ferry-xxxx`. The phone finds its Mac by TXT `id`.
    - For one release, an old phone still gets the Mac's name in the clear.
