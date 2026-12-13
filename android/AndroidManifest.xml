@@ -86,6 +86,8 @@
             android:taskAffinity="" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".NotifAskActivity" android:exported="false" android:excludeFromRecents="true"
             android:taskAffinity="" android:noHistory="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".LaneAskActivity" android:exported="false" android:excludeFromRecents="true"
+            android:taskAffinity="" android:theme="@android:style/Theme.DeviceDefault.Dialog.Alert" />
         <activity android:name=".WakeActivity" android:exported="false" android:excludeFromRecents="true"
             android:taskAffinity="" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".MirrorService" android:exported="false"

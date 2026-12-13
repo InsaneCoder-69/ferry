@@ -28,8 +28,10 @@ public class ClipActivity extends Activity {
                 if (u != null) uris.add(u);
             }
             if (!uris.isEmpty()) {
+                // 12-13: one id per share, so a share of big files asks fast lane or cable link once (PhoneLane).
+                String share = java.util.UUID.randomUUID().toString();
                 for (Uri u : uris) startService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_SEND_FILE)
-                        .setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                        .setData(u).putExtra("share", share).putExtra("shareN", uris.size()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
                 toast(uris.size() == 1 ? "Sending to Mac…" : "Sending " + uris.size() + " files to Mac…");
             } else {
                 CharSequence t = i.getCharSequenceExtra(Intent.EXTRA_TEXT);

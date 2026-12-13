@@ -269,6 +269,29 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     public func askPhoneForFileMode(size: Int64, person: Bool = false) { session?.send(["t": "usb_files", "size": size, "person": person]) }
     /// From the last fast-lane check: Ferry on the phone taps File transfer itself (else the person does).
     public private(set) var phoneTapsFileMode = false
+
+    // MARK: 12-13 phone → Mac big files: the person on the phone chose the fast lane, the Mac pulls (PhoneLane)
+
+    /// Set by the app: starts pulling a phone file over its file mode. False: the lane can't take it now.
+    public var lanePull: ((PhoneLane.Pull) -> Bool)?
+    /// Each pull's state, kept 30 min: the phone asks again (lane_poll) when its link is back, since with no Wi-Fi in
+    /// common there is no session to tell it on while the copy runs.
+    private var laneStates: [String: (state: PhoneLane.State, why: String, at: Date)] = [:]
+    /// The app reports a pull's progress or end; it reaches the phone now if a session is up, else on its next poll.
+    public func laneResult(_ id: String, _ state: PhoneLane.State, why: String = "") {
+        laneStates = laneStates.filter { Date().timeIntervalSince($0.value.at) < 1800 }
+        laneStates[id] = (state, why, Date())
+        linkLog("lane pull \(id.prefix(8)): \(state.rawValue)" + (why.isEmpty ? "" : " (\(why))"))
+        session?.send(["t": "lane_done", "id": id, "state": state.rawValue, "why": why])
+    }
+    /// Where a pulled file is saved: Downloads, under a free name, as the link's receives are.
+    public func laneDestination(_ name: String) -> URL { uniqueDownload(name) }
+    /// A pulled file arrived complete: the same note as a file received over the link.
+    public func laneReceived(_ url: URL, bytes: Int64) {
+        linkLog("file received: \(url.lastPathComponent) (\(bytes) bytes) over the fast lane")
+        if url.lastPathComponent.hasPrefix("ferrytest-") { DispatchQueue.global().async { linkLog("test: \(url.lastPathComponent) sha256 \(Self.sha256(of: url))") } }
+        post(id: "file:" + url.path, title: "Received from \(phoneName)", body: url.lastPathComponent)
+    }
     private var wifiAnswer: ((Bool) -> Void)?
     /// Asks the phone whether it is on a Wi-Fi network this Mac is on too (so the rest can move there). Main queue.
     public func phoneOnSameWifi(_ done: @escaping (Bool) -> Void) {
@@ -1346,6 +1369,25 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("fast lane: phone Wi-Fi \(ip.isEmpty ? "off" : "on") \(same ? "(same network as this Mac)" : "(not on this Mac's network)")"
                     + (can ? (phoneTapsFileMode ? ", phone switches to file mode itself" : ", phone shows the USB choice for a tap") : ", phone can't switch to file mode (\(why))"))
             let cb = wifiAnswer; wifiAnswer = nil; cb?(same && can)
+        case "lane_q":                              // 12-13: the phone asks before a big send over the cable
+            let a = PhoneLane.answer(free: canUseFastLane, pulls: lanePull != nil, phoneIp: m["ip"] as? String ?? "",
+                                     sharesSubnet: { Self.macSharesSubnet(with: $0) })
+            if let auto = m["auto"] as? Bool { phoneTapsFileMode = auto }
+            linkLog("lane: the phone asks about a big send; fast lane \(a.ok ? "free" : "not free now"), Wi-Fi in common \(a.same)")
+            session?.send(["t": "lane_a", "ok": a.ok, "same": a.same])
+        case "lane_pull":
+            guard let p = PhoneLane.Pull(m) else {
+                linkLog("lane: a pull request without a usable path or size")
+                if let id = m["id"] as? String { laneResult(id, .failed, why: "bad request") }
+                return
+            }
+            linkLog("lane: the person chose the fast lane on the phone: pulling \(p.name) (\(p.size) bytes) from \(p.path)")
+            if lanePull?(p) == true { laneResult(p.id, .running) }
+            else { laneResult(p.id, .failed, why: "the fast lane is busy") }
+        case "lane_poll":
+            guard let id = m["id"] as? String else { return }
+            let st = laneStates[id]
+            session?.send(["t": "lane_done", "id": id, "state": (st?.state ?? .unknown).rawValue, "why": st?.why ?? ""])
         case "log":
             let line = m["m"] as? String ?? ""
             linkLog("phone: \(line)")

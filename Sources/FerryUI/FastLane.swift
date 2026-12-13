@@ -19,6 +19,10 @@ final class FastLane {
     private var partials: [String] = []
     private var lastNudge = Date.distantPast, lockedSince: Date?
     private var names: [String] = [], retried = false
+    /// 12-13: a phone file the Mac pulls over the file mode (the person chose the fast lane on the phone), instead of
+    /// Mac files it pushes. Same switch, wait, person's tap and switch back; the end is told to the phone (laneResult),
+    /// which sends the file over the cable link itself when the pull fails.
+    private var pull: PhoneLane.Pull?
 
     // MARK: the person taps File transfer (owner 12-13)
 
@@ -38,7 +42,7 @@ final class FastLane {
     private func askPerson(_ why: String) -> Bool {
         guard !personAsked else { return false }
         personAsked = true; personSince = Date(); lockedSince = nil
-        let size = queue.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
+        let size = pull?.size ?? queue.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
         let reached = link.phoneReachable
         link.askPhoneForFileMode(size: size, person: true)
         linkLog("fast lane: asking the person to tap File transfer on the phone (\(why))" + (reached ? "" : "; the phone can't be reached to open its USB options"))
@@ -50,6 +54,7 @@ final class FastLane {
             + "Tap “File transfer” (on some phones it’s called “File transfer / Android Auto” or “Transfer files”). "
             + "If the phone asks you to unlock it or for your fingerprint, PIN or pattern, do that too.\n\n"
             + "The copy starts on the fast lane as soon as the phone opens its files to this Mac. This window closes by itself."
+            + (pull != nil ? "\n\n“Use the cable link instead”: the phone sends \(pull!.name) over the cable link." : "")
         let t = PersonTarget(link: { [weak self] in
             guard let self, self.running else { return }
             linkLog("fast lane: the person chose the cable link instead")
@@ -122,6 +127,85 @@ final class FastLane {
         return true
     }
 
+    /// 12-13: the phone asked the Mac to pull one of its files over the file mode (lane_pull). Main queue. False: the
+    /// lane is busy (the phone then sends it over the cable link).
+    func pull(_ p: PhoneLane.Pull) -> Bool {
+        guard !running, !controller.hasActiveTransfers, link.canUseFastLane else { return false }
+        running = true; queue = []; pull = p
+        link.fastLane = true
+        if !p.sameWifi { link.fastLaneAsk = CableCopy.pausedLine }
+        if Self.failedBefore || !link.phoneTapsFileMode {
+            _ = askPerson(Self.failedBefore ? "Ferry couldn’t switch this phone’s USB mode by itself last time." : "Ferry can’t switch this phone’s USB mode by itself.")
+        } else {
+            link.askPhoneForFileMode(size: p.size)
+        }
+        waitForFileMode(since: Date())
+        return true
+    }
+
+    /// Walks the pull's path from the first storage's root (the phone's internal storage), checks name and size,
+    /// and copies it into Downloads under a free name. A newly written file can take a moment to show: one more look.
+    private func fetch(_ p: PhoneLane.Pull, again: Bool = false) {
+        guard let st = controller.storages.first, let parts = PhoneLane.components(p.path) else { return endPull(.failed, "no phone storage") }
+        func walk(_ folder: FolderRef, _ rest: ArraySlice<String>) {
+            controller.list(folder) { [weak self] r in
+                guard let self, self.pull == p else { return }
+                guard case .success(let items) = r else { return self.endPull(.failed, "couldn't list the phone's files") }
+                guard let want = rest.first else { return }
+                if rest.count > 1 {
+                    let dirs = items.filter(\.isFolder)
+                    guard let i = PhoneLane.pick(want, among: dirs.map(\.name)) else {
+                        return self.notFound(p, again, "no folder \(want)")
+                    }
+                    return walk(FolderRef(storage: st.id, handle: dirs[i].handle), rest.dropFirst())
+                }
+                let files = items.filter { !$0.isFolder && Int64($0.size) == p.size }
+                guard let i = PhoneLane.pick(want, among: files.map(\.name)) else { return self.notFound(p, again, "no \(want) of \(p.size) bytes") }
+                self.download(files[i], p)
+            }
+        }
+        walk(FolderRef(storage: st.id, handle: MTPSession.root), parts[...])
+    }
+
+    private func notFound(_ p: PhoneLane.Pull, _ again: Bool, _ why: String) {
+        if again { return endPull(.failed, "the file isn't in the phone's file mode (\(why))") }
+        linkLog("lane pull: \(why) yet; looking again in 2 s")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.fetch(p, again: true) }
+    }
+
+    private func download(_ obj: MTPObject, _ p: PhoneLane.Pull) {
+        // Into a hidden part file first, so Downloads never shows a half file under the real name.
+        let dest = link.laneDestination(obj.name)
+        let part = dest.deletingLastPathComponent().appendingPathComponent("." + dest.lastPathComponent + ".ferrypart")
+        let t0 = Date()
+        controller.download(obj, toExactly: part) { [weak self] err in
+            guard let self else { return }
+            if let err {
+                try? FileManager.default.removeItem(at: part)
+                return self.endPull(.failed, "the copy stopped: \(err)")
+            }
+            do { try FileManager.default.moveItem(at: part, to: dest) }
+            catch { try? FileManager.default.removeItem(at: part); return self.endPull(.failed, "couldn't name it in Downloads: \(error)") }
+            let dt = Date().timeIntervalSince(t0)
+            linkLog(String(format: "lane pull: %.1f MB in %.1f s (%.1f MB/s)", Double(p.size) / 1e6, dt, Double(p.size) / 1e6 / max(dt, 0.001)))
+            Self.failedBefore = false
+            self.link.laneReceived(dest, bytes: p.size)
+            self.endPull(.ok, "")
+        }
+    }
+
+    /// Ends a pull: the cable goes back to the link, and the phone hears how it went.
+    private func endPull(_ state: PhoneLane.State, _ why: String) {
+        guard let p = pull else { return }
+        pull = nil
+        retried = false
+        closePersonAsk(); personAsked = false; personSince = nil
+        if link.fastLaneAsk != nil { link.fastLaneAsk = nil }
+        link.fastLane = false
+        running = false; queue = []; later = []
+        link.laneResult(p.id, state, why: why)
+    }
+
     /// True while a file-mode copy runs or waits (LinkController.fileModeCopying).
     var busy: Bool { running }
 
@@ -155,6 +239,7 @@ final class FastLane {
             if link.fastLaneAsk != nil && !link.fastLanePausesAll { link.fastLaneAsk = nil }
             if personSince != nil { linkLog(String(format: "fast lane: the phone's files are open after the person's tap (%.0f s)", Date().timeIntervalSince(personSince!))) }
             closePersonAsk()
+            if let p = pull { return fetch(p) }
             return findDownload()
         }
         guard running else { return }       // cancelled from the question
@@ -266,6 +351,8 @@ final class FastLane {
 
     /// Ends the fast lane: the cable goes back to the link; leftovers go over the link.
     private func finish(fallBack: Bool) {
+        // A pull: the phone has the file; it sends it over the cable link (fallBack) or not at all (the person cancelled).
+        if pull != nil { return endPull(fallBack ? .failed : .cancelled, fallBack ? "file mode didn't come up" : "cancelled on the Mac") }
         retried = false
         closePersonAsk(); personAsked = false; personSince = nil
         if link.fastLaneAsk != nil { link.fastLaneAsk = nil }

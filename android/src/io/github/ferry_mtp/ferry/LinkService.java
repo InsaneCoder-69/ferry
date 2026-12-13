@@ -297,6 +297,7 @@ public class LinkService extends Service implements Link.Listener {
     private NsdManager.DiscoveryListener discovery;
     private android.net.wifi.WifiManager.WifiLock wifiLock;
     private int transfers = 0;
+    private synchronized boolean transferring() { return transfers > 0; }
 
     private synchronized void transferStarted() {
         if (transfers++ == 0) {
@@ -611,7 +612,9 @@ public class LinkService extends Service implements Link.Listener {
             Uri u = i.getData();
             boolean clip = i.getBooleanExtra("clip", false);
             if (u != null && clip && !(u.toString().equals(lastClip))) { lastClip = u.toString(); queueSend(u, true, -1); }
-            else if (u != null && !clip) queueSend(u, false, -1);
+            else if (u != null && !clip) queueSend(u, false, -1, i.getStringExtra("share"), i.getIntExtra("shareN", 1));
+        } else if (ACTION_LANE.equals(a)) {           // 12-13: the lane question's answer (its notification or LaneAskActivity)
+            laneAnswered(i.getStringExtra("key"), i.getBooleanExtra("fast", false));
         } else if (ACTION_CANCEL_XFER.equals(a)) {
             String key = i.getStringExtra("key");
             if ("*".equals(key)) cancelAllTransfers(); else if (key != null) cancelTransfer(key);
@@ -1408,6 +1411,14 @@ public class LinkService extends Service implements Link.Listener {
                 } catch (Exception e) { FerryInput.log("test: share failed: " + e, true); }
                 break;
             }
+            case "lane_a": synchronized (laneLock) { laneA = m; laneLock.notifyAll(); } break;      // 12-13 PhoneLane
+            case "lane_done": {
+                String id = m.optString("id");
+                if (laneHeard.containsKey(id)) { laneHeard.put(id, SystemClock.elapsedRealtime()); laneStates.put(id, m.optString("state", "unknown")); }
+                synchronized (laneLock) { laneLock.notifyAll(); }
+                break;
+            }
+            case "test_lane": testLaneAnswer = m.optString("answer", "").isEmpty() ? null : m.optString("answer"); break;   // test hook (ferrytest- files only)
             case "usb_files_not_user":            // the Mac's own re-plug put the phone in File transfer: not a pick
                 if (userPickedFiles) { userPickedFiles = false; FerryInput.log("usb: File transfer came from the Mac's re-plug, not a pick", true); }
                 break;
@@ -2189,9 +2200,10 @@ public class LinkService extends Service implements Link.Listener {
     /** Sends a file to the Mac. A send cut off by a link change (cable to Wi-Fi and back) goes again from the start once
      *  a link is back, like the Mac's sends to the phone: up to 4 times, within 2 minutes of each cut. The Mac drops the
      *  half-file when its session ends. */
-    private void sendFile(Uri u, boolean clip) { sendFile(u, clip, -1); }
-    /** photoId ≥ 0: a Recent Photos pick from the Mac (a refusal is answered to the Mac, not shown here). */
-    private void sendFile(Uri u, boolean clip, long photoId) {
+    private void sendFile(Uri u, boolean clip) { sendFile(u, clip, -1, null, 1); }
+    /** photoId ≥ 0: a Recent Photos pick from the Mac (a refusal is answered to the Mac, not shown here). share: one
+     *  id for the files of one share (shareN of them), so a big share asks the lane question once. */
+    private void sendFile(Uri u, boolean clip, long photoId, String share, int shareN) {
         // A file shared from another app comes with a read grant that can end once the share is handed over, so the
         // name, size and an open handle are taken now and kept for every try; a re-send rewinds the handle instead of
         // opening the file again.
@@ -2202,6 +2214,23 @@ public class LinkService extends Service implements Link.Listener {
         ParcelFileDescriptor pfd = null;
         try { pfd = getContentResolver().openFileDescriptor(u, "r"); } catch (Exception e) { Log.w(TAG, "file to Mac: no file handle, reading as a stream", e); }
         if (size < 0 && pfd != null) size = pfd.getStatSize();     // -1 when it isn't a plain file
+        // 12-13: a big file over the cable asks fast lane or cable link (PhoneLane). The question and the pull wait on
+        // their own thread, so clipboard files and small sends behind it are not held up; the handle stays open for
+        // the cable-link send if it comes to that.
+        // The rest of a share whose first file asked goes the same way, even while that one has the cable in file mode.
+        boolean sameShare = share != null && !clip && size >= PhoneLane.ASK_MIN_BYTES && laneAskedAt.containsKey(share);
+        if (sameShare || PhoneLane.shouldAsk(size, linkKind(), clip, photoId >= 0, FerryInput.usbFilesBlocker(this), transferring())) {
+            final ParcelFileDescriptor keep = pfd; final String fname = name; final long fsize = size;
+            final String key = share != null ? share : java.util.UUID.randomUUID().toString();
+            laneWorker.execute(() -> {
+                boolean done = false;
+                try { done = laneSend(u, keep, fname, fsize, key, Math.max(1, shareN)); }
+                catch (Exception e) { FerryInput.log("lane: " + e + "; sending over the cable link", true); }
+                if (done) { closeQuietly(keep); return; }
+                fileSender.execute(() -> { try { sendFileTries(u, keep, fname, fsize, false, -1); } finally { closeQuietly(keep); } });
+            });
+            return;
+        }
         try { sendFileTries(u, pfd, name, size, clip, photoId); }
         finally { if (pfd != null) try { pfd.close(); } catch (Exception ignored) { } }
     }
@@ -2303,12 +2332,212 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     /** Every file to the Mac goes through the one sender, in turn. Cancel all also skips the ones still waiting their turn. */
-    private void queueSend(Uri u, boolean clip, long photoId) {
+    private void queueSend(Uri u, boolean clip, long photoId) { queueSend(u, clip, photoId, null, 1); }
+    private void queueSend(Uri u, boolean clip, long photoId, String share, int shareN) {
         int epoch = sendEpoch;
         fileSender.execute(() -> {
             if (epoch != sendEpoch) { FerryInput.log("file to Mac: cancelled before it started", true); return; }
-            sendFile(u, clip, photoId);
+            sendFile(u, clip, photoId, share, shareN);
         });
+    }
+
+    private static void closeQuietly(ParcelFileDescriptor p) { if (p != null) try { p.close(); } catch (Exception ignored) { } }
+
+    // ---------------------------------------------------------------- 12-13 big sends over the cable (PhoneLane)
+
+    static final String ACTION_LANE = "io.github.ferry_mtp.ferry.LANE";
+    /** Big sends wait for their question and pull here, one after another (one fast lane at a time on the Mac), off
+     *  the file sender so the small sends behind them go on. */
+    private final ExecutorService laneWorker = Executors.newSingleThreadExecutor();
+    private final Object laneLock = new Object();
+    private org.json.JSONObject laneA;                               // the Mac's last lane_a
+    /** Per share: the person's answer (kept 60 s for the rest of that share), or null while the question is up. */
+    private final Map<String, Boolean> laneAnswers = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> laneAskedAt = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Pull id → the Mac's last lane_done state, and when it came. */
+    private final Map<String, String> laneStates = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> laneHeard = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Test (Mac's test_lane): the answer for ferrytest- files, "fast" or "slow"; null asks the person. */
+    static volatile String testLaneAnswer;
+
+    /** Asks the Mac whether the fast lane is free now. Null: no answer in 3 s (a Mac from before 12-13). */
+    private org.json.JSONObject laneQuery() throws InterruptedException {
+        synchronized (laneLock) {
+            laneA = null;
+            send(json("lane_q").put2("ip", wifiIp()).put2("auto", FerryInput.canTapUsbFiles()));
+            long until = SystemClock.elapsedRealtime() + 3000;
+            while (laneA == null && SystemClock.elapsedRealtime() < until) laneLock.wait(Math.max(1, until - SystemClock.elapsedRealtime()));
+            return laneA;
+        }
+    }
+
+    /** True when the file reached the Mac over the fast lane (or the person cancelled it on the Mac); false: send it
+     *  over the cable link. */
+    private boolean laneSend(Uri u, ParcelFileDescriptor pfd, String name, long size, String share, int shareN) throws Exception {
+        // A later file of a share: the cable link comes back after the last pull (a few seconds).
+        for (long until = SystemClock.elapsedRealtime() + 90_000; laneAskedAt.containsKey(share) && !"usb".equals(linkKind())
+                && SystemClock.elapsedRealtime() < until; ) Thread.sleep(500);
+        if (!"usb".equals(linkKind())) { FerryInput.log("lane: no cable link now; " + name + " goes the usual way", true); return false; }
+        org.json.JSONObject a = laneQuery();
+        if (a == null) { FerryInput.log("lane: the Mac didn't answer (an older Ferry); " + name + " goes over the cable link", true); return false; }
+        if (!a.optBoolean("ok")) { FerryInput.log("lane: the fast lane isn't free on the Mac; " + name + " goes over the cable link", true); return false; }
+        boolean same = a.optBoolean("same");
+        if (!laneAsk(share, shareN, name, size, same)) { FerryInput.log("lane: cable link for " + name, true); return false; }
+        if (!"usb".equals(linkKind())) { FerryInput.log("lane: the cable link ended while asking; " + name + " goes the usual way", true); return false; }
+        String path = mtpPathFor(u, name);
+        Uri copy = null;
+        if (path == null) {
+            copy = copyForLane(pfd, u, name, size);
+            if (copy == null) return false;
+            path = "/" + PhoneLane.COPY_DIR + displayName(copy, name);
+            FerryInput.log("lane: " + name + " isn't in the phone's file mode as it is; copied to " + path, true);
+        }
+        try { return lanePull(path, name, size, same); }
+        finally { if (copy != null) try { getContentResolver().delete(copy, null, null); } catch (Exception ignored) { } }
+    }
+
+    /** The question, once per share: LaneAskActivity where Ferry may open a screen, else a notification with both
+     *  answers. No answer in 2 minutes, or the notification swiped away: the cable link (everything keeps working). */
+    private boolean laneAsk(String share, int shareN, String name, long size, boolean same) throws InterruptedException {
+        String t = testLaneAnswer;
+        if (t != null && name.startsWith("ferrytest-")) { FerryInput.log("lane: test answer " + t + " for " + name, true); return "fast".equals(t); }
+        boolean show;
+        synchronized (laneLock) {
+            Long at = laneAskedAt.get(share);
+            show = at == null || SystemClock.elapsedRealtime() - at > 180_000;
+            if (show) { laneAskedAt.put(share, SystemClock.elapsedRealtime()); laneAnswers.remove(share); }
+        }
+        if (show) {
+            String[] q = PhoneLane.question(size, 1, prefs(this).getString("macName", "your Mac"), same);
+            String text = q[1] + (shareN > 1 ? "\n\nThe same goes for the other " + (shareN - 1) + " file" + (shareN > 2 ? "s" : "") + " you shared." : "");
+            FerryInput.log("lane: asking the person: " + name + " (" + size + " bytes), Wi-Fi in common " + same, true);
+            Intent ask = new Intent(this, LaneAskActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra("key", share).putExtra("title", q[0]).putExtra("text", text);
+            if (!openFromBackground(ask, 0)) laneNotify(share, q[0], text);
+        }
+        long until = SystemClock.elapsedRealtime() + 120_000;
+        synchronized (laneLock) {
+            while (!laneAnswers.containsKey(share) && SystemClock.elapsedRealtime() < until) laneLock.wait(Math.max(1, until - SystemClock.elapsedRealtime()));
+        }
+        Boolean ans = laneAnswers.get(share);
+        if (ans == null) { FerryInput.log("lane: no answer in 2 minutes; the cable link", true); laneAnswered(share, false); return false; }
+        return ans;
+    }
+
+    private void laneNotify(String key, String title, String text) {
+        int id = 0x1A00 + (key.hashCode() & 0xFF);
+        java.util.function.BiFunction<Integer, Boolean, PendingIntent> answer = (rc, fast) -> PendingIntent.getService(this, rc,
+                new Intent(this, LinkService.class).setAction(ACTION_LANE).putExtra("key", key).putExtra("fast", fast)
+                        .setData(Uri.parse("ferry-lane:" + key + "/" + fast)), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(this, id, new Intent(this, LaneAskActivity.class)
+                .putExtra("key", key).putExtra("title", title).putExtra("text", text), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        getSystemService(NotificationManager.class).notify(id, new Notification.Builder(this, CH_EVENTS)
+                .setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle(title).setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentText(text).setContentIntent(open).setDeleteIntent(answer.apply(id + 2, false)).setAutoCancel(true).setTimeoutAfter(120_000)
+                .addAction(new Notification.Action.Builder(null, PhoneLane.FAST, answer.apply(id, true)).build())
+                .addAction(new Notification.Action.Builder(null, PhoneLane.LINK, answer.apply(id + 1, false)).build()).build());
+    }
+
+    /** The person answered (the first answer counts; a late swipe of the notification changes nothing). */
+    void laneAnswered(String key, boolean fast) {
+        if (key == null) return;
+        synchronized (laneLock) {
+            if (laneAnswers.containsKey(key)) return;
+            laneAnswers.put(key, fast);
+            laneLock.notifyAll();
+        }
+        getSystemService(NotificationManager.class).cancel(0x1A00 + (key.hashCode() & 0xFF));
+        FerryInput.log("lane: the person chose " + (fast ? "the fast lane" : "the cable link"), true);
+        main.postDelayed(() -> { laneAnswers.remove(key); laneAskedAt.remove(key); }, 600_000);
+    }
+
+    /** Where the Mac finds the file in the phone's file mode, or null (then it is copied to Download/Ferry first). */
+    private String mtpPathFor(Uri u, String name) {
+        Uri m = u;
+        String docId = null;
+        try {
+            if (android.provider.DocumentsContract.isDocumentUri(this, u)) {
+                docId = "com.android.externalstorage.documents".equals(u.getAuthority()) ? android.provider.DocumentsContract.getDocumentId(u) : null;
+                if ("com.android.providers.media.documents".equals(u.getAuthority())) m = MediaStore.getMediaUri(this, u);
+            }
+        } catch (Exception ignored) { }
+        String rel = null, vol = null, disp = name;
+        if (m != null && MediaStore.AUTHORITY.equals(m.getAuthority())) {
+            try (Cursor c = getContentResolver().query(m, new String[]{MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.VOLUME_NAME,
+                    MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst()) { rel = c.getString(0); vol = c.getString(1); if (c.getString(2) != null) disp = c.getString(2); }
+            } catch (Exception ignored) { }
+        }
+        return PhoneLane.mtpPath(vol, rel, disp, docId);
+    }
+
+    /** Copies the file into Download/Ferry (MediaStore picks a free name), or null if there's no room or it fails. */
+    private Uri copyForLane(ParcelFileDescriptor pfd, Uri u, String name, long size) {
+        if (android.os.Environment.getExternalStorageDirectory().getUsableSpace() < size + 500_000_000L) {
+            FerryInput.log("lane: not enough free space to stage " + name + " for the fast lane", true); return null;
+        }
+        android.content.ContentValues v = new android.content.ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, PhoneLane.COPY_DIR);
+        v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri out = null;
+        try {
+            out = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            if (out == null) return null;
+            try (InputStream in = openForTry(u, pfd, 0); java.io.OutputStream o = getContentResolver().openOutputStream(out)) {
+                byte[] b = new byte[1 << 20]; int n;
+                while ((n = in.read(b)) > 0) o.write(b, 0, n);
+            }
+            v.clear(); v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            getContentResolver().update(out, v, null, null);
+            return out;
+        } catch (Exception e) {
+            FerryInput.log("lane: couldn't stage " + name + ": " + e, true);
+            if (out != null) try { getContentResolver().delete(out, null, null); } catch (Exception ignored) { }
+            return null;
+        }
+    }
+
+    private String displayName(Uri u, String fallback) {
+        try (Cursor c = getContentResolver().query(u, new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception ignored) { }
+        return fallback;
+    }
+
+    /** Asks the Mac to pull it and waits for how it went. The link leaves the cable meanwhile (file mode) and may be
+     *  down altogether (no Wi-Fi in common), so the phone asks again (lane_poll) whenever a link is up. */
+    private boolean lanePull(String path, String name, long size, boolean same) throws InterruptedException {
+        String id = java.util.UUID.randomUUID().toString();
+        long t0 = SystemClock.elapsedRealtime(), lastPoll = 0;
+        laneHeard.put(id, t0);
+        send(json("lane_pull").put2("id", id).put2("path", path).put2("name", name).put2("size", size).put2("same", same));
+        FerryInput.log("lane: asked the Mac to pull " + path, true);
+        try {
+            while (true) {
+                Boolean end = PhoneLane.finished(laneStates.getOrDefault(id, "running"));
+                String st = laneStates.get(id);
+                if (st != null && end != null) {
+                    if ("ok".equals(st)) {
+                        FerryInput.log(String.format(java.util.Locale.ROOT, "file sent: %s %.1f MB over the fast lane in %.0f s", name, size / 1e6,
+                                (SystemClock.elapsedRealtime() - t0) / 1e3), true);
+                        event(91, "Sent to " + prefs(this).getString("macName", "your Mac"), name + " went over the fast lane", null);
+                    } else if (end) FerryInput.log("lane: " + name + " was cancelled on the Mac", true);
+                    else FerryInput.log("lane: the Mac couldn't pull " + name + " (" + st + "); sending it over the cable link", true);
+                    return end;
+                }
+                long now = SystemClock.elapsedRealtime();
+                Link l = link;
+                boolean up = l != null && !l.closed;
+                // Silent while a link is up for a minute (the Mac quit?), or far past any copy's time: the cable link.
+                if ((up && now - laneHeard.get(id) > 60_000 && now - t0 > 30_000) || now - t0 > Math.max(30 * 60_000L, PhoneLane.waitMs(size))) {
+                    FerryInput.log("lane: no word from the Mac about " + name + "; sending it over the cable link", true);
+                    return false;
+                }
+                if (up && now - lastPoll > 5000) { lastPoll = now; send(json("lane_poll").put2("id", id)); }
+                synchronized (laneLock) { laneLock.wait(1000); }
+            }
+        } finally { laneStates.remove(id); laneHeard.remove(id); }
     }
 
     // ---------------------------------------------------------------- cancel (file_cancel; Transfers has the rules)

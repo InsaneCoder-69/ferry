@@ -44,12 +44,22 @@ public enum CableCopy {
 
     /// The question's title and text. sameWifi: the phone is on a Wi-Fi this Mac is on (false: nothing else to move to).
     public static func laneQuestion(size: Int64, files: Int, phone: String, sameWifi: Bool) -> (title: String, text: String) {
+        question(size: size, files: files, to: phone.isEmpty ? "the phone" : phone, sameWifi: sameWifi)
+    }
+
+    /// 12-13: the same question on the phone, for a big file it sends to the Mac (PhoneLane.java builds the identical
+    /// text; CableCopyTests and PhoneLaneTest check the same vectors).
+    public static func laneQuestionFromPhone(size: Int64, files: Int, mac: String, sameWifi: Bool) -> (title: String, text: String) {
+        question(size: size, files: files, to: mac.isEmpty ? "your Mac" : mac, sameWifi: sameWifi)
+    }
+
+    private static func question(size: Int64, files: Int, to: String, sameWifi: Bool) -> (title: String, text: String) {
         func secs(_ r: Double) -> String {
             let s = Int((Double(size) / r).rounded(.up))
             return s < 90 ? "about \(max(s, 1)) s" : "about \(Int((Double(s) / 60).rounded())) min"
         }
         let what = files == 1 ? String(format: "%.1f GB", Double(size) / 1e9) : String(format: "%d files, %.1f GB", files, Double(size) / 1e9)
-        let title = "Send \(what) to \(phone.isEmpty ? "the phone" : phone) over the cable?"
+        let title = "Send \(what) to \(to) over the cable?"
         let rest = sameWifi
             ? "everything else (clipboard, notifications, Phone Screen, control) moves to Wi-Fi and keeps working, then comes back to the cable"
             : "everything else (clipboard, notifications, Phone Screen, control) pauses, because the phone and this Mac share no Wi-Fi; it comes back on the cable when the copy ends"
@@ -62,6 +72,54 @@ public enum CableCopy {
     public static let slowerLine = "Copying over the cable link (about 14 MB/s) so everything else keeps working. Faster lane: about 3× faster, but other features pause until the copy ends."
     public static let fasterButton = "Use the faster lane"
     public static let pausedLine = "Faster lane: copying over the phone's file mode. Clipboard, notifications, Phone Screen and control pause until the copy ends."
+}
+
+/// 12-13 (owner): a big file the PHONE sends to the Mac over the cable asks the same question. On the fast lane the
+/// Mac pulls the file over the phone's file mode (MTP) instead of the phone pushing it over the cable link. Pure parts;
+/// LinkController (lane_q, lane_pull, lane_poll) and FastLane.pull wire them.
+///
+///   phone → Mac  {"t":"lane_q","ip":<phone Wi-Fi IPv4 or "">,"auto":<Ferry taps File transfer itself>}
+///   Mac → phone  {"t":"lane_a","ok":<the fast lane is free>,"same":<Wi-Fi in common>}       (no answer: an old Mac)
+///   phone → Mac  {"t":"lane_pull","id":<id>,"path":"/Download/Ferry/a.mkv","name":"a.mkv","size":<bytes>,"same":<bool>}
+///   phone → Mac  {"t":"lane_poll","id":<id>}                                            (every few s while it waits)
+///   Mac → phone  {"t":"lane_done","id":<id>,"state":"running"|"ok"|"failed"|"cancelled"|"unknown","why":<text>}
+public enum PhoneLane {
+    public struct Pull: Equatable {
+        public let id: String, path: String, name: String, size: Int64, sameWifi: Bool
+        public init(id: String, path: String, name: String, size: Int64, sameWifi: Bool) {
+            self.id = id; self.path = path; self.name = name; self.size = size; self.sameWifi = sameWifi
+        }
+        /// From a lane_pull message; nil if anything is missing or the path isn't a plain one.
+        public init?(_ m: [String: Any]) {
+            guard let id = m["id"] as? String, !id.isEmpty, let path = m["path"] as? String, PhoneLane.components(path) != nil,
+                  let size = (m["size"] as? NSNumber)?.int64Value, size > 0 else { return nil }
+            let name = (m["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? PhoneLane.components(path)!.last!
+            self.init(id: id, path: path, name: name, size: size, sameWifi: m["same"] as? Bool ?? false)
+        }
+    }
+
+    public enum State: String { case running, ok, failed, cancelled, unknown }
+
+    /// "/Download/Ferry/a.mkv" → ["Download", "Ferry", "a.mkv"]: the folders to walk from the storage's root, then the
+    /// file. Nil for anything but a plain absolute path (no "..", ".", empty parts, or backslashes).
+    public static func components(_ path: String) -> [String]? {
+        guard path.hasPrefix("/"), !path.contains("\\") else { return nil }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst().map(String.init)
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        return parts
+    }
+
+    /// The folder among `names` for one path step: the exact name, else one that differs only in case (MTP shows
+    /// "Download"; a phone may report "download/" in its relative path).
+    public static func pick(_ want: String, among names: [String]) -> Int? {
+        names.firstIndex(of: want) ?? names.firstIndex { $0.caseInsensitiveCompare(want) == .orderedSame }
+    }
+
+    /// The Mac's answer to lane_q. overUsb/free: LinkController.canUseFastLane; pulls: the app wired FastLane.pull.
+    public static func answer(free: Bool, pulls: Bool, phoneIp: String, sharesSubnet: (String) -> Bool) -> (ok: Bool, same: Bool) {
+        let ip = phoneIp.split(separator: "/").first.map(String.init) ?? ""
+        return (free && pulls, !ip.isEmpty && sharesSubnet(ip))
+    }
 }
 
 /// A. The person's File transfer pick (owner, 12-13: "Why can't I just select and use whatever I want?").
