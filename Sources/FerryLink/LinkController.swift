@@ -169,7 +169,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var beaconHeldOff = false       // test hook beacon:off (step 0 presence test); never persisted
     /// Walk-away lock: armed while the phone has been near since the last lock. 12-13 owner test: a fixed 5 min gap
     /// after a lock left the Mac unlocked when the owner came back, unlocked and walked off again within 5 min.
-    private var farSince: Date?, bleLockArmed = true
+    /// Re-arms only after the phone reads near for 10 s in a row (WalkAwayLock), so RSSI flicker can't lock repeatedly.
+    private var walkAway = WalkAwayLock()
     private var sleeping = false
     let hid = UsbHid()     // one controller for the whole app: two would fight over the same AOA HID ids
     let quickShare = QuickShareReceiver()
@@ -845,9 +846,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         directRetryTick()                   // P3.5
         // 12-13: also while another phone holds the Mac, a room stays open for the main phone (the last one plugged in).
         // Before, the CMF at home on Wi-Fi held the Mac and the owner's realme on mobile data had no way back at all.
-        let primary = UserDefaults.standard.string(forKey: "primaryPhone")
-        let wantId: String? = session == nil ? (primary ?? UserDefaults.standard.string(forKey: "beaconPhoneId"))
-            : (primary != nil && session?.peerId != primary ? primary : nil)
+        // A main phone without a code-pairing secret must not leave the beacon phone without a room (RelayRoomFor).
+        let wantId = RelayRoomFor.id(sessionPeer: session?.peerId, primary: UserDefaults.standard.string(forKey: "primaryPhone"),
+                                     beacon: UserDefaults.standard.string(forKey: "beaconPhoneId"), hasSecret: { self.store.secret(for: $0) != nil })
         guard let base = relayBase, let id = wantId, !sleeping, !soloActive, let lt = store.secret(for: id) else {
             if let w = relayWait { w.cancel(); relayWait = nil }
             return
@@ -2449,7 +2450,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let token = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
         s.send(["t": "presence_token", "token": token.base64EncodedString()])
         ble.track(token: token)
-        farSince = nil
+        walkAway.reset()
         if presenceTimer == nil {
             presenceTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.checkPresence() }
         }
@@ -2477,19 +2478,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     private func checkPresence() {
         updatePresenceHint()
-        guard lockWhenAway, session != nil, !sleeping else { farSince = nil; return }
-        switch Date() < testFarUntil ? false : ble.isNear() {
-        case false?:
-            if farSince == nil { farSince = Date(); linkLog("ble: phone seems far, watching") }
-            if Date().timeIntervalSince(farSince!) > 30, bleLockArmed {
-                linkLog("ble: phone far for 30 s: locking")
-                bleLockArmed = false; farSince = nil
-                if !lockDryRun { LinkController.lockScreen() }
-            }
-        case true?:
-            farSince = nil
-            if !bleLockArmed { bleLockArmed = true; linkLog("ble: phone near again: walk-away lock armed") }
-        default: farSince = nil
+        guard lockWhenAway, session != nil, !sleeping else { walkAway.reset(); return }
+        switch walkAway.tick(near: Date() < testFarUntil ? false : ble.isNear(), now: Date()) {
+        case .watching: linkLog("ble: phone seems far, watching")
+        case .lock:
+            linkLog("ble: phone far for 30 s: locking")
+            if !lockDryRun { LinkController.lockScreen() }
+        case .rearmed: linkLog("ble: phone near again for 10 s: walk-away lock armed")
+        case .none: break
         }
     }
 

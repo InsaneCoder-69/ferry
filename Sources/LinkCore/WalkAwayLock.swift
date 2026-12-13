@@ -1,0 +1,46 @@
+import Foundation
+
+/// Walk-away lock (P4.6): locks once per absence. Far for 30 s locks; the lock re-arms only after the phone has read
+/// near for `rearmAfter` in a row, so a phone resting near the RSSI threshold (near/far flicker) can't lock the Mac
+/// every half minute while the owner sits at it (before 7d7703b a fixed 5 min gap bounded that).
+public struct WalkAwayLock {
+    public static let farFor: TimeInterval = 30, rearmAfter: TimeInterval = 10
+    public private(set) var armed = true
+    private var farSince: Date?, nearSince: Date?
+    public init() {}
+
+    public enum Event: Equatable { case none, watching, lock, rearmed }
+
+    /// One presence check: near (true), far (false) or unknown (nil: no reading, Bluetooth off).
+    public mutating func tick(near: Bool?, now: Date) -> Event {
+        switch near {
+        case false?:
+            nearSince = nil
+            if farSince == nil { farSince = now; return .watching }
+            if armed, now.timeIntervalSince(farSince!) > Self.farFor { armed = false; farSince = nil; return .lock }
+        case true?:
+            farSince = nil
+            if !armed {
+                if nearSince == nil { nearSince = now }
+                if now.timeIntervalSince(nearSince!) >= Self.rearmAfter { armed = true; nearSince = nil; return .rearmed }
+            }
+        case nil:
+            farSince = nil; nearSince = nil
+        }
+        return .none
+    }
+    /// Lock off, asleep or no phone: forget a far run under way (armed state stays).
+    public mutating func reset() { farSince = nil; nearSince = nil }
+}
+
+/// The phone the Mac's relay room is for (1cb7747): with no session, the main phone if it has a secret, else the
+/// beacon phone; while another phone holds the Mac, the main phone only.
+public enum RelayRoomFor {
+    public static func id(sessionPeer: String?, primary: String?, beacon: String?, hasSecret: (String) -> Bool) -> String? {
+        if let p = sessionPeer {
+            guard let m = primary, !m.isEmpty, m != p, hasSecret(m) else { return nil }
+            return m
+        }
+        return [primary, beacon].compactMap { $0 }.first { !$0.isEmpty && hasSecret($0) }
+    }
+}
