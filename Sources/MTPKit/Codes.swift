@@ -147,21 +147,21 @@ public enum MTPError: Error, CustomStringConvertible, Equatable {
                 return "macOS (Photos / Image Capture / Preview) is using the phone. Quit those apps, then try again."
             }
             return "Another program is using the phone (\(owner)). Close it and try again."
-        case .openFailed(let s): return "Could not open the phone: \(s)"
+        case .openFailed(let s): return "Ferry couldn't open the phone. Unlock it; if that doesn't help, unplug the cable and plug it back in. (\(s))"
         case .noStorage: return "The phone shows no storage. Unlock it and keep the screen on."
         case .timeout: return "The phone stopped responding. Unlock it; if it stays stuck, unplug the cable and plug it back in."
         case .usb(let s): return "The USB connection had a problem. Unplug the cable and plug it back in, then try again. (\(s))"
         case .response(_, 0xAF01): return "On the phone, turn on \"Allow access to manage all files\" for Ferry. Its page is open there, or tap Ferry's notification \"Let your Mac see this phone's files\". The files appear here by themselves."
         // Same words as LinkCore's FarGuard.copyNote (the harness compares them).
         case .response(_, 0xAF02): return "Files over 20 MB copy only when the phone is near (same Wi-Fi or the cable), never through the far-apart relay. To copy them over the phone's mobile data, turn on “Phone Screen and Big Files over Mobile Data” in Ferry's menu."
-        case .response(_, 0xAF03): return "Files over 20 MB copy only when the phone is near (same Wi-Fi or the cable), never through the far-apart relay. They also copy once a direct path to the phone forms."
+        case .response(_, 0xAF03): return "Files over 20 MB copy only when the phone is near (same Wi-Fi or the cable), never through the far-apart relay. They also copy once a direct path to the phone forms: try again in a minute, or bring the phone near."
         case .response(let op, let code): return MTPError.advice(code) + String(format: " (the phone said: %@, to 0x%04X)", ResponseCode.name(code), op)
         case .protocolError(let s): return "The phone answered in a way Ferry didn't expect. Unplug the cable and plug it back in, then try again. (\(s))"
-        case .notFound(let p): return "Not found: \(p)"
-        case .notAFolder(let p): return "Not a folder: \(p)"
-        case .isAFolder(let p): return "Is a folder: \(p)"
-        case .alreadyExists(let p): return "Already exists: \(p)"
-        case .unsupported(let s): return "Not supported by this phone: \(s)"
+        case .notFound(let p): return "\(p) is no longer on the phone. Refresh the list, then try again."
+        case .notAFolder(let p): return "\(p) is a file, not a folder. Pick a folder instead."
+        case .isAFolder(let p): return "\(p) is a folder. Open it and pick a file, or copy the whole folder."
+        case .alreadyExists(let p): return "\(p) already exists on the phone. Rename the file or pick another folder."
+        case .unsupported(let s): return "This phone doesn't support that. Try copying the file another way, such as Send to Phone. (\(s))"
         case .cancelled: return "Cancelled."
         case .disconnected: return "The phone was disconnected. Plug it back in, then try again."
         case .io(let s): return s

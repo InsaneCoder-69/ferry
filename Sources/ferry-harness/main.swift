@@ -133,6 +133,13 @@ test("MTP refusals: every advice line is plain words (no \"error\"); unsupported
         check(MTPError.advice(c).hasPrefix("This phone doesn't support that."), String(format: "0x%04X has its own words", c))
     }
     check(MTPError.advice(0x2002) == MTPError.advice(0xFFFF), "the rest keep the default")
+    // P5.4 forced failures: every file error the person can see names what to do (cancelled and raw io text excepted).
+    let action = ["Unlock", "Unplug", "unplug", "Try", "try again", "Turn on", "turn on", "Close", "Quit", "Free", "Wait", "Refresh", "Pick", "Open", "Rename", "Plug", "tap"]
+    let forced: [MTPError] = [.noDevice, .deviceBusy(owner: "ptpcamerad"), .deviceBusy(owner: "other"), .openFailed("x"), .noStorage, .timeout, .usb("x"),
+                              .response(op: 0x100D, code: 0x200C), .response(op: 0x100D, code: 0xAF01), .response(op: 0x100D, code: 0xAF02),
+                              .response(op: 0x100D, code: 0xAF03), .protocolError("x"), .notFound("a.txt"), .notAFolder("a.txt"),
+                              .isAFolder("DCIM"), .alreadyExists("a.txt"), .unsupported("x"), .disconnected]
+    for e in forced { check(action.contains { e.description.contains($0) }, "forced failure names an action: \(e.description.prefix(50))") }
 }
 
 test("connects and shows storages") {

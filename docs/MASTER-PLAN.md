@@ -538,6 +538,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   `usbdrop` → the realme on Wi-Fi in 3 s, back on the cable when the 20 s hold ended; 1/1, no decrypt error.
 
 **P1.15 Control switch heals itself (CONTINUITY 0.9)**
+- 12-13 23:36, owner force-stopped Ferry in Settings: ✅ back by itself, linked on the relay 22 s later and direct 2 s after. Android also switched the control service off (on at 23:07, off after): Android turns an app's Accessibility switch off on force stop and no app may turn it back on, so the person toggles it once (Ferry lists it under "Needs you"). Heal-by-reinstall stays for the "on but not running" case.
 - Now: 🟡 the phone reports its switch state and why the app last ended; the Mac reinstalls the same phone app once
   when the switch is on but the service is not running. Never seen healing on its own.
 - Needs: owner OK (the test turns the control service off on the realme); daytime, phone idle.
@@ -866,6 +867,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: a call app on the Mac picks "Ferry Phone Mic"; 10 min without dropouts.
 
 **P4.11 Phone Screen feel (owner: "laggier than before")**
+- 12-13 night: owner accepts ~30 fps over mobile data as usable; no change wanted.
 - 12-13 23:30 owner session over mobile data (direct path, rtt ~90 ms): only 20–27 fps, frame age p95 380–575 ms; the encoder paused 8 times in 20 s on "frames queued 150–166 ms" while the path delivered 2.5–4.7 Mbit/s against a 1.5–2.1 Mbit/s target. The 150 ms pause line (VideoGate.HIGH_MS) looks too tight for a ~90 ms mobile path: look at it with a longer run. Owner found it fine.
 - Needs: nobody for measurement; owner for the feel check. How: measure fps and frame age on the cable, LAN and private
   network on the current build with `mirrorsnap`/Mac log; compare with the 72–90 fps of 12-07 (0b); check the frame-rate
@@ -912,6 +914,7 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 - Test: force each link (`door:`, unplug, `privnet:test`); every state shows text.
 
 **P5.4 Errors that say what to do** — 🟡 12-11 night: the grep found 8 user-visible texts that named a failure
+- 12-13 night: forced failures in the harness: 18 file errors each checked to name an action; 6 bare texts fixed ("Not found:", "Already exists:", "Could not open the phone:" …) and the relay big-file note now says "try again in a minute, or bring the phone near".
   without an action (transfer bar and summary, file alerts, Quick Share, text-message results, phone pairing); each now
   says what to do. Left: see each once in a forced failure (Phase 5 walk); MTP error descriptions ("general error",
   "USB error: …") still reach the file alert body under the new action line. 12-12: those now say what to do too

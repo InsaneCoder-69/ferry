@@ -94,7 +94,7 @@ public enum FarGuard {
     /// Phone Files: the transfer row's "didn't copy" reason. MTPKit's ResponseCode.ferryFarApart* say the same words.
     public static func copyNote(_ w: Why) -> String {
         let rule = "Files over 20 MB copy only when the phone is near (same Wi-Fi or the cable), never through the far-apart relay."
-        if case .relay(settingOn: true) = w { return rule + " They also copy once a direct path to the phone forms." }
+        if case .relay(settingOn: true) = w { return rule + " They also copy once a direct path to the phone forms: try again in a minute, or bring the phone near." }
         return rule + " To copy them over the phone's mobile data, turn on “\(settingName)” in Ferry's menu."
     }
 
