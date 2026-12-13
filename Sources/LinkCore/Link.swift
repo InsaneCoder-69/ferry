@@ -201,6 +201,10 @@ public final class Session {
     var tx: FrameCipher?
     var rx: FrameCipher?
     var lastRx = Date()
+    /// When this session object was made (PhoneAppRestart: never drop a session newer than the update).
+    public let openedAt = Date()
+    /// When the phone was last heard on this session.
+    public var lastHeard: Date { lastRx }
     var timer: DispatchSourceTimer?
     var closed = false
     private var heardAny = false
@@ -491,7 +495,7 @@ public final class Session {
                 default: break
                 }
                 self.readLoop()
-            } catch { self.close("decrypt: \(error)") }
+            } catch { self.close(PhoneAppRestart.decryptReason("\(error)", updateAt: PhoneAppRestart.updateAt, now: Date())) }
         }
     }
 

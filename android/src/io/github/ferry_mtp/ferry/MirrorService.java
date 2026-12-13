@@ -254,9 +254,11 @@ public class MirrorService extends Service {
                     // P3.5: how the direct path did, and the bitrate back up (× 1.25 a quiet 10 s) after VideoGate's drops.
                     int ep = dl.gate.episodes, full = clampBitrate(c, bitrateFor("direct"));
                     FerryInput.log("mirror: direct: " + dl.direct.summary() + "; " + dl.gate.dropped + " frames dropped in " + ep + " queue episodes", false);
-                    if (ep == gateEpisodes && bitrate < full && "direct".equals(bitrateKind) && !dl.gate.dropping()) {
-                        // Quiet 10 s: × 1.25, or straight to 0.8 of what the path delivered when that is more (0.4.207).
-                        int want = Math.min(full, Math.max((int) (bitrate * 1.25), (int) (dl.direct.deliveredBps() * 0.8)));
+                    int pathUp = (int) (dl.direct.deliveredBps() * 0.8);
+                    if (bitrate < full && "direct".equals(bitrateKind) && !dl.gate.dropping() && (ep == gateEpisodes || pathUp > bitrate)) {
+                        // Quiet 10 s: × 1.25, or straight to 0.8 of what the path delivered when that is more (0.4.207);
+                        // with pauses, still up to that 0.8 (0.4.209).
+                        int want = Math.min(full, ep == gateEpisodes ? Math.max((int) (bitrate * 1.25), pathUp) : pathUp);
                         Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
                         try { c.setParameters(p); bitrate = want; learn(); FerryInput.log("mirror: direct path quiet: " + want / 1000 + " kbit/s"); } catch (Exception ignored) { }
                     }
@@ -314,7 +316,10 @@ public class MirrorService extends Service {
         double path = ds != null ? ds.deliveredBps() : 0;
         if (t - slowedAt >= 1000) {
             slowedAt = t;
-            int want = Math.max(MIN_DIRECT_BITRATE, path > 0 ? (int) Math.min(bitrate * 0.85, path * 0.75) : (int) (bitrate * 0.7));
+            // Only when the target is over what the path carries (0.4.209): the pause alone rides out a delay spike. 12-13
+            // 17:47 the owner: "earlier on it was nice, later it ruined the quality": every spike cut 15 % and only a
+            // quiet 10 s raised it, so a jittery mobile path ratcheted the picture down to the 300 kbit/s floor.
+            int want = Math.max(MIN_DIRECT_BITRATE, path > 0 ? (bitrate > path * 0.9 ? (int) (path * 0.9) : bitrate) : (int) (bitrate * 0.85));
             if (want < bitrate) {
                 Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
                 try { c.setParameters(p); bitrate = want; learn(); } catch (Exception ignored) { }

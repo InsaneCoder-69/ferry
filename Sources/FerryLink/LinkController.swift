@@ -1190,7 +1190,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             clipWaiting = nil; lastSentHash = t.hashValue; clipUnconfirmed = t; clipUnconfirmedAt = Date()
             s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
         }
-        s.onClose = { [weak self, weak s] _ in DispatchQueue.main.async {
+        s.onClose = { [weak self, weak s] why in let closedAt = Date(); DispatchQueue.main.async {
+            // A session that is no longer current (the parked relay) read the updated app's fresh hello: the phone's
+            // old process is gone, so the current direct/relay session is dead too. Close it now rather than after
+            // 20 s of unacknowledged data (12-13 11:33: back only after 32 s); the relay room reopens in 1 s.
+            if let self, let s, self.session !== s, let cur = self.session, !cur.isClosed,
+               PhoneAppRestart.dropCurrent(closedWhy: why, closedKind: s.transportKind, currentKind: cur.transportKind,
+                                            currentOpenedAt: cur.openedAt, currentLastHeard: cur.lastHeard,
+                                            updateAt: PhoneAppRestart.updateAt, now: closedAt) {
+                if self.direct.standby === s { self.direct.standby = nil }
+                cur.close(why == PhoneAppRestart.replacedReason ? why : "the phone app restarted (a fresh hello on the \(s.transportKind) link)")
+                return
+            }
             guard let self, s != nil, self.session === s else { return }    // review 12-12: nil === nil passed
             // Held for this whole block: `self.session = nil` below drops the last strong hold, and the weak `s` was
             // nil by the time the P3.5 fallback ran (12-12, realme: the Mac never went back to the parked relay).
@@ -1845,6 +1856,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self.updateWaitNoted = false
             linkLog("phone app: sending the update over \(now.transportKind)")
             if now.transportKind == "usb" { self.updateOverUsbAt = Date() }
+            PhoneAppRestart.updateAt = Date()      // any link: the next fresh hello on an old session means "updated"
             self.hub.note("Updating Ferry on \(self.phoneName)")
             // Always over the link: the phone installs what arrives there. File transfer or the fast lane would only
             // drop Ferry.apk into Download (12-13 14:02: a held File transfer pick took the update and it never came).
