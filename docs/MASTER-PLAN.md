@@ -793,6 +793,13 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Needs: owner walking away with the phone. How: re-run the BLE distance lock with the rotating token.
 - Test: 5/5 walk-aways lock ≤ 30 s; 0 false locks in 1 h at the desk. If false locks: raise the threshold, never
   shorten the delay.
+- 12-13 morning, realme 0.4.193, owner walking freely (owner: enough rounds, "it works"): ✅ 2/2 locked 30 s and 35 s
+  after "phone seems far"; 0 false locks while at the desk. Found on the way: (a) the phone's Bluetooth was off and the
+  lock silently never fired; (b) after Bluetooth came on the Mac heard the phone only after a relink; (c) the fixed
+  300 s gap after a lock left the Mac unlocked if the owner came back, unlocked and left again within 5 min. (c) fixed
+  in 7d7703b (re-arms when the phone reads near again; live: "armed" logged at the owner's return); (a)+(b) fixed in
+  ea3b9a0 (0.4.194, presence_state line on both sides, beacon restarts on Bluetooth on), not yet on the phone. The lock
+  stays on for daily use.
 
 **P4.7 Quick Share both ways (1.6)**
 - Needs: another Android with Quick Share (the second phone). Test: 10/10 each way, files identical.
@@ -829,6 +836,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 **P4.12 Recent Photos (1.22)**
 - Needs: the owner opens it first (agents never look at photos). Test: owner confirms the 24 newest show and one
   opens on the Mac.
+- 12-13 morning, realme 0.4.193: ✅ owner: "the photos are shown" (newest first).
 
 ### Phase 5 — UX: the easiest pair on any Mac and any Android
 Bars are counted on the fresh-install test (P1.9) by a first-time user and on `ferry-shots` renders. Every P5 item
