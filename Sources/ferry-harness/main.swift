@@ -934,6 +934,7 @@ nightCutTests()   // P1.1 night standby hint (NightCutTests.swift)
 secretVaultTests()   // SECURITY fix 3: Keychain move, fake Keychain (SecretVaultTests.swift)
 cableAfterUpdateTests()   // after an update over the cable: reopen, re-plug only as the fallback (CableAfterUpdateTests.swift)
 farGuardTests()       // P3.4/P3.5: Phone Screen and big files: local, direct with the opt-in, never relay (FarGuardTests.swift)
+transferCancelTests()  // file_cancel: stop a link transfer from either device (TransferCancelTests.swift)
 
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -96,6 +96,7 @@ The plaintext's first byte is its type:
 | `file_q` | both | `rid`: how much of this resumable send already arrived (P4.4, 0.4.146) |
 | `file_have` | both | `rid`, `have` (bytes kept; 0 = none). The re-send then carries `"from": have` in `file`; a half file is kept 15 min. A half file is resumed only for the same `size`. Old peers never answer: the sender waits 10 s (20 s on the relay) and starts from 0 |
 | `file_bad` | both | `rid`: the receiver can't continue or discarded this send (0.4.147); the sender sends the file whole again with a new `rid` (the phone, if its send already ended, says "Not sent: share it again") |
+| `file_cancel` | both | Stop a transfer (0.4.198). One: `dir` (`to_mac` or `to_phone`, the way the file flows), `id` (the stream's file id) and/or `rid`; all, both ways: `"all": true`. The side that cancels stops at once (no `file_end`), removes its half file, keeps no resume and refuses later `file`/`file_q` for that `rid` (answering `file_cancel`, and `file_have` 0); the other side does the same and never answers with a cancel. A cancel that matches nothing is ignored. Older peers ignore it; their chunks for the stream are dropped by the receiver |
 | `mirror_start` | Mac→phone | Mac's mirror window opened. The phone asks the user (Android requires consent per session) |
 | `mirror_stop` | Mac→phone | window closed |
 | `mirror_key` | Mac→phone | decoder lost sync: resend the stream header and a keyframe |

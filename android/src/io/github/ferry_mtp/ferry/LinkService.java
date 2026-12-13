@@ -51,6 +51,10 @@ public class LinkService extends Service implements Link.Listener {
     static final String CH_LINK = "link", CH_EVENTS = "events", CH_XFER = "transfers";
     private android.os.PowerManager.WakeLock keepScreen;
     static final String ACTION_PAIR = "pair", ACTION_SEND_TEXT = "send_text", ACTION_SEND_FILE = "send_file", ACTION_STOP_RING = "stop_ring";
+    /** The transfer notification's Cancel (extra "key"; "*" = every transfer). */
+    static final String ACTION_CANCEL_XFER = "cancel_xfer";
+    /** MainActivity opened on its transfers list (a transfer notification tapped). */
+    static final String ACTION_SHOW_XFERS = "io.github.ferry_mtp.ferry.TRANSFERS";
     static volatile LinkService instance;
     static volatile String status = "Not connected";
 
@@ -282,6 +286,14 @@ public class LinkService extends Service implements Link.Listener {
     private final Map<Integer, OutputStream> incoming = new HashMap<>();
     private final Map<Integer, String> incomingNames = new HashMap<>();
     private final Map<Integer, long[]> incomingSize = new HashMap<>();   // {expected, received}
+    /** The incoming* maps belong to the link's reader thread; a cancel from the screen or a notification takes this too. */
+    private final Object inLock = new Object();
+    /** Every link file transfer on this phone, for the transfers view (MainActivity) and file_cancel. */
+    static final Transfers board = new Transfers();
+    /** Cancel all skips files still queued behind the running send: each queued send remembers the epoch it was queued in. */
+    private volatile int sendEpoch;
+    /** Cancels from the screen run here: never on fileSender (busy with the very send being cancelled) or main. */
+    private final ExecutorService xferCtl = Executors.newSingleThreadExecutor();
     private NsdManager.DiscoveryListener discovery;
     private android.net.wifi.WifiManager.WifiLock wifiLock;
     private int transfers = 0;
@@ -576,8 +588,11 @@ public class LinkService extends Service implements Link.Listener {
         } else if (ACTION_SEND_FILE.equals(a)) {
             Uri u = i.getData();
             boolean clip = i.getBooleanExtra("clip", false);
-            if (u != null && clip && !(u.toString().equals(lastClip))) { lastClip = u.toString(); fileSender.execute(() -> sendFile(u, true)); }
-            else if (u != null && !clip) fileSender.execute(() -> sendFile(u, false));
+            if (u != null && clip && !(u.toString().equals(lastClip))) { lastClip = u.toString(); queueSend(u, true, -1); }
+            else if (u != null && !clip) queueSend(u, false, -1);
+        } else if (ACTION_CANCEL_XFER.equals(a)) {
+            String key = i.getStringExtra("key");
+            if ("*".equals(key)) cancelAllTransfers(); else if (key != null) cancelTransfer(key);
         } else if (ACTION_STOP_RING.equals(a)) {
             stopRing();
         }
@@ -596,6 +611,7 @@ public class LinkService extends Service implements Link.Listener {
         stopDiscovery();
         if (smsObserver != null) { try { getContentResolver().unregisterContentObserver(smsObserver); } catch (Exception ignored) { } smsObserver = null; }
         smsWork.shutdown();
+        xferCtl.shutdown();
         super.onDestroy();
     }
 
@@ -1268,10 +1284,16 @@ public class LinkService extends Service implements Link.Listener {
             case "probe": fileSender.execute(this::probe); break;
             case "blescan": main.post(() -> Companion.probeScan(this)); break;
             case "contacts_list": fileSender.execute(() -> Contacts.list(this)); break;
-            case "photo_get": { long pid = m.optLong("id"); fileSender.execute(() -> sendFile(RecentPhotos.uri(pid), false, pid)); break; }
-            case "file": {
+            case "photo_get": { long pid = m.optLong("id"); queueSend(RecentPhotos.uri(pid), false, pid); break; }
+            case "file": synchronized (inLock) {
                 int fid = m.optInt("id"); String fname = m.optString("name", "file"), rid = m.optString("rid", "");
                 long fsize = m.optLong("size", -1), from = m.optLong("from", 0);
+                if (board.buried(rid, SystemClock.elapsedRealtime())) {
+                    // A re-send of a cancelled file (a Mac from before file_cancel): nothing is kept; its chunks are dropped.
+                    FerryInput.log("files: " + fname + " was cancelled; not receiving it again", true);
+                    send(json("file_cancel").put2("dir", Transfers.TO_PHONE).put2("id", fid).put2("rid", rid));
+                    break;
+                }
                 if (m.optBoolean("clip")) openClip(fid, fname);
                 else if (from > 0 && !rid.isEmpty()) {
                     // The rest of a file this phone no longer has the start of: ask for it whole (never a silent loss).
@@ -1285,12 +1307,17 @@ public class LinkService extends Service implements Link.Listener {
                         Partial old; synchronized (this) { old = partials.remove(rid); }
                         if (old != null) try { getContentResolver().delete(old.uri, null, null); } catch (Exception ignored) { }
                     }
-                    openIncoming(fid, fname, fsize); if (!rid.isEmpty()) incomingRid.put(fid, rid);
+                    openIncoming(fid, fname, fsize, rid);
                 }
                 break;
             }
-            case "file_q": {                             // P4.4: the Mac resumes a send to this phone
+            case "file_q": synchronized (inLock) {       // P4.4: the Mac resumes a send to this phone
                 String rid = m.optString("rid", "");
+                if (board.buried(rid, SystemClock.elapsedRealtime())) {     // cancelled: nothing to continue, and the Mac stops
+                    send(json("file_have").put2("rid", rid).put2("have", 0));
+                    send(json("file_cancel").put2("dir", Transfers.TO_PHONE).put2("rid", rid));
+                    break;
+                }
                 // The link was handed over (cable <-> Wi-Fi) without ending: that stream is still open here.
                 for (Map.Entry<Integer, String> e : new java.util.ArrayList<>(incomingRid.entrySet()))
                     if (rid.equals(e.getValue())) retireIncoming(e.getKey());
@@ -1316,6 +1343,13 @@ public class LinkService extends Service implements Link.Listener {
                 break;
             }
             case "file_end": closeIncoming(m.optInt("id")); break;
+            case "file_cancel": {                        // the Mac stopped a transfer: the same here, never answered
+                String dir = m.has("dir") ? m.optString("dir") : null;
+                int k = Transfers.kind(m.optBoolean("all"), dir, m.optLong("id", 0), m.optString("rid", ""));
+                if (k == Transfers.ALL) cancelEverything("on the Mac");
+                else if (k == Transfers.ONE) peerCancelled(dir, m.optLong("id", 0), m.optString("rid", ""));
+                break;
+            }
             case "mirror_start": macWantsMirror = true; if (m.has("fps")) MirrorService.macFps = Math.max(30, Math.min(240, m.optInt("fps", 60)));
                 main.post(this::askMirror); break;
             case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y"), m.optInt("probe")); break;
@@ -1446,20 +1480,24 @@ public class LinkService extends Service implements Link.Listener {
 
     @Override public void onChunk(int id, byte[] d, int off, int len) {
         if (id >= 0x70000000) { fs.chunk(id, d, off, len); return; }
-        OutputStream o = incoming.get(id);
-        if (o == null) return;
-        try {
-            o.write(d, off, len);
-            long[] sz = incomingSize.get(id);
-            if (sz != null) { sz[1] += len; String info = incomingNames.get(id);
-                if (info != null) progress(id, info.split("\n", 2)[1], sz[1], sz[0], false); }
+        synchronized (inLock) {
+            OutputStream o = incoming.get(id);
+            if (o == null) return;           // not ours, finished, or cancelled: dropped
+            try {
+                o.write(d, off, len);
+                long[] sz = incomingSize.get(id);
+                if (sz != null) { sz[1] += len; String info = incomingNames.get(id);
+                    Transfers.Item it = board.get("r:" + id);
+                    if (it != null) board.progress(it, sz[1], SystemClock.elapsedRealtime());
+                    if (info != null) progress(id, "r:" + id, info.split("\n", 2)[1], sz[1], sz[0], false); }
+            }
+            catch (Exception e) { Log.w(TAG, "write failed", e); }
         }
-        catch (Exception e) { Log.w(TAG, "write failed", e); }
     }
 
     /** A picture or file the Mac copied: kept in Ferry's cache (one at a time) and put on the clipboard when complete. */
     private final Map<Integer, java.io.File> incomingClip = new HashMap<>();
-    private void openClip(int id, String name) {
+    private void openClip(int id, String name) { synchronized (inLock) {
         java.io.File d = ClipProvider.dir(this);
         java.io.File[] old = d.listFiles();
         if (old != null) for (java.io.File f : old) f.delete();
@@ -1468,7 +1506,7 @@ public class LinkService extends Service implements Link.Listener {
         FerryInput.log("clip: receiving " + safe + " id " + id);
         try { incoming.put(id, new java.io.BufferedOutputStream(new java.io.FileOutputStream(f), 1 << 20)); incomingClip.put(id, f); incomingSize.put(id, new long[]{-1, 0}); }
         catch (Exception e) { Log.w(TAG, "can't keep clip " + name, e); }
-    }
+    } }
 
     private void closeClip(int id, java.io.File f) {
         OutputStream o = incoming.remove(id);
@@ -1517,12 +1555,16 @@ public class LinkService extends Service implements Link.Listener {
                 @Override public void close() throws java.io.IOException { super.close(); fd.close(); }
             };
             fo.getChannel().truncate(from); fo.getChannel().position(from);
-            incoming.put(id, new java.io.BufferedOutputStream(fo, 1 << 20));
-            transferStarted();
-            incomingNames.put(id, p.uri.toString() + "\n" + name);
-            incomingSize.put(id, new long[]{size, from});
-            incomingRid.put(id, rid);
-            progress(id, name, from, size, false);
+            synchronized (inLock) {
+                incoming.put(id, new java.io.BufferedOutputStream(fo, 1 << 20));
+                transferStarted();
+                incomingNames.put(id, p.uri.toString() + "\n" + name);
+                incomingSize.put(id, new long[]{size, from});
+                incomingRid.put(id, rid);
+                Transfers.Item it = board.start("r:" + id, name, false, size, linkKind(), SystemClock.elapsedRealtime());
+                it.wireId = id; it.rid = rid; board.restart(it, from, SystemClock.elapsedRealtime());
+                progress(id, "r:" + id, name, from, size, false);
+            }
             FerryInput.log("files: resuming " + name + " at " + from + " of " + size + " bytes");
             return true;
         } catch (Exception e) {
@@ -1544,18 +1586,21 @@ public class LinkService extends Service implements Link.Listener {
         finally { haveWaiters.remove(rid); }
     }
 
-    private void openIncoming(int id, String name, long size) {
+    private void openIncoming(int id, String name, long size, String rid) {
         ContentValues v = new ContentValues();
         v.put(MediaStore.Downloads.DISPLAY_NAME, name.replace('/', '_'));
         v.put(MediaStore.Downloads.IS_PENDING, 1);
         Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-        try {
+        synchronized (inLock) { try {
             incoming.put(id, new java.io.BufferedOutputStream(getContentResolver().openOutputStream(u), 1 << 20));
             transferStarted();
             incomingNames.put(id, u.toString() + "\n" + name);
             incomingSize.put(id, new long[]{size, 0});
-            progress(id, name, 0, size, false);
-        } catch (Exception e) { Log.w(TAG, "can't save " + name, e); }
+            if (!rid.isEmpty()) incomingRid.put(id, rid);
+            Transfers.Item it = board.start("r:" + id, name, false, size, linkKind(), SystemClock.elapsedRealtime());
+            it.wireId = id; it.rid = rid.isEmpty() ? null : rid;
+            progress(id, "r:" + id, name, 0, size, false);
+        } catch (Exception e) { Log.w(TAG, "can't save " + name, e); } }
     }
 
     /** Half-files Ferry left in Downloads when its process died mid-transfer (none are open at start-up). */
@@ -1577,12 +1622,13 @@ public class LinkService extends Service implements Link.Listener {
 
     /** A transfer cut off by a disconnect leaves no pending half-file behind. */
     private void dropPartialFiles() {
-        for (Integer id : new java.util.ArrayList<>(incoming.keySet())) retireIncoming(id);
+        synchronized (inLock) { for (Integer id : new java.util.ArrayList<>(incoming.keySet())) retireIncoming(id); }
     }
 
     /** One transfer that won't continue on its link: kept for a resume when it can be, else removed. */
     private void retireIncoming(int id) {
-        {
+        synchronized (inLock) {
+            board.end("r:" + id);
             java.io.File clip = incomingClip.remove(id);
             if (clip != null) { try { incoming.remove(id).close(); } catch (Exception ignored) { } clip.delete(); return; }
             if (!incoming.containsKey(id)) return;
@@ -1606,7 +1652,10 @@ public class LinkService extends Service implements Link.Listener {
         }
     }
 
-    private void closeIncoming(int id) {
+    private void closeIncoming(int id) { synchronized (inLock) { closeIncomingLocked(id); } }
+
+    private void closeIncomingLocked(int id) {
+        board.end("r:" + id);
         java.io.File clip = incomingClip.remove(id);
         if (clip != null) { closeClip(id, clip); return; }
         OutputStream o = incoming.remove(id);
@@ -2133,14 +2182,26 @@ public class LinkService extends Service implements Link.Listener {
 
     private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, long photoId) {
         String rid = java.util.UUID.randomUUID().toString();     // P4.4: one resume id for every try of this file
+        // In the transfers view from the start, also between tries; a cancel sets it.cancelled (rids change, it doesn't).
+        Transfers.Item it = board.start(board.newSendKey(), name, true, size, linkKind(), SystemClock.elapsedRealtime());
+        it.rid = rid; it.waiting = true;
+        try { sendFileTries(u, pfd, name, size, clip, photoId, rid, it); }
+        finally { board.end(it.key); main.post(MainActivity::refreshTransfersIfVisible); }
+    }
+
+    private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, long photoId, String rid, Transfers.Item it) {
         Link cutFrom = null;     // the link a try was cut on: its reader may not have noticed yet, so wait for another
         for (int attempt = 0; attempt < 5; attempt++) {
+            if (it.cancelled) return;
             Link l = link;
             long until = SystemClock.elapsedRealtime() + 120_000;
             while ((l == null || l.closed || l == cutFrom) && SystemClock.elapsedRealtime() < until) {
+                if (it.cancelled) return;
+                it.waiting = true;
                 try { Thread.sleep(500); } catch (InterruptedException e) { return; }
                 l = link;
             }
+            if (it.cancelled) return;
             if (l == null || l.closed || l == cutFrom) {
                 FerryInput.log("file to Mac: gave up on " + name + ", the Mac was not " + (attempt > 0 ? "back" : "connected") + " within 2 minutes", true);
                 // The person shared it and waited: say so on the phone instead of ending silently.
@@ -2155,13 +2216,13 @@ public class LinkService extends Service implements Link.Listener {
                 else if (!clip) { String[] n = FarGuard.fileNote(name, size, far); event(90, n[0], n[1], null); }
                 return;
             }
-            String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt, rid);
-            if (cut == null) return;
+            String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt, rid, it);
+            if (cut == null || it.cancelled) return;
             if (cut.equals(SEND_WHOLE)) {               // the Mac lost its half: the whole file again, as a new send
                 FerryInput.log("file to Mac: the Mac couldn't continue " + name + "; sending it whole", true);
                 rid = java.util.UUID.randomUUID().toString(); cutFrom = null;
-                String again = sendFileOnce(l, u, pfd, name, size, clip, 0, rid);
-                if (again == null) return;
+                String again = sendFileOnce(l, u, pfd, name, size, clip, 0, rid, it);
+                if (again == null || it.cancelled) return;
                 cutFrom = l; continue;
             }
             cutFrom = l;
@@ -2170,8 +2231,9 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     /** One try. Returns null when done (or failed for a reason other than the link), else the file's name: the link was cut. */
-    private String sendFileOnce(Link l, Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, int attempt, String rid) {
+    private String sendFileOnce(Link l, Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, int attempt, String rid, Transfers.Item it) {
         int id = 1 + new Random().nextInt(0x6FFFFFFF);      // 0x70000000 and up belong to Phone Files (FsServer)
+        it.wireId = id; it.rid = rid; it.link = l.kind(); it.waiting = false;
         long t0 = System.nanoTime();
         transferStarted();
         boolean writing = false;     // a failed write means the link is gone, even before its reader notices
@@ -2181,19 +2243,25 @@ public class LinkService extends Service implements Link.Listener {
             long from = 0;
             if (attempt > 0 && !clip && size > 0) {
                 long have = askHave(l, rid);
+                if (it.cancelled) return null;
                 if (have > 0 && have <= size && skip(in, have)) { from = have; FerryInput.log("file to Mac: resuming " + name + " at " + have + " of " + size + " bytes", true); }
-                else if (have > 0) { FerryInput.log("file to Mac: can't skip ahead in " + name + "; sending it whole", true); return sendFileOnce(l, u, pfd, name, size, clip, 0, java.util.UUID.randomUUID().toString()); }
+                else if (have > 0) { FerryInput.log("file to Mac: can't skip ahead in " + name + "; sending it whole", true); return sendFileOnce(l, u, pfd, name, size, clip, 0, java.util.UUID.randomUUID().toString(), it); }
             }
+            if (it.cancelled) return null;
+            board.restart(it, from, SystemClock.elapsedRealtime());
             writing = true; l.send(json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip).put2("rid", rid).put2("from", from)); writing = false;
             byte[] buf = new byte[256 * 1024];
             int n; long sent = from;
-            progress(id, name, 0, size, true);
+            progress(id, it.key, name, from, size, true);
             badRids.remove(rid);
             while ((n = readFull(in, buf)) > 0) {
+                if (it.cancelled) { FerryInput.log("file to Mac cancelled: " + name + " at " + sent + " of " + size + " bytes", true); return null; }
                 if (l.closed) return name;
                 if (badRids.remove(rid) != null) return SEND_WHOLE;
-                writing = true; l.sendChunk(id, buf, n); writing = false; sent += n; progress(id, name, sent, size, true);
+                writing = true; l.sendChunk(id, buf, n); writing = false; sent += n;
+                board.progress(it, sent, SystemClock.elapsedRealtime()); progress(id, it.key, name, sent, size, true);
             }
+            if (it.cancelled) { FerryInput.log("file to Mac cancelled: " + name + " before its end", true); return null; }
             if (l.closed) return name;
             if (badRids.remove(rid) != null) return SEND_WHOLE;
             writing = true; l.send(json("file_end").put2("id", id)); writing = false;
@@ -2206,6 +2274,97 @@ public class LinkService extends Service implements Link.Listener {
             FerryInput.log("file to Mac failed: " + name + ": " + e, true); return null;
         }
         finally { cancelProgress(id); transferEnded(); }
+    }
+
+    /** Every file to the Mac goes through the one sender, in turn. Cancel all also skips the ones still waiting their turn. */
+    private void queueSend(Uri u, boolean clip, long photoId) {
+        int epoch = sendEpoch;
+        fileSender.execute(() -> {
+            if (epoch != sendEpoch) { FerryInput.log("file to Mac: cancelled before it started", true); return; }
+            sendFile(u, clip, photoId);
+        });
+    }
+
+    // ---------------------------------------------------------------- cancel (file_cancel; Transfers has the rules)
+
+    /** The transfers view's or the notification's Cancel: this transfer stops here and on the Mac. */
+    void cancelTransfer(String key) {
+        xferCtl.execute(() -> {
+            Transfers.Item it = board.get(key);
+            if (it == null) return;              // already finished
+            stopLocally(it, "on this phone");
+            JSONX m = json("file_cancel").put2("dir", it.toMac ? Transfers.TO_MAC : Transfers.TO_PHONE);
+            if (it.wireId != 0) m.put2("id", it.wireId);
+            if (it.rid != null) m.put2("rid", it.rid);
+            send(m);
+        });
+    }
+
+    /** Cancel all: everything here (queued files too) and everything on the Mac. */
+    void cancelAllTransfers() {
+        xferCtl.execute(() -> { cancelEverything("on this phone"); send(json("file_cancel").put2("all", true)); });
+    }
+
+    /** Stops every transfer here, without telling the Mac (the caller does, or the Mac asked). */
+    private void cancelEverything(String why) {
+        sendEpoch++;
+        long now = SystemClock.elapsedRealtime();
+        for (Transfers.Item it : board.list()) stopLocally(it, why);
+        synchronized (inLock) { for (Integer id : new java.util.ArrayList<>(incoming.keySet())) cancelIncoming(id, why); }    // clipboard files too
+        java.util.List<Partial> kept;
+        synchronized (this) { kept = new java.util.ArrayList<>(partials.values()); for (String r : partials.keySet()) board.bury(r, now); partials.clear(); }
+        for (Partial p : kept) try { getContentResolver().delete(p.uri, null, null); } catch (Exception ignored) { }
+        FerryInput.log("files: every transfer cancelled " + why, true);
+    }
+
+    /** The Mac cancelled one transfer: the same here, never answered. One that matches nothing is ignored. */
+    private void peerCancelled(String dir, long id, String rid) {
+        int hit = 0;
+        for (Transfers.Item it : board.matching(dir, id, rid)) { stopLocally(it, "on the Mac"); hit++; }
+        synchronized (inLock) {                 // receives not on the list (clipboard files)
+            for (Integer fid : new java.util.ArrayList<>(incoming.keySet()))
+                if (Transfers.matches(dir, id, rid, false, fid, incomingRid.get(fid)) && cancelIncoming(fid, "on the Mac")) hit++;
+        }
+        if (!Transfers.TO_MAC.equals(dir) && rid != null && !rid.isEmpty()) {   // a half file kept for a resume that must not come
+            Partial p; synchronized (this) { p = partials.remove(rid); }
+            if (p != null) { board.bury(rid, SystemClock.elapsedRealtime()); try { getContentResolver().delete(p.uri, null, null); } catch (Exception ignored) { } hit++; }
+        }
+        FerryInput.log(hit > 0 ? "files: the Mac cancelled " + hit + " transfer(s)" : "files: the Mac cancelled a transfer that already ended; ignored", true);
+    }
+
+    /** One transfer stops for good here: a send ends at its next chunk (no file_end, no re-send), a receive is deleted. */
+    private void stopLocally(Transfers.Item it, String why) {
+        it.cancelled = true;
+        board.bury(it.rid, SystemClock.elapsedRealtime());
+        board.end(it.key);
+        if (it.toMac) { if (it.wireId != 0) cancelProgress(it.wireId); FerryInput.log("file to Mac cancelled " + why + ": " + it.name, true); }
+        else cancelIncoming(it.wireId, why);
+        main.post(MainActivity::refreshTransfersIfVisible);
+    }
+
+    /** One file from the Mac that stops for good: its pending download is deleted and no resume is kept. */
+    private boolean cancelIncoming(int id, String why) {
+        synchronized (inLock) {
+            OutputStream o = incoming.remove(id);
+            if (o == null) return false;
+            java.io.File clip = incomingClip.remove(id);
+            String info = incomingNames.remove(id), rid = incomingRid.remove(id);
+            incomingSize.remove(id);
+            board.end("r:" + id);
+            try { o.close(); } catch (Exception ignored) { }
+            if (clip != null) { clip.delete(); FerryInput.log("clip: file from the Mac cancelled " + why); return true; }
+            String name = info == null ? "file" : info.split("\n", 2)[1];
+            if (info != null) try { getContentResolver().delete(Uri.parse(info.split("\n", 2)[0]), null, null); } catch (Exception ignored) { }
+            if (rid != null) {
+                board.bury(rid, SystemClock.elapsedRealtime());
+                Partial p; synchronized (this) { p = partials.remove(rid); }
+                if (p != null) try { getContentResolver().delete(p.uri, null, null); } catch (Exception ignored) { }
+            }
+            cancelProgress(id);
+            transferEnded();
+            FerryInput.log("files: " + name + " from the Mac cancelled " + why + "; its half file removed", true);
+            return true;
+        }
     }
 
     /** The file from its start: a copy of the kept handle rewound (it shares the handle's position), else opened again. */
@@ -2355,7 +2514,7 @@ public class LinkService extends Service implements Link.Listener {
 
     /** A quiet progress bar in the shade while a file moves either way: at most one redraw a second, and only when
      *  the percentage moved (each redraw costs System UI real CPU, which slows the phone and the transfer). */
-    private void progress(int id, String name, long done, long size, boolean toMac) {
+    private void progress(int id, String key, String name, long done, long size, boolean toMac) {
         long now = android.os.SystemClock.uptimeMillis();
         Long last = progressShown.get(id);
         int pct = size > 0 ? (int) Math.min(100, done * 100 / size) : 0;
@@ -2363,10 +2522,18 @@ public class LinkService extends Service implements Link.Listener {
         if (last != null && done < size && (now - last < 1000 || (lastPct != null && lastPct == pct))) return;
         progressShown.put(id, now); progressPct.put(id, pct);
         String mac = prefs(this).getString("macName", "Mac");
+        // Tapping it opens Ferry on its transfers list; Cancel stops this transfer on both devices.
+        Intent show = new Intent(this, MainActivity.class).setAction(ACTION_SHOW_XFERS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        Intent stop = new Intent(this, LinkService.class).setAction(ACTION_CANCEL_XFER)
+                .setData(Uri.parse("ferry-transfer:" + key)).putExtra("key", key);   // one action per transfer, never mixed up
         getSystemService(NotificationManager.class).notify(100 + id, new Notification.Builder(this, CH_XFER)
                 .setSmallIcon(toMac ? android.R.drawable.stat_sys_upload : android.R.drawable.stat_sys_download)
                 .setContentTitle((toMac ? "Sending to " : "Receiving from ") + mac)
                 .setContentText(name + (size > 0 ? String.format(java.util.Locale.ROOT, " · %.1f of %.1f MB", done / 1e6, size / 1e6) : ""))
+                .setContentIntent(PendingIntent.getActivity(this, 3, show, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+                .addAction(new Notification.Action.Builder(null, "Cancel",
+                        PendingIntent.getService(this, 4, stop, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build())
                 .setProgress(100, pct, size <= 0).setOngoing(true).setOnlyAlertOnce(true).build());
     }
 

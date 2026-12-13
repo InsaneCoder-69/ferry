@@ -51,10 +51,11 @@ final class NotchIsland: NSObject {
     }
 
     /// The batch ended: show the result for a moment, then tuck back into the notch.
-    func finish(ok: Bool, title: String) {
+    /// cancelled: stopped by the person (Stop here or Cancel on the phone): "Cancelled", not a failure.
+    func finish(ok: Bool, title: String, cancelled: Bool = false) {
         copying = false
         guard panel?.isVisible == true else { stopWatching(); return }
-        view.setDone(ok: ok, title: title)
+        view.setDone(ok: ok, title: title, cancelled: cancelled)
         let work = DispatchWorkItem { [weak self] in self?.dismiss() }
         finishing = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: work)
@@ -450,22 +451,24 @@ final class IslandView: NSView {
         setAccessibilityValue("\(Int((fraction * 100).rounded(.down))) percent")
     }
 
-    func setDone(ok: Bool, title t: String) {
+    func setDone(ok: Bool, title t: String, cancelled: Bool = false) {
         done = true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         ring.isHidden = true
         ringTrack.isHidden = true
-        setGlyph(finished: ok)
-        percent.string = "Done"
+        setGlyph(finished: ok, cancelled: cancelled)
+        percent.string = cancelled ? "Stopped" : "Done"
         fitWings()
-        percent.foregroundColor = (ok ? NSColor.systemGreen : NSColor.systemOrange).cgColor
-        barFill.backgroundColor = (ok ? NSColor.systemGreen : NSColor.systemOrange).cgColor
+        let tint: NSColor = cancelled ? .systemGray : ok ? .systemGreen : .systemOrange
+        percent.foregroundColor = tint.cgColor
+        barFill.backgroundColor = tint.cgColor
         title.string = t
-        detail.string = ok ? "Finished" : "Not everything was copied: open Ferry for details"
+        detail.string = cancelled ? "Cancelled" : ok ? "Finished" : "Not everything was copied: open Ferry for details"
         CATransaction.commit()
         stop.isHidden = true
-        setAccessibilityLabel(t + ", " + (detail.string as? String ?? "")); setAccessibilityValue(ok ? "Done" : "Not everything was copied")
+        setAccessibilityLabel(t + ", " + (detail.string as? String ?? ""))
+        setAccessibilityValue(cancelled ? "Cancelled" : ok ? "Done" : "Not everything was copied")
         Motion.pop(glyph, ratio: 0.75)
     }
 
@@ -488,12 +491,12 @@ final class IslandView: NSView {
         } }
     }
 
-    private func setGlyph(finished: Bool? = nil) {
+    private func setGlyph(finished: Bool? = nil, cancelled: Bool = false) {
         let scale = window?.backingScaleFactor ?? 2
         let image: NSImage?
         if let ok = finished {
-            let c: NSColor = ok ? .systemGreen : .systemOrange
-            image = NSImage(systemSymbolName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill", accessibilityDescription: nil)?
+            let c: NSColor = cancelled ? .systemGray : ok ? .systemGreen : .systemOrange
+            image = NSImage(systemSymbolName: cancelled ? "xmark.circle.fill" : ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill", accessibilityDescription: nil)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: ringD + 2, weight: .semibold)
                     .applying(.init(paletteColors: [.black, c])))
         } else {

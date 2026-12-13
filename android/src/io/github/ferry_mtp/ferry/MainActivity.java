@@ -83,6 +83,8 @@ public class MainActivity extends Activity {
         statusDetail = new TextView(this); statusDetail.setTextSize(13); statusDetail.setAlpha(0.75f); card.addView(statusDetail);
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2); cardLp.setMargins(0, pad / 2, 0, 0);
         col.addView(card, cardLp);
+        buildTransfers();
+        col.addView(xferBox);
 
         col.addView(label("SEND TO YOUR MAC"));
         col.addView(row(tile("📋", "Clipboard", "What you copied, now on the Mac", v -> startActivity(new Intent(this, ClipActivity.class))),
@@ -139,13 +141,14 @@ public class MainActivity extends Activity {
         Button lg = button("Share a log for a bug report", v -> shareLog()); lg.setAlpha(0.8f); col.addView(lg);
         Button fg = button("Forget every Mac (lost or stolen Mac)", v -> confirmForget()); fg.setAlpha(0.8f); col.addView(fg);
 
-        ScrollView sv = new ScrollView(this); sv.addView(col);
+        ScrollView sv = new ScrollView(this); sv.addView(col); scroll = sv;
         // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars.
         if (getActionBar() != null) getActionBar().hide();
         sv.setFitsSystemWindows(true);
         setContentView(sv);
 
         handlePairIntent(getIntent());
+        showTransfersIfAsked(getIntent());
     }
 
     @Override protected void onNewIntent(Intent i) {
@@ -154,6 +157,7 @@ public class MainActivity extends Activity {
         setIntent(i);
         handlePairIntent(i);
         askPhotosIfAsked(i);
+        showTransfersIfAsked(i);
     }
 
     /**
@@ -170,6 +174,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume(); visible = this; notifBoxBack(); refresh(); discover();
+        ticker.removeCallbacks(tick); ticker.post(tick);         // the transfers list, once a second while on screen
         LinkService s = LinkService.instance; if (s != null) s.sendBatteryMode();   // back from the battery pop-up: the Mac's line goes
     }
 
@@ -229,7 +234,8 @@ public class MainActivity extends Activity {
         FerryInput.log("setup: back from Android's notification box, access " + (on ? "on" : "still off; next tap opens the Settings page"));
         if (!on) LinkService.prefs(this).edit().putBoolean("notifBoxSpent", true).apply();
     }
-    @Override protected void onPause() { super.onPause(); visible = null; stopDiscover(); pauses++; }
+    @Override protected void onPause() { super.onPause(); visible = null; stopDiscover(); pauses++; ticker.removeCallbacks(tick);
+        if (!LinkService.board.busy()) xferWanted = false; }    // "No transfers running" doesn't stay on the main screen
 
     /** One tap of a greyed-out setup step: try the switch (Android then shows its block), then App info, then the switch. */
     private View.OnClickListener unblock(Runnable open) {
@@ -682,6 +688,97 @@ public class MainActivity extends Activity {
                         + "To use Ferry again, pair with a code from the Mac.")
                 .setPositiveButton("Forget", (d, w) -> { LinkService.forgetAllMacs(this); refresh(); })
                 .setNegativeButton("Cancel", null).show();
+    }
+
+    // ---------------------------------------------------------------- transfers with the Mac (file_cancel)
+
+    private ScrollView scroll;
+    private LinearLayout xferBox, xferRows;
+    private TextView xferEmpty;
+    private Button xferCancelAll;
+    /** Opened from a transfer notification: the list shows even once nothing runs ("No transfers running"). */
+    private boolean xferWanted;
+    private final Map<String, View[]> xferViews = new LinkedHashMap<>();
+    private final android.os.Handler ticker = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable tick = new Runnable() {
+        @Override public void run() { refreshTransfers(); if (visible == MainActivity.this) ticker.postDelayed(this, 1000); }
+    };
+
+    static void refreshTransfersIfVisible() { if (visible != null) visible.refreshTransfers(); }
+
+    /** Every file moving between this phone and the Mac: name, way, bytes, speed, link, and Cancel. */
+    private void buildTransfers() {
+        xferBox = new LinearLayout(this); xferBox.setOrientation(LinearLayout.VERTICAL);
+        xferBox.addView(label("TRANSFERS WITH YOUR MAC"));
+        xferRows = new LinearLayout(this); xferRows.setOrientation(LinearLayout.VERTICAL); xferBox.addView(xferRows);
+        xferEmpty = label("No transfers running. Files sent either way show here while they move.");
+        xferBox.addView(xferEmpty);
+        xferCancelAll = button("Cancel all transfers", v -> {
+            LinkService s = LinkService.instance;
+            if (s == null) { Toast.makeText(this, "Ferry isn't running", Toast.LENGTH_SHORT).show(); return; }
+            s.cancelAllTransfers();
+        });
+        xferCancelAll.setContentDescription("Cancel all transfers, on this phone and on the Mac");
+        xferBox.addView(xferCancelAll);
+        xferBox.setVisibility(View.GONE);
+    }
+
+    private void showTransfersIfAsked(Intent i) {
+        if (i == null || !LinkService.ACTION_SHOW_XFERS.equals(i.getAction()) || xferBox == null) return;
+        xferWanted = true;
+        refreshTransfers();
+        if (scroll != null) scroll.post(() -> scroll.smoothScrollTo(0, Math.max(0, xferBox.getTop() - (int) (12 * dp))));
+    }
+
+    private void refreshTransfers() {
+        if (xferBox == null) return;
+        java.util.List<Transfers.Item> list = LinkService.board.list();
+        xferBox.setVisibility(list.isEmpty() && !xferWanted ? View.GONE : View.VISIBLE);
+        java.util.Set<String> live = new java.util.HashSet<>();
+        for (Transfers.Item it : list) live.add(it.key);
+        for (java.util.Iterator<Map.Entry<String, View[]>> i = xferViews.entrySet().iterator(); i.hasNext(); ) {
+            Map.Entry<String, View[]> e = i.next();
+            if (!live.contains(e.getKey())) { xferRows.removeView(e.getValue()[0]); i.remove(); }
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        for (Transfers.Item it : list) {
+            View[] v = xferViews.get(it.key);
+            if (v == null) { v = transferRow(it); xferViews.put(it.key, v); xferRows.addView(v[0]); }
+            ((TextView) v[2]).setText(Transfers.line(it, LinkService.board.speed(it, now)));
+            android.widget.ProgressBar bar = (android.widget.ProgressBar) v[3];
+            int pct = Transfers.percent(it);
+            bar.setIndeterminate(pct < 0 || it.waiting);
+            if (pct >= 0) bar.setProgress(pct);
+        }
+        xferEmpty.setVisibility(list.isEmpty() ? View.VISIBLE : View.GONE);
+        xferCancelAll.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);     // also stops files queued behind these
+    }
+
+    /** {card, title, detail, bar}: built once per transfer and updated in place, so a tap on Cancel is never lost. */
+    private View[] transferRow(Transfers.Item it) {
+        int p = (int) (12 * dp);
+        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(rounded(night ? 0xFF2C2F33 : 0xFFF0F1F3)); card.setPadding(p, p, p, p / 2);
+        TextView title = new TextView(this); title.setTextSize(15); title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setText((it.toMac ? "↑  To your Mac: " : "↓  From your Mac: ") + it.name);
+        title.setSingleLine(true); title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        title.setContentDescription((it.toMac ? "Sending to your Mac: " : "Receiving from your Mac: ") + it.name);
+        card.addView(title);
+        TextView detail = new TextView(this); detail.setTextSize(13); detail.setAlpha(0.75f); card.addView(detail);
+        android.widget.ProgressBar bar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100); card.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        String key = it.key;
+        Button cancel = button("Cancel", v -> {
+            LinkService s = LinkService.instance;
+            if (s == null) { Toast.makeText(this, "Ferry isn't running", Toast.LENGTH_SHORT).show(); return; }
+            v.setEnabled(false);
+            s.cancelTransfer(key);
+        });
+        cancel.setContentDescription("Cancel " + it.name);
+        card.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, (int) (5 * dp), 0, (int) (5 * dp));
+        card.setLayoutParams(lp);
+        return new View[]{card, title, detail, bar};
     }
 
     private Button button(String s, View.OnClickListener l) {

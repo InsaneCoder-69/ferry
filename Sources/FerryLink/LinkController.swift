@@ -127,6 +127,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var badRids = Set<String>()
     private func isBad(_ rid: String) -> Bool { badLock.lock(); defer { badLock.unlock() }; return badRids.remove(rid) != nil }
     private var sendsByRid: [String: (url: URL, clip: Bool, tries: Int, moves: Int, done: Bool)] = [:]
+    // Cancel (file_cancel, TransferCancel): resume ids of cancelled transfers, never resumed or sent again.
+    let cancelledRids = CancelledRids()
+    /// Sends to the phone now running (main thread): wire id -> resume id.
+    private var outgoing: [UInt32: String] = [:]
+    /// Sends cut off and waiting for a link to go again (main thread): their resume ids.
+    private var waitingResends = Set<String>()
     var lockTimer: Timer?
     var lockDryRun = false
     var testFarUntil = Date.distantPast      // test hook blefar:<s>: Bluetooth reads "far" until then
@@ -690,6 +696,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var keyringFileUnsafe = false
 
     public func start() {
+        TransferBoard.shared.cancelAllHandler = { [weak self] in self?.cancelAllTransfers() }
         let kURL = DeviceFamily.keyringURL
         let fileId = Keyring.fileIdentity(kURL)
         let pairsMarked = store.vaultEntries().filter { $0.value.marked }.map { String($0.key.dropFirst(SecretVault.pairPrefix.count)) }
@@ -1328,6 +1335,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "push_token": relayRegisterPush(m, phoneId: session?.peerId ?? "")
         case "file_q":                              // P4.4: the phone resumes a send to this Mac
             if let rid = m["rid"] as? String {
+                if cancelledRids.contains(rid) {      // cancelled: nothing to continue, and the phone's send stops
+                    session?.send(["t": "file_have", "rid": rid, "have": 0])
+                    session?.send(TransferCancel.one(dir: .toMac, id: nil, rid: rid).message)
+                    return
+                }
                 // The link was handed over (cable <-> Wi-Fi) without ending: that stream is still open here.
                 for (id, r) in incomingRid where r == rid { retireIncoming(id) }
                 prunePartials(); session?.send(["t": "file_have", "rid": rid, "have": partials[rid]?.have ?? 0])
@@ -1340,6 +1352,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         case "file_have":
             if let rid = m["rid"] as? String { haveWaiters.removeValue(forKey: rid)?((m["have"] as? NSNumber)?.int64Value ?? 0) }
+        case "file_cancel":
+            if let c = TransferCancel(message: m) { peerCancelled(c) }
         case "presence_state": presenceState(m)
         case "night_cut":
             if let n = NightCutNote(message: m) {
@@ -1442,6 +1456,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "file":
             guard let id = (m["id"] as? NSNumber)?.uint32Value, let name = m["name"] as? String else { return }
             if farRefuseIncoming(m, name: name) { return }      // P3.4: an older phone app's big file far apart
+            if let rid = m["rid"] as? String, cancelledRids.contains(rid) {
+                // A re-send of a cancelled file (a phone app from before file_cancel): nothing is kept; its chunks are dropped.
+                linkLog("file: \((name as NSString).lastPathComponent) was cancelled; not receiving it again")
+                session?.send(TransferCancel.one(dir: .toMac, id: id, rid: rid).message)
+                return
+            }
             let clip = m["clip"] as? Bool == true
             if clip, let old = try? FileManager.default.contentsOfDirectory(at: clipDir(out: false), includingPropertiesForKeys: nil) {
                 old.forEach { try? FileManager.default.removeItem(at: $0) }
@@ -1616,6 +1636,61 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("partial file removed (not resumed in 15 min): \(p.name)")
         }
     }
+    // MARK: cancel (file_cancel)
+
+    /// The island's Stop and the hub's Cancel: every link transfer stops on this Mac, and the phone is told to stop its
+    /// own (including files it has queued). Half files are removed and never resumed.
+    @objc public func cancelAllTransfers() {
+        let ins = Array(incoming.keys), outs = outgoing, waits = waitingResends
+        linkLog("cancel: stopping every link transfer (\(outs.count) to the phone, \(ins.count) from it, \(waits.count) waiting to go again)")
+        for id in ins { dropIncoming(id, why: "on this Mac") }
+        for (id, rid) in outs { cancelOutgoing(id: id, rid: rid) }
+        for rid in waits { cancelledRids.add(rid); sendsByRid[rid] = nil; haveWaiters[rid] = nil }
+        waitingResends.removeAll()
+        for (rid, p) in partials { cancelledRids.add(rid); try? FileManager.default.removeItem(at: p.url) }
+        partials.removeAll()
+        session?.send(TransferCancel.all.message)
+    }
+
+    /// The phone cancelled: the same here, without answering (a cancel is never echoed). No match: ignored.
+    private func peerCancelled(_ c: TransferCancel) {
+        var hit = 0
+        for id in Array(incoming.keys) where c.matches(dir: .toMac, id: id, rid: incomingRid[id]) { dropIncoming(id, why: "on the phone"); hit += 1 }
+        for (id, rid) in outgoing where c.matches(dir: .toPhone, id: id, rid: rid) { cancelOutgoing(id: id, rid: rid); hit += 1 }
+        for rid in waitingResends where c.matches(dir: .toPhone, id: 0, rid: rid) {
+            cancelledRids.add(rid); sendsByRid[rid] = nil; haveWaiters[rid] = nil; waitingResends.remove(rid); hit += 1
+        }
+        // Half files of the phone's cut-off sends, kept for a resume that must not come now.
+        for (rid, p) in partials where c.matches(dir: .toMac, id: 0, rid: rid) {
+            cancelledRids.add(rid); try? FileManager.default.removeItem(at: p.url); partials[rid] = nil; hit += 1
+        }
+        linkLog(hit > 0 ? "cancel from the phone: \(hit) transfer\(hit == 1 ? "" : "s") stopped" : "cancel from the phone matched nothing (already finished); ignored")
+    }
+
+    /// One file from the phone that stops for good: its hidden half file goes, no resume is kept, the board says Cancelled.
+    private func dropIncoming(_ id: UInt32, why: String) {
+        guard let f = incoming.removeValue(forKey: id) else { return }
+        try? f.0.close()
+        try? FileManager.default.removeItem(at: f.1)
+        let name = incomingName.removeValue(forKey: id) ?? f.1.lastPathComponent
+        let rid = incomingRid.removeValue(forKey: id)
+        incomingClip.remove(id)
+        if incomingPhoto.remove(id) != nil { photos?.refused(name: name, note: "\(name) was cancelled") }
+        if let rid {
+            cancelledRids.add(rid)
+            if let p = partials.removeValue(forKey: rid), p.url != f.1 { try? FileManager.default.removeItem(at: p.url) }
+        }
+        TransferBoard.shared.end("in:\(id)", .cancelled)
+        linkLog("file cancelled \(why): \(name); its half file removed")
+    }
+
+    /// One send to the phone that stops for good: its loop ends at the next chunk and sends no file_end; no re-send.
+    private func cancelOutgoing(id: UInt32, rid: String) {
+        cancelledRids.add(rid)
+        outgoing[id] = nil; sendsByRid[rid] = nil; haveWaiters[rid] = nil; waitingResends.remove(rid)
+        TransferBoard.shared.end("out:\(id)", .cancelled)
+    }
+
     /** P4.4: how much of `rid` the phone already has (0 after 5 s without an answer: an older phone app). */
     private func askHave(_ s: Session, _ rid: String, _ done: @escaping (Int64) -> Void) {
         haveWaiters[rid] = done
@@ -1871,10 +1946,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// The Mac's own move to a better link (Wi-Fi replaced by the cable) doesn't count against those 3, else a single
     /// cable drop and the move back would use up two of them; such moves stop after 6, so a flapping link still ends.
     private func resend(_ url: URL, clip: Bool, tries: Int, moves: Int, since: Date = Date(), rid: String? = nil) {
-        guard tries <= 3 else { return linkLog("file send gave up after 3 tries: \(url.lastPathComponent)") }
-        guard moves <= 6 else { return linkLog("file send gave up: the link changed 6 times: \(url.lastPathComponent)") }
+        if let rid, cancelledRids.contains(rid) { waitingResends.remove(rid); return linkLog("file send: \(url.lastPathComponent) was cancelled; not sent again") }
+        if let rid { waitingResends.insert(rid) }
+        let gaveUp = { [weak self] (why: String) in if let rid { self?.waitingResends.remove(rid) }; linkLog(why) }
+        guard tries <= 3 else { return gaveUp("file send gave up after 3 tries: \(url.lastPathComponent)") }
+        guard moves <= 6 else { return gaveUp("file send gave up: the link changed 6 times: \(url.lastPathComponent)") }
         guard let s = session, !s.isClosed else {
-            if Date().timeIntervalSince(since) > 120 { return linkLog("file send gave up (phone not back in 2 min): \(url.lastPathComponent)") }
+            if Date().timeIntervalSince(since) > 120 { return gaveUp("file send gave up (phone not back in 2 min): \(url.lastPathComponent)") }
             return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.resend(url, clip: clip, tries: tries, moves: moves, since: since, rid: rid) }
         }
         send(file: url, clip: clip, lane: false, tries: tries, moves: moves, rid: rid)
@@ -1900,6 +1978,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // P4.4: a re-send first asks how much already arrived.
         if !clip, tries > 0 || moves > 0 {
             return askHave(s, rid) { [weak self] have in
+                guard self?.cancelledRids.contains(rid) == false else { self?.waitingResends.remove(rid); return }
                 let from = (have > 0 && have <= size) ? have : 0
                 if from > 0 { linkLog("file send: resuming \(url.lastPathComponent) at \(from) of \(size) bytes") }
                 self?.sendBody(s, h, url: url, size: size, clip: clip, tries: tries, moves: moves, rid: rid, from: from)
@@ -1909,9 +1988,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     private func sendBody(_ s: Session, _ h: FileHandle, url: URL, size: Int64, clip: Bool, tries: Int, moves: Int, rid: String, from: Int64) {
+        if cancelledRids.contains(rid) { try? h.close(); waitingResends.remove(rid); return }
         guard !s.isClosed else { try? h.close(); return resend(url, clip: clip, tries: tries + 1, moves: moves, rid: rid) }
         if from > 0 { try? h.seek(toOffset: UInt64(from)) }
         let id = UInt32.random(in: 1..<0x7000_0000)      // 0x7000_0000 and up belong to Phone Files (FsClient)
+        outgoing[id] = rid; waitingResends.remove(rid)
         if !clip { sendsByRid[rid] = (url, clip, tries, moves, false) }
         s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size, "clip": clip, "rid": rid, "from": from])
         let tid = "out:\(id)"
@@ -1921,8 +2002,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         DispatchQueue.global(qos: .userInitiated).async {
             let sem = DispatchSemaphore(value: 4)        // at most 4 chunks (1 MiB) in flight
             let t0 = Date()
-            var bad = false
+            var bad = false, stopped = false
             while !s.isClosed, let d = try? h.read(upToCount: 256 * 1024), !d.isEmpty {
+                if self.cancelledRids.contains(rid) { stopped = true; break }
                 if self.isBad(rid) { bad = true; break }
                 if self.wasMoved(rid) { break }
                 sem.wait()
@@ -1931,6 +2013,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             for _ in 0..<4 { sem.wait() }        // all chunks handed to the network
             for _ in 0..<4 { sem.signal() }      // libdispatch traps if a semaphore dies below its start value
+            DispatchQueue.main.async { self.outgoing[id] = nil }
+            if stopped || self.cancelledRids.contains(rid) {       // file_cancel: no file_end, no re-send
+                try? h.close()
+                TransferBoard.shared.end(tid, .cancelled)
+                DispatchQueue.main.async { self.sendsByRid[rid] = nil }
+                linkLog("file send cancelled: \(url.lastPathComponent)")
+                return
+            }
             if self.wasMoved(rid) {              // P1.14 D: the faster lane copies it now
                 TransferBoard.shared.drop(tid)
                 DispatchQueue.main.async { self.sendsByRid[rid] = nil; self.movedLock.withLock { _ = self.movedRids.remove(rid) } }

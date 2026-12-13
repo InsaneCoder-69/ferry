@@ -162,19 +162,25 @@ final class HubWindowController: NSWindowController {
         transferTitle.font = .systemFont(ofSize: 13, weight: .medium); transferTitle.lineBreakMode = .byTruncatingMiddle
         transferDetail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); transferDetail.textColor = .secondaryLabelColor
         transferRow.orientation = .vertical; transferRow.alignment = .leading; transferRow.spacing = 4
-        [transferTitle, transferBar, transferDetail].forEach { transferRow.addArrangedSubview($0) }
+        transferCancel.bezelStyle = .rounded; transferCancel.controlSize = .small
+        transferCancel.toolTip = "Stop every transfer with the phone, on both devices"
+        transferCancel.setAccessibilityLabel("Cancel transfers")
+        let barRow = NSStackView(views: [transferBar, transferCancel]); barRow.orientation = .horizontal; barRow.spacing = 10
+        [transferTitle, barRow, transferDetail].forEach { transferRow.addArrangedSubview($0) }
         transferRow.isHidden = true
         TransferBoard.shared.hubChange = { [weak self] f, t, d, toPhone in
             guard let self else { return }
             if self.transferRow.isHidden { self.transferRow.isHidden = false; self.fitWindow() }
             self.transferTitle.stringValue = (toPhone ? "↑ " : "↓ ") + t
+            self.transferCancel.isHidden = false
             self.transferBar.doubleValue = f
             self.transferDetail.stringValue = String(format: "%.0f%%  ", f * 100) + d
         }
         TransferBoard.shared.hubFinish = { [weak self] ok, t in
             guard let self else { return }
             self.transferBar.doubleValue = 1
-            self.transferTitle.stringValue = (ok ? "✓ " : "⚠︎ ") + (t.isEmpty ? "Done" : t)
+            self.transferCancel.isHidden = true
+            self.transferTitle.stringValue = (ok ? (t.hasPrefix("Cancelled") ? "✕ " : "✓ ") : "⚠︎ ") + (t.isEmpty ? "Done" : t)
             self.transferDetail.stringValue = ""
             if !t.isEmpty { self.note(t) }      // empty: Ferry's own phone app update (Recent already says "Updating Ferry")
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
@@ -185,6 +191,7 @@ final class HubWindowController: NSWindowController {
             guard let self, TransferBoard.shared.isBusy == false else { return }
             if self.transferRow.isHidden { self.transferRow.isHidden = false; self.fitWindow() }
             self.transferBar.doubleValue = 0
+            self.transferCancel.isHidden = true
             self.transferTitle.stringValue = "⚠︎ " + t
             self.transferDetail.stringValue = ""
             self.note(t)
@@ -287,6 +294,8 @@ final class HubWindowController: NSWindowController {
     private let transferBar = NSProgressIndicator()
     private let transferTitle = NSTextField(labelWithString: "")
     private let transferDetail = NSTextField(labelWithString: "")
+    /// Stops every link transfer on both devices (TransferBoard.cancelAll).
+    private let transferCancel = NSButton(title: "Cancel", target: TransferBoard.shared, action: #selector(TransferBoard.cancelAllClicked))
 
     /// Test: press a tile by its title, the way VoiceOver or a click does.
     func press(_ t: String) -> Bool {
