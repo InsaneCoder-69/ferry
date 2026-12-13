@@ -115,6 +115,8 @@ final class QuickShareReceiver {
     }
 
     func stop() { listener?.cancel(); listener = nil }
+    /// Cancel all: every Quick Share transfer, both ways.
+    func cancelAll() { queue.async { for c in self.connections.values { c.cancelByPerson() } } }
 
     func respond(_ id: String, accept: Bool) { queue.async { self.connections[id]?.consent(accept) } }
 
@@ -551,6 +553,17 @@ final class QuickShareConnection {
             url = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(i)" : "\(base) \(i).\(ext)"); i += 1
         }
         return url
+    }
+
+    /// Cancel from this Mac (the hub's or the island's cancel): tell the phone we're leaving, then end; anything not
+    /// complete is removed (finish).
+    func cancelByPerson() {
+        owner.queue.async { [weak self] in
+            guard let self, !self.closed else { return }
+            linkLog("quick share: cancelled on this Mac")
+            self.sendOffline(PBWriter.build { w in w.varint(1, 1); w.msg(2) { v in v.varint(1, 6); v.msg(7) { _ in } } })
+            self.owner.queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.finish("cancelled on this Mac") }
+        }
     }
 
     private func disconnect() {

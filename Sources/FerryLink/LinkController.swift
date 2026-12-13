@@ -1692,6 +1692,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         for (rid, p) in partials { cancelledRids.add(rid); try? FileManager.default.removeItem(at: p.url) }
         partials.removeAll()
         session?.send(TransferCancel.all.message)
+        quickShare.cancelAll()
     }
 
     /// The phone cancelled: the same here, without answering (a cancel is never echoed). No match: ignored.

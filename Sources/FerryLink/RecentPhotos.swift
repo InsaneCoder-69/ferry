@@ -87,7 +87,17 @@ final class RecentPhotosWindowController: NSWindowController, NSWindowDelegate {
         let name = b.identifier?.rawValue ?? ""
         wanted.insert(name)
         status.stringValue = "Getting \(name)…"
+        late.remove(name)
         send(["t": "photo_get", "id": b.tag])
+        // The phone may skip a pick without a word (cancelled before it started, a phone that lost the photo, an old
+        // phone app): don't say "Getting…" forever. If it still comes later, it is still taken as this pick.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.wanted.remove(name) != nil else { return }
+            self.late.insert(name)
+            if self.status.stringValue == "Getting \(name)…" {
+                self.status.stringValue = "\(name) hasn’t come from the phone. Click it to try again."
+            }
+        }
     }
 
     /// P3.4: the phone kept a picked photo or video (over 20 MB while far apart): say why.
@@ -97,7 +107,9 @@ final class RecentPhotosWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// A file is starting: true if it is one picked here.
-    func claim(_ name: String) -> Bool { wanted.remove(name) != nil }
+    func claim(_ name: String) -> Bool { wanted.remove(name) != nil || late.remove(name) != nil }
+    /// Picks the phone hadn't started within 20 s (still claimed if they come).
+    private var late = Set<String>()
 
     /// A picked photo arrived: open it.
     func received(_ url: URL) {
