@@ -668,6 +668,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         return a
     }
     @objc func askPhoneInput() { session?.send(["t": "input_setup"]) }
+    /// The Ferry window's "Your Devices": the same list as the menu's Your Ferry Devices (click one to remove it).
+    @objc func showDevices() {
+        guard let m = family.menuItem().submenu else { return }
+        m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
 
     // MARK: P5.1 the Mac's setup in one list (MacSetup in LinkCore; the hub shows it above Needs you)
 
