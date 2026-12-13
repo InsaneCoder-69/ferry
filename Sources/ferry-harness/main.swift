@@ -943,5 +943,6 @@ pointerFeelTests()  // 12-13 trackpad on the phone: macOS scrolling and momentum
 phoneLaneTests()      // 12-13 phone → Mac big files over the cable: the question, the pull path (PhoneLaneTests.swift)
 macSetupTests()       // 12-13 P5.1 the Mac's setup in one ordered list (MacSetupTests.swift)
 
+heldBackTests()       // 12-13 P1.6: requests wait out the battery flip gap (HeldBackTests.swift; timeline as BatteryGapTest)
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

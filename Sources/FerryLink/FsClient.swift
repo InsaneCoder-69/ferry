@@ -11,6 +11,9 @@ public final class FsClient {
     private final class Wait { let sem = DispatchSemaphore(value: 0); var answer: [String: Any]?; var data = Data() }
     private var waits: [Int: Wait] = [:]
     weak var session: Session? { didSet { if session != nil { lastLive = Date() } } }
+    /// 12-13 (P1.6): set by LinkController. A request the phone doesn't answer while Android holds Ferry back waits
+    /// and goes once more instead of failing (HeldBack).
+    var gate: HeldBackGate?
     private var lastLive = Date.distantPast
     public var isAlive: Bool { session?.isClosed == false }
     /// P3.4: why a copy of this many bytes may not go on the current link (nil: it may). Big copies stay on local
@@ -32,6 +35,19 @@ public final class FsClient {
     }
 
     private func collect(_ m: [String: Any], timeout: TimeInterval) throws -> ([String: Any], Data) {
+        let t0 = Date()
+        do { return try collectOnce(m, timeout: timeout) }
+        catch let e as Failure where e.description == Self.noAnswer && Self.repeatable.contains(m["t"] as? String ?? "") {
+            guard let g = gate, g.waitAfterNoAnswer(startedAt: t0, what: m["t"] as? String ?? "request") else { throw e }
+            return try collectOnce(m, timeout: timeout)
+        }
+    }
+    static let noAnswer = "The phone did not answer"
+    /// Safe to send twice: reads, and the phone's delete and mkdir answer ok when it is already done. Not rename, move
+    /// or commit: the second would fail if the first got through and only its answer was lost.
+    static let repeatable: Set<String> = ["fs_list", "fs_read", "fs_stat", "fs_delete", "fs_mkdir"]
+
+    private func collectOnce(_ m: [String: Any], timeout: TimeInterval) throws -> ([String: Any], Data) {
         guard var s = liveSession() else { throw Failure(description: "The phone is not connected") }
         let req = newReq(), w = Wait()
         lock.lock(); waits[req] = w; lock.unlock()
@@ -55,7 +71,7 @@ public final class FsClient {
             }
         }
         lock.lock(); waits[req] = nil; lock.unlock()
-        guard r == .success, let a = w.answer else { throw Failure(description: r == .success ? "The phone disconnected" : "The phone did not answer") }
+        guard r == .success, let a = w.answer else { throw Failure(description: r == .success ? "The phone disconnected" : Self.noAnswer) }
         guard a["ok"] as? Bool == true else { throw Failure(description: a["err"] as? String ?? "failed") }
         return (a, w.data)
     }
@@ -77,13 +93,20 @@ public final class FsClient {
     /// cut off by the Mac app dying never leaves a half file under the real name (3.24).
     public var phoneHasParts = false
     public func write(_ path: String, offset: UInt64, data: Data, trunc: Bool, mtime: Date? = nil, part: Bool = false) throws {
-        var tries = 0
+        var tries = 0, held = false
+        let t0 = Date()
         while true {
             guard let s = liveSession() else { throw Failure(description: "The phone is not connected") }
             do { try write(on: s, path, offset: offset, data: data, trunc: trunc, mtime: mtime, part: part && phoneHasParts); return }
             catch let e as Moved { tries += 1; if tries > 3 { throw Failure(description: "The connection kept changing: \(e)") } }
+            catch let e as Failure where !held && (e.description == Self.noAnswer || e.description == Self.notOpened) {
+                // 12-13 (P1.6): a write at a fixed offset is safe to repeat; once, after Android lets Ferry run again.
+                held = true
+                guard let g = gate, g.waitAfterNoAnswer(startedAt: t0, what: "fs_w") else { throw e }
+            }
         }
     }
+    static let notOpened = "The phone did not open the file"
 
     private struct Moved: Error {}
     /// The open session; if the link is between sessions (cable pulled or cut, Wi-Fi coming back), waits up to 15 s.
@@ -148,7 +171,7 @@ public final class FsClient {
         let opened = try wait(w0.sem, on: s, timeout: 30)
         if w0.answer == nil, nextSession(after: s) { throw Moved() }       // the old session closed under us
         guard opened, w0.answer?["ok"] as? Bool == true else {
-            throw Failure(description: w0.answer?["err"] as? String ?? "The phone did not open the file")
+            throw Failure(description: w0.answer?["err"] as? String ?? Self.notOpened)
         }
         let req = newReq(), w = Wait()
         lock.lock(); waits[req] = w; lock.unlock()
@@ -158,7 +181,7 @@ public final class FsClient {
         s.send(end)
         let done = try wait(w.sem, on: s, timeout: 60)
         if w.answer == nil, nextSession(after: s) { throw Moved() }
-        guard done, let a = w.answer else { throw Failure(description: "The phone did not answer") }
+        guard done, let a = w.answer else { throw Failure(description: Self.noAnswer) }
         guard a["ok"] as? Bool == true else { throw Failure(description: a["err"] as? String ?? "failed") }
     }
 

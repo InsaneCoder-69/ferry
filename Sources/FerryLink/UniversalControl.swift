@@ -257,11 +257,31 @@ final class UniversalControl {
             linkLog("universal control: USB mouse slow to start, drawing the pointer this time")
             self.engage(usb: false)
         }
+        let t0 = Date(), isRetry = heldRetry
+        heldRetry = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self, self.want, !self.active else { return }
             linkLog("universal control: the phone did not answer, the pointer stays on the Mac")
             self.disarm()
+            if isRetry { return }          // once: a second silence is the usual failure
+            // 12-13 (P1.6): Android is holding Ferry back on the phone: once it answers again (within 3 min), and only
+            // if the pointer is still pressed against that edge, cross again; otherwise the next push simply works.
+            _ = self.heldBack?.whenReleased(startedAt: t0, what: "universal control") { [weak self] in
+                guard let self, !self.active, !self.armed, self.pointerAtEdge(of: s) else { return }
+                linkLog("universal control: the phone answers again and the pointer is still at the edge: crossing")
+                self.heldRetry = true
+                self.start(screen: s, y: y)
+                self.heldRetry = false
+            }
         }
+    }
+
+    /// 12-13: set by LinkController (HeldBackGate).
+    var heldBack: HeldBackGate?
+    private var heldRetry = false
+    private func pointerAtEdge(of s: NSScreen) -> Bool {
+        let p = NSEvent.mouseLocation
+        return p.x >= s.frame.maxX - 2 && p.y >= s.frame.minY && p.y <= s.frame.maxY
     }
 
     private func tryEngage() {

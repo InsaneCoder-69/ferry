@@ -332,6 +332,9 @@ public class LinkService extends Service implements Link.Listener {
         worker = new Handler(t.getLooper());
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         fs.start();
+        // 12-13 (P1.6): a new copy (after an update, the realme's usual flip) looks at once, link or not, so the prompt
+        // can put it back before the Mac ever waits; it used to wait for the next session or unlock.
+        main.postDelayed(() -> checkBattery(false), 1500);
         // USB as the phone sees it, sent to the Mac's log when it changes (to explain a cable that drops).
         usbSettledAt = 0;
         registerReceiver(new android.content.BroadcastReceiver() {
@@ -919,6 +922,7 @@ public class LinkService extends Service implements Link.Listener {
         FerryInput.log("push: wake (" + via + ")");
         LinkService s0 = instance;
         if (s0 != null) { s0.relayNextTry = 0; s0.relayWait = 30_000; s0.pushWokeAt = SystemClock.elapsedRealtime(); }      // the Mac asked: the relay is worth a try now
+        if (s0 != null) s0.main.post(() -> s0.checkBattery(false));     // 12-13: a held request's wake may find it flipped
         reconnect(c, "push " + via);
     }
 
@@ -1969,8 +1973,13 @@ public class LinkService extends Service implements Link.Listener {
     // Some phones (seen on realme after an update and after an idle hour) quietly put Ferry back to "optimised", which
     // lets Android stop the link while the phone sleeps. The phone remembers that it was once allowed and tells the Mac
     // when that changes; the Mac shows one "Needs you" line with a button. Nothing is shown to someone who never allowed it.
-    private Boolean lastBatteryAllowed;
-    void sendBatteryMode() {
+    private Boolean lastBatteryAllowed, batterySent;
+    /** When the current flip was first seen (elapsedRealtime), 0 = not flipped; and Ferry's own prompts this flip. */
+    private long batteryFlippedAt, batteryAskedAt = -1_000_000;
+    private int batteryAsks;
+    void sendBatteryMode() { checkBattery(true); }
+    /** session: a new session or an unlock, so the Mac hears the state even when it didn't change. */
+    void checkBattery(boolean session) {
         boolean allowed;
         try { allowed = getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()); }
         catch (Exception e) { return; }
@@ -1983,19 +1992,49 @@ public class LinkService extends Service implements Link.Listener {
         if (lastBatteryAllowed != null && lastBatteryAllowed != allowed)
             FerryInput.log("battery: background run " + (allowed ? "allowed again" : "changed from allowed to optimised (not by Ferry)"), true);
         lastBatteryAllowed = allowed;
-        send(json("battery_mode").put2("allowed", allowed).put2("flipped", flipped));
-        // While flipped, look again every 30 s for 15 min (P1.6: the realme puts it back by itself 10 s to 13 min after an
-        // update, but a check only at unlock hid when): the Mac's line goes as soon as it is allowed again.
-        if (flipped && batteryRechecks < 30) { main.removeCallbacks(batteryRecheck); main.postDelayed(batteryRecheck, 30_000); }
-        else if (!flipped) {
-            if (batteryRechecks > 0) FerryInput.log("battery: allowed again after " + (batteryRechecks * 30) + " s or less of checks");
-            batteryRechecks = 0; main.removeCallbacks(batteryRecheck);
+        long now = SystemClock.elapsedRealtime();
+        // 12-13: only the first check of a session and changes go to the Mac (it holds requests while flipped: HeldBack).
+        Link l = link;
+        if (session || BatteryGap.tellMac(batterySent, allowed)) {
+            send(json("battery_mode").put2("allowed", allowed).put2("flipped", flipped));
+            if (l != null && !l.closed) batterySent = allowed;
+        }
+        main.removeCallbacks(batteryRecheck);
+        if (flipped) {
+            if (batteryFlippedAt == 0) { batteryFlippedAt = now; batteryAsks = 0; }
+            restoreBattery();
+            // While flipped, look again (P1.6: the realme puts it back by itself 10 s to 13 min later; Ferry's own prompt
+            // in seconds): the Mac's line goes and its held requests go again as soon as it is allowed.
+            long next = BatteryGap.recheckMs(now - batteryFlippedAt);
+            if (next > 0) main.postDelayed(batteryRecheck, next);
+        } else if (batteryFlippedAt != 0) {
+            FerryInput.log("battery: allowed again after " + (now - batteryFlippedAt) / 1000 + " s (" + batteryAsks + " of Ferry's own prompts)", true);
+            batteryFlippedAt = 0; batteryAsks = 0;
         }
     }
-    private int batteryRechecks;
-    private final Runnable batteryRecheck = () -> { batteryRechecks++; sendBatteryMode(); };     // only timer runs count
+    private final Runnable batteryRecheck = () -> checkBattery(false);
     /** Pure rule, host-tested: a flip is "was allowed at some point, optimised now". */
-    static boolean batteryFlipped(boolean seenAllowed, boolean allowedNow) { return seenAllowed && !allowedNow; }
+    static boolean batteryFlipped(boolean seenAllowed, boolean allowedNow) { return BatteryGap.flipped(seenAllowed, allowedNow); }
+
+    /** 12-13 (P1.6): put it back at once with Android's own prompt, answered by Ferry's helper, where the person could
+     *  see the phone anyway (BatteryGap.restoreBlocker). Elsewhere the Mac's line and the next unlock do it. */
+    private void restoreBattery() {
+        long now = SystemClock.elapsedRealtime();
+        boolean unlocked = !getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
+        boolean interactive = getSystemService(android.os.PowerManager.class).isInteractive();
+        int mode = getSystemService(android.media.AudioManager.class).getMode();
+        boolean inCall = mode == android.media.AudioManager.MODE_IN_CALL || mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+                || mode == android.media.AudioManager.MODE_RINGTONE;
+        String why = BatteryGap.restoreBlocker(true, FerryInput.on(), prefs(this).getBoolean("autoAllow", true), unlocked, interactive,
+                inCall, now - batteryAskedAt, batteryAsks);
+        if (!why.isEmpty()) {
+            if (batteryAsks == 0 && now - batteryFlippedAt < 1000) FerryInput.log("battery: optimised again; not asking Android now (" + why + ")", true);
+            return;
+        }
+        batteryAskedAt = now; batteryAsks++;
+        FerryInput.log("battery: optimised again; opening Android's own prompt (Ferry's helper answers it), try " + batteryAsks, true);
+        openBatterySetup();
+    }
     static final int OPEN_URL = 113;
     /** P4.2: open the Mac's page in the phone's browser; where Android forbids that from the background, a notification
      *  opens it with one tap. The address is never logged. */

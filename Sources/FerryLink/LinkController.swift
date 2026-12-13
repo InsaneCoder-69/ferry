@@ -221,6 +221,23 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     public var filesTestHook: ((String) -> Void)?
 
     public let fs = FsClient()
+    /// 12-13 (P1.6): requests the phone doesn't answer while Android holds Ferry back wait and go once more (HeldBack).
+    let heldBack = HeldBackGate()
+    /// The person's line while one waits.
+    var heldBackLine: String? { didSet { if oldValue != heldBackLine { rebuildMenu() } } }
+    private var heldBackWired = false
+    private func wireHeldBack() {
+        guard !heldBackWired else { return }
+        heldBackWired = true
+        fs.gate = heldBack
+        heldBack.onLine = { [weak self] l in self?.heldBackLine = l }
+        heldBack.wake = { [weak self] in
+            // A high-priority push lets Android run Ferry's network for a moment even while it's held back.
+            guard let self, self.relayBase != nil, let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = self.store.secret(for: id) else { return }
+            linkLog("held back: asking the relay to wake the phone"); self.relayWake(lt)
+        }
+        universal.heldBack = heldBack
+    }
     /// nil: the phone app is too old to say; false: "All files access" is not allowed yet.
     public private(set) var phoneFiles: Bool?
     /// Called on the main thread when the link phone appears, goes or changes its file permission.
@@ -626,6 +643,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var needsYou: [(text: String, button: String?, action: Selector?)] {
         var a: [(String, String?, Selector?)] = []
         if let f = fastLaneAsk { a.append((f, nil, nil)) }
+        if let h = heldBackLine { a.append((h, nil, nil)) }
         if !fasterOffer.isEmpty, fastLaneAsk == nil { a.append((CableCopy.slowerLine, CableCopy.fasterButton, #selector(useFasterLane))) }
         if gateNoted { a.append(("The cable's data connection dropped. Unplug the cable from the Mac and plug it back in; Wi-Fi carries on meanwhile.", nil, nil)) }
         // Owner's decision: phone control is the one switch Ferry asks for, so it is shown until on. Other extras
@@ -1227,10 +1245,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Phone link")
         }
         fs.session = s
+        wireHeldBack()
         lastEnded = nil                         // a session came after the last one that ended
         if !s.peerId.isEmpty { universal.phoneKey = s.peerId }      // the pointer speed-up learned for this phone
         let fsc = fs
+        let held = heldBack
         s.onMessage = { [weak self] m in
+            if m["t"] as? String != "battery_mode" { held.phoneSpoke() }     // it got through: held requests may go again
             if m["t"] as? String == "fs_r" { fsc.answer(m); return }      // straight to the waiting file browser
             DispatchQueue.main.async { self?.handle(m) }
         }
@@ -1510,6 +1531,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if nightCut != nil { linkLog("night cut: last night had none; the line is cleared"); nightCut = nil }
         case "battery_mode":
             let flipped = m["flipped"] as? Bool ?? false
+            heldBack.battery(allowed: m["allowed"] as? Bool ?? false, flipped: flipped)
             if flipped != phoneBatteryFlipped {
                 linkLog("battery: phone's background run " + (flipped ? "is optimised again (was allowed): shown under Needs you" : (m["allowed"] as? Bool ?? false) ? "allowed" : "optimised (never allowed)"))
                 if flipped { hub.note("The phone needs you: battery use") }
