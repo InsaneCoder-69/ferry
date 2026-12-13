@@ -1069,6 +1069,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             updateBar(s)
         } else if batchRunning {
             batchRunning = false
+            // A copy holds Phone Files on its route; once it's done, take a better one if there is one (the phone's
+            // own file mode on the USB ahead of the same phone over the link).
+            controller.devicesChanged()
             timer?.invalidate()
             timer = nil
             finishBar(s)

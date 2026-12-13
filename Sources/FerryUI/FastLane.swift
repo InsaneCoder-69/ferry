@@ -17,6 +17,7 @@ final class FastLane {
     /// Files that skip the lane (their name is already on the phone) and partial copies to remove before resending.
     private var later: [URL] = []
     private var partials: [String] = []
+    private var lastNudge = Date.distantPast
 
     init(link: LinkController, controller: PhoneController, combined: CombinedProvider) {
         self.link = link; self.controller = controller; self.combined = combined
@@ -88,6 +89,14 @@ final class FastLane {
         // The phone leaves the cable link within a second or two; file mode, when it comes, follows in ~4 s more.
         // Ferry's own tap takes a few seconds; a person reading the hint gets longer.
         // The phone's USB notification can take ~8 s to appear after the link ends; a person reading the hint, longer.
+        // The phone is in file mode on the USB, but Phone Files still talks to it over the link (it stays on a route
+        // while a copy runs; 12-13 13:38: the next copy waited 35 s and went over Wi-Fi). Move it now, when idle.
+        if let id = combined.usbPhoneID, controller.phoneID != id, !controller.hasActiveTransfers,
+           Date().timeIntervalSince(lastNudge) > 2 {
+            lastNudge = Date()
+            linkLog("fast lane: the phone's file mode is on the USB; moving Phone Files onto it")
+            controller.devicesChanged()
+        }
         let auto = link.phoneTapsFileMode, limit: TimeInterval = auto ? 30 : 35
         if Date().timeIntervalSince(since) > limit {
             if auto {

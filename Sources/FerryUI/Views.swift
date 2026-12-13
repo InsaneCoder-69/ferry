@@ -390,8 +390,25 @@ final class BrowserOutlineView: NSOutlineView {
     var onDragHover: ((Bool) -> Void)?
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let op = super.draggingEntered(sender)
-        if sender.draggingSource == nil { onDragHover?(true) }
+        if sender.draggingSource == nil { onDragHover?(true); watchForDragEnd() }
         return op
+    }
+    // The highlight must go whatever way the drag ends. A drop that macOS's drag service fails to finish
+    // (CoreDrag -1850 in the log, 12-13) sends neither "exited" nor "ended", and the blue box stayed until relaunch.
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onDragHover?(false)
+        return super.performDragOperation(sender)
+    }
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        super.concludeDragOperation(sender)
+        onDragHover?(false)
+    }
+    /// Backstop: once no mouse button is down, no drag is in progress.
+    private func watchForDragEnd() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            if NSEvent.pressedMouseButtons == 0 { self.onDragHover?(false) } else { self.watchForDragEnd() }
+        }
     }
     override func draggingExited(_ sender: NSDraggingInfo?) {
         super.draggingExited(sender)
