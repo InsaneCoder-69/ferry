@@ -97,4 +97,4 @@ TODO (P3.8): add a "Deploy to Cloudflare" button once its current URL format is 
 
 Tested 12-13 on a brand-new free account: deploy works with SQLite-backed Durable Objects on the free plan, and a phone on mobile data linked through it, then moved to the direct path.
 
-Still to confirm: SQLite-backed Durable Objects on the free plan; that no Cloudflare log keeps the request path (the room id) unless someone turns it on; that a frame sent on the accepted socket before the 101 response reaches the client (`flush` in `src/index.ts`); and that the logs show only sizes.
+Still to confirm: that no Cloudflare log keeps the request path (the room id) unless someone turns it on; that a frame sent on the accepted socket before the 101 response reaches the client (`flush` in `src/index.ts`); and that the logs show only sizes.
