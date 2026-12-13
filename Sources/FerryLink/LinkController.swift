@@ -426,7 +426,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if !locked, !wantMtp, !overUsb, UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) != true {
             let sig = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }.sorted().joined(separator: ";")
             if UsbAoa.candidates().isEmpty { usbSettle.gone() }
-            else {
+            else if let ended = cableEndedAt, Date().timeIntervalSince(ended) < CablePick.pickWindow, sig.contains(" []") {
+                // The cable link just ended and the phone is back but its USB interfaces aren't up yet: until they
+                // are, nobody can tell a File transfer pick from anything else (12-13 07:26:21: switched it back here).
+                usbTickAt(0.3); return
+            } else {
                 // Restarts whenever the phone shows up as a different USB device (a mode change).
                 let left = usbSettle.wait(sig: sig, now: Date())
                 if left > 0 { usbTickAt(left + 0.05); return }
@@ -435,6 +439,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         } else { usbSettle.gone() }
         usbBusy = true
         let known = usbSerial, hint = phoneSaysUsb
+        // Only a settled phone may be switched. The accessory may vanish between this look and the one below (the
+        // link just ended): that is no licence to switch a phone that never sat still (12-13 07:26:21).
+        let maySwitch = settledNow
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var opened: UsbAoa?, note = ""
             if locked {
@@ -451,11 +458,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             } else {
                 let c = UsbAoa.candidates()
                 let pick = known.flatMap { c.contains($0) ? $0 : nil } ?? (hint && c.count == 1 ? c.first : nil)
-                if let p = pick { note = UsbAoa.switchPhone(serial: p) ? "switched the phone to the cable link" : "phone did not take the switch" }
+                // The person's pick may have come in while this ran: it wins.
+                let picked = DispatchQueue.main.sync { self?.userChoseFiles ?? true }
+                if !maySwitch || picked { note = "look again" }
+                else if let p = pick { note = UsbAoa.switchPhone(serial: p) ? "switched the phone to the cable link" : "phone did not take the switch" }
             }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.usbBusy = false
+                if note == "look again" { note = ""; self.usbTickAt(0.3) }
                 if !note.isEmpty { linkLog("usb: \(note)") }
                 if note.hasPrefix("switched") {
                     if settledNow { self.usbSettle.switched(now: Date()) }
