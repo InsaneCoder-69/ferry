@@ -101,6 +101,7 @@ final class DirectStream {
     private static final class Seg {
         final byte[] data; long lastTx, order; int sends = 1; final long firstTx, firstOrder;
         long deliveredAtSend;                           // segments delivered when this one was sent (delivery rate)
+        boolean appLimited;                             // sent with nothing else waiting and room left: the app, not the path, set the pace
         Seg(byte[] d, long t, long o) { data = d; lastTx = t; order = o; firstTx = t; firstOrder = o; }
     }
 
@@ -336,6 +337,7 @@ final class DirectStream {
             order++;
             Seg ns = new Seg(p, now(), order);
             ns.deliveredAtSend = delivered;
+            ns.appLimited = unsent.size() == 0 && inflight.size() + 1 - lost.size() < limit;
             inflight.put(nextSeg, ns);
             lastDataTx = now();
             transmit(DATA, nextSeg, p);
@@ -426,7 +428,11 @@ final class DirectStream {
                     sample(r); sampled = true;
                     // Delivery rate (BBR's): segments delivered while this one was out, over its round trip.
                     double rs = (delivered - seg.deliveredAtSend) / Math.max(r, 0.001);
-                    if (rs >= rateMax || t - rateMaxAt > RATE_LIFE_MS * 1_000_000L) { rateMax = rs; rateMaxAt = t; }
+                    // A sample from a segment the app sent below the path's pace may raise the maximum but never lower it
+                    // (BBR's app-limited rule). 12-13 16:50, Phone Screen over mobile data: the screen's own low rate kept
+                    // replacing the maximum every 3 s, the delay cap followed it down, frames queued, the bitrate was cut,
+                    // and the next samples were lower still (4 Mbit/s → 0.3 Mbit/s with 0.4% loss).
+                    if (rs >= rateMax || (!seg.appLimited && t - rateMaxAt > RATE_LIFE_MS * 1_000_000L)) { rateMax = rs; rateMaxAt = t; }
                     if (diagAll.size() < 5000) diagAll.add(r);    // kept small when no one logs
                     if (cwnd < ssthresh) { hsCurMin = Math.min(hsCurMin, r); hsSamples++; }
                 }

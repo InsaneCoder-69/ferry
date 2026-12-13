@@ -113,6 +113,7 @@ public final class DirectTransport: LinkTransport {
     // Sender
     private final class Seg { let data: Data; var lastTx: TimeInterval; var order: UInt64; var sends = 1; let firstTx: TimeInterval; let firstOrder: UInt64
         var deliveredAtSend: UInt64 = 0                    // segments delivered when this one was sent (delivery rate)
+        var appLimited = false                             // sent with nothing else waiting and room left (app-limited)
         init(_ d: Data, _ t: TimeInterval, _ o: UInt64) { data = d; lastTx = t; order = o; firstTx = t; firstOrder = o } }
     private var pendingSends: [(Data, (String?) -> Void)] = []
     private var unsent = Bytes()
@@ -344,6 +345,7 @@ public final class DirectTransport: LinkTransport {
             order += 1
             let seg = Seg(payload, Self.now(), order)
             seg.deliveredAtSend = delivered
+            seg.appLimited = unsent.count == 0 && inflight.count + 1 - lost.count < limit
             inflight[nextSeg] = seg
             lastDataTx = Self.now()
             transmit(.data, segment: nextSeg, payload: payload)
@@ -446,7 +448,8 @@ public final class DirectTransport: LinkTransport {
                     sample(r); sampled = true
                     // Delivery rate (BBR's): segments delivered while this one was out, over its round trip.
                     let rs = Double(delivered - seg.deliveredAtSend) / max(r, 0.001)
-                    if rs >= rateMax || now - rateMaxAt > Self.rateLife { rateMax = rs; rateMaxAt = now }
+                    // App-limited samples may raise the maximum, never lower it (BBR; the phone's comment has the 12-13 case).
+                    if rs >= rateMax || (!seg.appLimited && now - rateMaxAt > Self.rateLife) { rateMax = rs; rateMaxAt = now }
                     if diagAll.count < 5000 { diagAll.append(r) }   // kept small when no one logs
                     if cwnd < ssthresh { hsCurMin = min(hsCurMin, r); hsSamples += 1 }
                 }
