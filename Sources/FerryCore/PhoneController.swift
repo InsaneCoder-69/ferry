@@ -110,6 +110,7 @@ public final class PhoneController {
 
     private func connect(_ p: PhoneDescriptor) {
         publish(.connecting(p.name))
+        let t0 = Date()
         do {
             let t = try p.open()
             let s = MTPSession(transport: t)
@@ -122,6 +123,8 @@ public final class PhoneController {
             s.timeout = normal
             session = s
             phone = p
+            // While file mode shows no storage, say which phone each session lands on (12-13 14:44: 25 s of silence).
+            if emptySince != nil { log(String(format: "connect: %@ (id %llx) open in %.1f s", p.name, p.id, Date().timeIntervalSince(t0))) }
             loadStorages()
         } catch MTPError.deviceBusy(let owner) {
             publish(.busy(name: p.name, message: MTPError.deviceBusy(owner: owner).description))
@@ -151,7 +154,13 @@ public final class PhoneController {
                 // 12-13: the phone said its file mode was unlocked, yet this session listed no storage for 16 s.
                 // Log it, and after 4 s open a fresh session (Android may have restarted its MTP service when the data
                 // unlocked, leaving this session on the locked one).
-                if emptySince == nil { emptySince = Date(); log("file mode: \(p.name) shows no storage yet (locked or still starting)") }
+                if emptySince == nil || emptyID != p.id {
+                    emptySince = Date(); emptyID = p.id; emptyLogged = Date(); reopenedEmpty = false
+                    log("file mode: \(p.name) shows no storage yet (locked or still starting)")
+                } else if Date().timeIntervalSince(emptyLogged) >= 5 {
+                    emptyLogged = Date()
+                    log(String(format: "file mode: %@ still shows no storage after %.0f s", p.name, Date().timeIntervalSince(emptySince!)))
+                }
                 if Date().timeIntervalSince(emptySince!) > 4, !reopenedEmpty {
                     reopenedEmpty = true
                     log("file mode: still no storage after 4 s; opening a fresh session")
@@ -159,7 +168,7 @@ public final class PhoneController {
                 }
                 publish(.locked(p.name)); retry(after: 1.5); return
             }
-            if let e = emptySince { log(String(format: "file mode: %d storage(s) after %.1f s%@", ids.count, Date().timeIntervalSince(e), reopenedEmpty ? " (fresh session)" : "")) }
+            if let e = emptySince, emptyID == p.id { log(String(format: "file mode: %@ shows %d storage(s) after %.1f s%@", p.name, ids.count, Date().timeIntervalSince(e), reopenedEmpty ? " (fresh session)" : "")) }
             emptySince = nil; reopenedEmpty = false
             let list = try ids.map { Storage(id: $0, info: try s.storageInfo($0)) }
             var confined: (FolderRef, String)?
@@ -200,7 +209,7 @@ public final class PhoneController {
         }
     }
 
-    private var emptySince: Date?, reopenedEmpty = false
+    private var emptySince: Date?, reopenedEmpty = false, emptyID: UInt64 = 0, emptyLogged = Date.distantPast
 
     private func retry(after seconds: Double) {
         retryGeneration += 1
