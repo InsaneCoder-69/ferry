@@ -561,6 +561,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   so the route for a file is Share → Ferry: arrived on the Mac with an identical SHA-256. Test files deleted both sides.
 
 **P1.17 Ferry running after a Mac restart (D9)**
+- 12-13 23:40 restart (owner): ✅ booted 18:10:49Z, Ferry started at login with no window at 18:11:15 (26 s), the realme (mobile data) linked over the relay at 18:11:43 (54 s from boot) and direct at 18:11:46.
 - Now: 🟡 built 12-11 night (D9 yes): `SMAppService.mainApp` registered once on the first launch from /Applications
   (never a test build; never re-added after the person turns it off), menu switch "Open Ferry at Login", no window when
   launched at login (old Apple-event flag, or login item on and < 15 min since boot). Not deployed (deploying would also
