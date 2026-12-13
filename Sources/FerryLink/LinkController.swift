@@ -8,6 +8,7 @@ import Carbon.HIToolbox
 import UserNotifications
 import LinkCore
 import Network
+import SystemConfiguration
 import ServiceManagement
 
 // MARK: - Pairing store (file, 0600; secrets in the Keychain once moved: SECURITY fix 3, SecretVault)
@@ -232,8 +233,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     public var fastLaneSend: ((URL) -> Bool)?
     public static let fastLaneMinBytes: Int64 = 300_000_000
     /// While true the cable stays in the phone's file mode (set by the fast lane).
-    /// The person switched the phone to File transfer themselves: Ferry doesn't switch it back until it's unplugged.
-    public private(set) var userChoseFiles = false
+    /// The person switched the phone to File transfer themselves. P1.14 A: Ferry's copies use it while it lasts, and
+    /// the cable link comes back once they are done (FilePickHold), not only at the unplug.
+    public private(set) var userChoseFiles = false { didSet { if !userChoseFiles { filePick = nil } } }
+    private var filePick: FilePickHold?
+    /// Set by the app: Ferry's own file-mode copies are running; another app (Photos, Image Capture…) holds the phone.
+    public var fileModeCopying: () -> Bool = { false }
+    public var fileModeOutside: () -> Bool = { false }
+    /// Set by the app: sends a file over the phone's file mode, which is already up. True: it took the file.
+    public var fileModeSend: ((URL) -> Bool)?
     private var weLeftCableAt = Date.distantPast
     public var fastLane = false { didSet { if fastLane != oldValue { linkLog("fast lane: \(fastLane ? "on: big copy over the phone's file mode, the rest over Wi-Fi" : "off: back to the cable link")") } } }
     public var canUseFastLane: Bool {
@@ -379,8 +387,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if userChoseFiles {
             if UsbAoa.candidates().isEmpty, UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) != true {
                 userChoseFiles = false; linkLog("usb: phone unplugged; the cable link is used again next time")
+                return
             }
-            return
+            if filePick == nil { filePick = FilePickHold(pickedAt: Date()) }
+            let copied = filePick!.copied
+            guard filePick!.shouldReturn(now: Date(), copying: fileModeCopying(), outside: fileModeOutside()) else { return }
+            linkLog("usb: " + (copied ? "copies over File transfer are done" : "File transfer unused by Ferry for 2 min and no other app holds it")
+                    + "; back to the cable link")
+            userChoseFiles = false
+            usbSettle.leftFileMode(now: Date())
         }
         let wantMtp = filesNeedMtp() || fastLane
         if overUsb {
@@ -499,9 +514,48 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// What only the person can do right now, for the hub's "Needs you" box (owner's rule: a manual step must be obvious).
     /// Each: what to do and why, and an optional button that starts it.
     public var fastLaneAsk: String? { didSet { rebuildMenu() } }
+    /// The status line is the faster lane's "other features pause" (D), kept until the copy ends.
+    public var fastLanePausesAll: Bool { fastLaneAsk?.hasPrefix(CableCopy.pausedLine) == true }
+
+    // MARK: P1.14 D: a big copy on the cable link with no Wi-Fi in common, and the faster-lane choice
+
+    /// The files of the current cable-link copy the faster lane may take over.
+    private var fasterOffer: [URL] = []
+    /// Set by the app: run these over the phone's file mode (FastLane.sendWithoutWifi).
+    public var fasterLaneRun: (([URL]) -> Void)?
+    public func offerFasterLane(_ urls: [URL]) {
+        fasterOffer = urls; fasterOfferSince = Date()
+        linkLog("cable: big copy over the cable link (no Wi-Fi in common); offered the faster lane")
+        rebuildMenu()
+        watchFasterOffer()
+    }
+    private func watchFasterOffer() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, !self.fasterOffer.isEmpty else { return }
+            if !TransferBoard.shared.isBusy && Date().timeIntervalSince(self.fasterOfferSince) > 3 { self.fasterOffer = []; self.rebuildMenu(); return }
+            self.watchFasterOffer()
+        }
+    }
+    private var fasterOfferSince = Date()
+    /// Files moved from the cable link to the faster lane: their link sends stop without counting as failed.
+    private let movedLock = NSLock()
+    private var movedRids = Set<String>()
+    private func wasMoved(_ rid: String) -> Bool { movedLock.withLock { movedRids.contains(rid) } }
+    @objc func useFasterLane() {
+        let urls = fasterOffer; fasterOffer = []
+        guard !urls.isEmpty, let run = fasterLaneRun else { rebuildMenu(); return }
+        let paths = Set(urls.map(\.path))
+        let rids = sendsByRid.filter { !$0.value.done && paths.contains($0.value.url.path) }.map(\.key)
+        movedLock.withLock { movedRids.formUnion(rids) }
+        linkLog("cable: the person chose the faster lane for \(urls.count) file(s); other features pause until it ends")
+        rebuildMenu()
+        // Let the link sends stop (they check between chunks), then the phone goes to file mode.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { run(urls) }
+    }
     var needsYou: [(text: String, button: String?, action: Selector?)] {
         var a: [(String, String?, Selector?)] = []
         if let f = fastLaneAsk { a.append((f, nil, nil)) }
+        if !fasterOffer.isEmpty, fastLaneAsk == nil { a.append((CableCopy.slowerLine, CableCopy.fasterButton, #selector(useFasterLane))) }
         if gateNoted { a.append(("The cable's data connection dropped. Unplug the cable from the Mac and plug it back in; Wi-Fi carries on meanwhile.", nil, nil)) }
         // Owner's decision: phone control is the one switch Ferry asks for, so it is shown until on. Other extras
         // (all-files access) are asked only when used.
@@ -743,12 +797,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         refreshMacBeacon(allowPrompt: false)
         // Ferry just started (login, update, reboot): if the phone is near but not linked, ask it to try the link now.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.bleWake("Ferry started") }
-        wired.onChange = { [weak self] in self?.rebuildMenu() }
+        wired.onChange = { [weak self] in self?.rebuildMenu(); self?.refreshWiredLine()
+            for d in [1.0, 3.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { self?.refreshWiredLine() } } }
         wired.onUp = { [weak self] phoneIp in
             // The cable now carries IP, not the accessory link: wake the phone on its cable address so the Ferry link
             // comes back over the same wire (the phone connects to whoever woke it).
             guard let self else { return }
             for d in [0.2, 1.0, 3.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { self.wake(host: phoneIp) } }
+            self.askLinkOntoTether()       // C: a Wi-Fi session moves onto the cable too
         }
         wired.start()
         startUsbWatch()
@@ -757,7 +813,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         for d in [0.6, 1.5, 4.0, 8.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.wakePhone() } }
         wakeTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.wakePhone(); self?.relayTick() }
         // What the Mac sees on USB, logged only when it changes: the record to explain a cable that "drops".
-        usbWatch = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.logUsbSeen() }
+        usbWatch = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.logUsbSeen(); self?.refreshWiredLine() }
         quickShare.onAsk = { [weak self] id, from, summary, pin in self?.askQuickShare(id, from, summary, pin) }
         quickShare.onDone = { [weak self] id, files, text, error in self?.quickShareDone(id, files, text, error) }
         if quickShareOn { quickShare.start() }
@@ -1077,6 +1133,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             } else if farMirrorMayStart(m, on: s, stopIfLive: true) { s.send(MirrorWindowController.startMessage()) }     // P3.4: not far apart
         }
         if lockWhenAway { startPresence(s) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.askLinkOntoTether() }   // C (P1.14)
         if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
         farSendHeld()                               // P3.4: big files held while far apart go once the link allows them
         // A copy sent on a link that was then replaced (cable ↔ Wi-Fi) closes without onClose's resend: send it again here.
@@ -1213,7 +1270,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             // Ferry's own switches (fast lane, Phone Files) don't count; a person's tap does.
             if !fastLane, Date().timeIntervalSince(weLeftCableAt) > 10 {
                 userChoseFiles = true
-                linkLog("usb: File transfer was picked on the phone; keeping it (the rest runs over Wi-Fi) until the phone is unplugged")
+                linkLog("usb: File transfer was picked on the phone; Ferry's copies use it (the rest runs over Wi-Fi), then the cable link comes back")
             } else if !fastLane {
                 // Ferry's own re-plug left the phone in its default mode: tell the phone, or it repeats this as a pick
                 // to every later session.
@@ -1833,6 +1890,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // fallback pass lane: false and never start a round).
         if !clip, useLane, let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
            privnet.take(.file(bytes: sz), run: { [weak self] in self?.send(file: url, clip: false, lane: false) }) { return }
+        // P1.14 A: File transfer is up by the person's pick: any file goes over it, not over Wi-Fi.
+        if !clip, useLane, userChoseFiles, !overUsb, let fm = fileModeSend, fm(url) { return }
         if !clip, useLane, let lane = fastLaneSend, canUseFastLane,
            let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
            sz >= Self.fastLaneMinBytes, lane(url) { return }
@@ -1865,12 +1924,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             var bad = false
             while !s.isClosed, let d = try? h.read(upToCount: 256 * 1024), !d.isEmpty {
                 if self.isBad(rid) { bad = true; break }
+                if self.wasMoved(rid) { break }
                 sem.wait()
                 let n = Int64(d.count)
                 s.sendChunk(id, d) { TransferBoard.shared.add(tid, bytes: n); sem.signal() }
             }
             for _ in 0..<4 { sem.wait() }        // all chunks handed to the network
             for _ in 0..<4 { sem.signal() }      // libdispatch traps if a semaphore dies below its start value
+            if self.wasMoved(rid) {              // P1.14 D: the faster lane copies it now
+                TransferBoard.shared.drop(tid)
+                DispatchQueue.main.async { self.sendsByRid[rid] = nil; self.movedLock.withLock { _ = self.movedRids.remove(rid) } }
+                linkLog("file send: \(url.lastPathComponent) moved to the faster lane")
+                return
+            }
             if bad || self.isBad(rid) {          // file_bad: the re-send (new id) is already on its way
                 TransferBoard.shared.end(tid, ok: false)
                 return
@@ -2144,6 +2210,35 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     // MARK: Wired Internet (the phone's USB tethering, translated by Ferry)
 
     public let wired = WiredInternet()
+    /// E: where the Mac's internet comes from while Wired Internet runs (checked every 5 s and on every change).
+    private(set) var wiredLine: (text: String?, badge: Bool) = (nil, false)
+    /// C (P1.14): with Wired Internet on, a Wi-Fi session is asked to move onto the tether (the phone dials this address).
+    private var tetherAskedAt = Date.distantPast
+    func askLinkOntoTether() {
+        guard case .on(let mine) = wired.state, let s = session,
+              TetherMove.ask(kind: s.transportKind, peerHost: s.peerHost, phoneTether: wired.phoneAddress) else { return }
+        // At most once a minute: a phone that can't reach this address comes back on Wi-Fi, and must not bounce.
+        guard Date().timeIntervalSince(tetherAskedAt) > 60 else { return }
+        tetherAskedAt = Date()
+        linkLog("wired internet: the link is on Wi-Fi; asking the phone to move it onto the cable (\(mine))")
+        s.send(["t": "cable_ip", "ip": mine])
+    }
+    func refreshWiredLine() {
+        let on: Bool = { if case .on = wired.state { return true }; return false }()
+        let primary = on ? Self.primaryInterface() : nil, tun = WiredInternet.tunName
+        let now = (WiredStatus.line(wiredOn: on, tunName: tun, primaryInterface: primary),
+                   WiredStatus.badge(wiredOn: on, tunName: tun, primaryInterface: primary))
+        guard now.0 != wiredLine.text || now.1 != wiredLine.badge else { return }
+        wiredLine = now
+        linkLog("wired internet: " + (now.0 ?? "status line cleared"))
+        rebuildMenu()
+    }
+    /// The Mac's primary IPv4 interface (State:/Network/Global/IPv4 PrimaryInterface).
+    static func primaryInterface() -> String? {
+        guard let st = SCDynamicStoreCreate(nil, "Ferry" as CFString, nil, nil),
+              let v = SCDynamicStoreCopyValue(st, "State:/Network/Global/IPv4" as CFString) as? [String: Any] else { return nil }
+        return v["PrimaryInterface"] as? String
+    }
     var wiredMenuTitle: String {
         switch wired.state {
         case .on(let a): return "Wired Internet from Phone: on (\(a))"
@@ -3129,7 +3224,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     func rebuildMenu() {
         if isViewLoadedHub { hub.refresh() }
         let on = session != nil
-        let img = NSImage(systemSymbolName: on ? "iphone.radiowaves.left.and.right" : "iphone.slash", accessibilityDescription: "Ferry")?
+        // E: while the phone's tether carries the Mac's internet, the icon says so (a phone with a cable).
+        let plain = on ? "iphone.radiowaves.left.and.right" : "iphone.slash"
+        let img = ((wiredLine.badge ? NSImage(systemSymbolName: "cable.connector", accessibilityDescription: "Ferry: internet from your phone over the cable") : nil)
+                   ?? NSImage(systemSymbolName: plain, accessibilityDescription: "Ferry"))?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
         img?.isTemplate = true
         item.button?.image = img
@@ -3137,6 +3235,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let m = NSMenu()
         let status = on ? "\(phoneName)" + (battery.isEmpty ? "" : " — \(battery)") : (hasPairedPhone ? "Phone not connected" : "No phone paired")
         m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
+        if let w = wiredLine.text { m.addItem(NSMenuItem(title: w, action: nil, keyEquivalent: "")) }
         let open = NSMenuItem(title: "Open Ferry", action: #selector(showHub), keyEquivalent: "0"); open.target = self; m.addItem(open)
         if on {
             for k in liveOrder { if let l = live[k] {

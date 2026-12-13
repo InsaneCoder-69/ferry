@@ -91,6 +91,7 @@ java -cp "$T" io.github.ferry_mtp.ferry.BleWireTest
 java -cp "$T" io.github.ferry_mtp.ferry.PrivNetRulesTest
 # P3.4/P3.5: Phone Screen and big files far apart (same table as ferry-harness farGuardTests).
 java -cp "$T" io.github.ferry_mtp.ferry.FarGuardTest
+java -cp "$T" io.github.ferry_mtp.ferry.CableRouteTest     # link onto the tether (P1.14 C)
 java -cp "$T" io.github.ferry_mtp.ferry.PresenceStateTest  # walk-away lock reasons (P4.6)
 java -cp "$T" io.github.ferry_mtp.ferry.HeldLogTest        # held log lines kept until a session reaches the Mac
 java -cp "$T" io.github.ferry_mtp.ferry.NightCutTest       # night standby hint rule (P1.1)

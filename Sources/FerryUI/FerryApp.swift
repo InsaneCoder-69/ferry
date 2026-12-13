@@ -177,6 +177,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 l.filesTestHook = { [weak self] arg in self?.filesTest(arg) }
                 fastLane = FastLane(link: l, controller: controller, combined: combined)
                 l.fastLaneSend = { [weak self] url in self?.fastLane?.send(url) ?? false }
+                // P1.14: File transfer picked by the person (A) and the faster lane without Wi-Fi (D).
+                l.fileModeSend = { [weak self] url in self?.fastLane?.sendInFileMode(url) ?? false }
+                l.fasterLaneRun = { [weak self] urls in self?.fastLane?.sendWithoutWifi(urls) }
+                l.fileModeCopying = { [weak self] in (self?.fastLane?.busy ?? false) || (self?.controller.hasActiveTransfers ?? false) }
+                l.fileModeOutside = { [weak self] in if case .busy? = self?.controller.state { return true }; return false }
             }
             // Phone transfers (Ferry link and Quick Share) in the notch, like USB copies, whenever Ferry isn't in front.
             linkIsland.shouldShow = { !NSApp.isActive }

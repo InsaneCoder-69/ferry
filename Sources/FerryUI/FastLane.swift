@@ -38,7 +38,13 @@ final class FastLane {
         running = true; queue = [url]
         link.phoneOnSameWifi { [weak self] ok in
             guard let self else { return }
-            if !ok { linkLog("fast lane: not used this time; sending over the cable link"); return self.fallBack() }
+            if !ok {
+                // P1.14 D: no Wi-Fi in common: over the cable link so the rest keeps working; the person may pick the
+                // faster lane for this copy (LinkController.offerFasterLane).
+                linkLog("fast lane: no Wi-Fi in common; sending over the cable link and offering the faster lane")
+                self.link.offerFasterLane(self.queue)
+                return self.fallBack()
+            }
             let size = self.queue.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
             self.link.askPhoneForFileMode(size: size)
             self.link.fastLane = true
@@ -50,10 +56,33 @@ final class FastLane {
         return true
     }
 
+    /// True while a file-mode copy runs or waits (LinkController.fileModeCopying).
+    var busy: Bool { running }
+
+    /// P1.14 A: the person picked File transfer, so file mode is up already: copy over it, no switching.
+    func sendInFileMode(_ url: URL) -> Bool {
+        if running { queue.append(url); return true }
+        running = true; queue = [url]
+        waitForFileMode(since: Date())
+        return true
+    }
+
+    /// P1.14 D: the person chose the faster lane with no Wi-Fi in common: the phone goes to file mode for these files,
+    /// every other feature pauses until the copy ends (the status says so), then the cable link comes back.
+    func sendWithoutWifi(_ urls: [URL]) {
+        guard !running, !urls.isEmpty else { return }
+        running = true; queue = urls
+        let size = urls.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
+        link.askPhoneForFileMode(size: size)
+        link.fastLane = true
+        link.fastLaneAsk = CableCopy.pausedLine + (link.phoneTapsFileMode ? "" : " On the phone, tap “File transfer” in the USB pop-up.")
+        waitForFileMode(since: Date())
+    }
+
     private func waitForFileMode(since: Date) {
         // Ready on the USB file-mode phone itself, not the same phone over the link (that copy would go over Wi-Fi).
         if let id = combined.usbPhoneID, controller.phoneID == id, case .ready = controller.state, !controller.storages.isEmpty {
-            if link.fastLaneAsk != nil { link.fastLaneAsk = nil }
+            if link.fastLaneAsk != nil && !link.fastLanePausesAll { link.fastLaneAsk = nil }
             return findDownload()
         }
         // The phone leaves the cable link within a second or two; file mode, when it comes, follows in ~4 s more.

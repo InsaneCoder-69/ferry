@@ -495,6 +495,22 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   ❌ cable back after a replug or after leaving File transfer: 4–14 s (bar ≤ 2 s). Causes in the log: the Mac polls
   USB every 5 s, then waits 2–7 s before the accessory switch, once "Failed to create IOUSBHostInterface". Fix in
   progress (IOKit matching notifications, cut the waits). Mode-change loop (10) and Wired Internet hour not run.
+- **Rules for copies on the cable (owner's spec, 12-13; built in the lab, not yet tested on a device):**
+  - **A. The person picked File transfer.**
+    - Ferry's copies use that file mode: Mac→phone sends of any size, and Phone Files copies. The rest runs on Wi-Fi.
+    - The cable link comes back once nothing has been copied for 5 s (`FilePickHold`).
+    - **Decision (Claude): a pick Ferry never copies on** is taken to be for Finder, Android File Transfer or Image Capture.
+      - It is held for 2 min from the pick, and for as long as another app holds the phone's file mode, then the cable link comes back after 5 s quiet.
+      - Unplugging, or the phone leaving file mode itself, ends it at once, as before.
+  - **B. Plugged in, no pick.** Everything runs on the cable link, files included. One exception, unchanged: files of 300 MB and up use the fast lane when the phone shares a Wi-Fi with the Mac.
+  - **C. Wired Internet on.** The link runs over the tether.
+    - With no session, the Mac wakes the phone on its tether address.
+    - A Wi-Fi session gets `cable_ip` (the Mac's tether address), at most once a minute. The phone moves its session there if it is not on the cable accessory (`CableRoute`, `TetherMove`).
+  - **D. Cable only, no Wi-Fi in common, a copy of 300 MB or more.**
+    - It goes over the cable link, so the rest keeps working, and Needs you shows: "Copying over the cable link (about 14 MB/s) so everything else keeps working. Faster lane: about 3× faster, but other features pause until the copy ends."
+    - It has a "Use the faster lane" button. That moves the copy to the phone's file mode, and the status says other features pause.
+    - The cable link comes back when the copy ends or fails. It uses the fast lane's own path (`usb_files`); there is no new phone prompt.
+  - **E. Wired Internet status.** While the tether is the Mac's primary route (State:/Network/Global/IPv4 PrimaryInterface equals the tether's utun), the menu bar icon becomes a cable and the menu says "Internet: from your phone over the cable". It is checked every 5 s and clears when the tether stops.
 - 12-12 22:16 (0.4.187, eb63d60): after a phone update over the cable the Mac reopens the cable instead of
   re-plugging: ✅ cable back in 1 s ("back after the update without a re-plug"; was 12 s on Wi-Fi every update).
 - 12-12 17:59 (old cable, after the close-handler fix 9877f1a that re-enabled the Wi-Fi wake on a cable drop):

@@ -926,6 +926,7 @@ relayTransportTests() // P3.4: Mac relay transport through a stand-in relay (Rel
 namesTests()          // SECURITY fix 4: names only sealed; old/new phone and Mac (NamesTests.swift)
 directPathTests()     // P3.5: STUN, probes, candidates, loopback punch match the phone (DirectPathTests.swift)
 directStreamTests()   // P3.5 part 2: relay notes, DirectStream, a session over it (DirectStreamTests.swift)
+cableCopyTests()   // P1.14 copies on the cable, File transfer pick, Wired Internet (CableCopyTests.swift)
 usbSettleTests()   // P1.14 cable replug settle wait (UsbSettleTests.swift)
 walkAwayTests()   // 12-13 review: walk-away re-arm, relay room phone (WalkAwayTests.swift)
 presenceHintTests()   // P4.6 walk-away lock hints (PresenceHintTests.swift)

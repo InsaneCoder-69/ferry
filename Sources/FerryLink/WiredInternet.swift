@@ -22,7 +22,10 @@ public final class WiredInternet {
         case failed(String)
     }
     public private(set) var state: State = .off {
-        didSet { if state != oldValue { linkLog("wired internet: \(state)"); DispatchQueue.main.async { self.onChange?() } } }
+        didSet {
+            if case .on = state {} else if case .starting = state {} else { WiredInternet.tunName = nil }
+            if state != oldValue { linkLog("wired internet: \(state)"); DispatchQueue.main.async { self.onChange?() } }
+        }
     }
     /// Called on the main thread when state changes.
     public var onChange: (() -> Void)?
@@ -49,6 +52,10 @@ public final class WiredInternet {
     private var inBytes: UInt64 = 0, outBytes: UInt64 = 0
 
     public init() {}
+    /// The utun interface carrying the phone's internet while Wired Internet is on (E: the menu's status line).
+    public static var tunName: String? { get { nameLock.withLock { _tunName } } set { nameLock.withLock { _tunName = newValue } } }
+    private static var _tunName: String?
+    private static let nameLock = NSLock()
 
     /// Watches the cable every 2 s for a phone that is sharing its internet over USB.
     public func start() {
@@ -62,7 +69,7 @@ public final class WiredInternet {
     private func tick() {
         q.async { [self] in
             if let s = session {
-                if s.dead { session = nil; s.teardown(); state = .off }
+                if s.dead { session = nil; s.teardown(); WiredInternet.tunName = nil; state = .off }
                 return
             }
             let offer = RndisSession.find()
@@ -463,6 +470,7 @@ final class RndisSession {
         guard fd >= 0 else { throw err("the helper sent no interface") }
         tun = fd
         let ifname = o["ifname"] as? String ?? "utun"
+        WiredInternet.tunName = ifname
         let mtu = dhcpMtu ?? 1500
         let dns = dnsServers.isEmpty ? [gateway] : dnsServers
         _ = try helper.call(["op": "config", "addr": address, "gw": gateway, "mtu": mtu, "dns": dns])

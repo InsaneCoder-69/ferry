@@ -1225,6 +1225,17 @@ public class LinkService extends Service implements Link.Listener {
                 });
                 break;
             }
+            case "cable_ip": {                          // P1.14 C: Wired Internet is on: the link moves onto the cable
+                String ip = m.optString("ip", "");
+                Link cur = link;
+                String peer = cur == null || cur.peer() == null ? null : cur.peer().getHostAddress();
+                if (CableRoute.shouldMove(peer, cur != null && cur.overUsb, ip)) {
+                    FerryInput.log("wired internet: moving the link onto the cable (" + ip + ")", true);
+                    wakeHost = ip; backoff = 1000; macQuit = false;
+                    if (cur != null) cur.close();          // its session thread ends; connectLoop dials wakeHost first
+                }
+                break;
+            }
             case "presence_stop": presenceToken = null; presenceWhy = null; main.post(() -> { PresenceBeacon.stop(this); MainActivity.refreshIfVisible(); }); break;
             case "mac_beacon_state": { String st = m.optString("state"); main.post(() -> Companion.macBeaconState(this, st)); break; }
             case "bye": {                         // the Mac app is quitting (or serving another phone): stop, then retry only slowly

@@ -60,6 +60,17 @@ public final class TransferBoard {
         }
     }
 
+    /// Removes a transfer that moved elsewhere (P1.14 D: to the faster lane), counted neither done nor failed.
+    func drop(_ id: String) {
+        q.async {
+            guard self.items.removeValue(forKey: id) != nil else { return }
+            self.order.removeAll { $0 == id }
+            guard self.items.isEmpty else { return self.push(force: true) }
+            if self.okFiles + self.failed > 0 { return self.finishBatch() }
+            DispatchQueue.main.async { self.onFinish?(true, "Moved to the faster lane"); self.hubFinish?(true, "") }
+        }
+    }
+
     /// Ends every transfer whose id starts with prefix (a connection that dropped).
     func endAll(prefix: String, ok: Bool) {
         q.async {
