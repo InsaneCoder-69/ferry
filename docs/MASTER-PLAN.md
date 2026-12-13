@@ -376,6 +376,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   beaconing just after the first look.
 
 **P1.6 Battery mode flipped to "optimised" after updates (item 10)**
+- 12-13 evening (0.4.214): ✅ built, device check left: the phone restores the mode itself with Android's prompt when unlocked and the control switch is on, checks 1.5 s after an update; the Mac retries a request held back meanwhile ("Waiting for the phone (Android is holding Ferry back)"). Cause: Ferry's network held while optimised, not the process (12-13 13:11–13:13 log).
 - 12-11 night: 🟡 built (`battery_mode` at session start, unlock and Ferry's screen; Mac Needs-you line with Show on Phone →
   `battery_setup`). Shown only when it was allowed once; no repeat logic needed: it is a status line, not a notification.
 - Before: seen on the realme after an update and once after an idle hour (suspected realme).
@@ -758,6 +759,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   project: never split traffic across extra accounts to get around a limit (against the provider's terms).
 
 **P3.8 Deploy-your-own relay** (4 h; zero budget, MASTER-PLAN 4.1) — 🟡 12-11 night: relay/README "Deploy your own"
+- 12-13 evening: ✅ a second free Cloudflare account (owner's) runs the relay; the realme on mobile data linked through it (14:12:40, then direct in 3 s) and back on the project relay (14:15:06). Fixed on the way: wakes and the push target stay on the project relay (0.4.215, `wake:` hook); a relay change ends sessions on the old relay on both sides; README: register a workers.dev subdomain first.
   in 5 steps (button TODO); the Mac's "Relay address" setting comes with P3.4; second-account test waits for D1.
 - How: `relay/README.md` with a "Deploy to Cloudflare" button and a 5-step guide; the Mac app's settings take a relay
   URL; the wake-push part stays on the project's Worker (it holds the FCM key, which cannot be shared), the data part
@@ -813,6 +815,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: 10/10 copies arrive ≤ 2 s. If it fails: the tile stays the path; document it.
 
 **P4.4 Resumable files across link changes and the relay**
+- 12-13 evening: ✅ over mobile data (direct path): 20 MB cut at 11 MB resumed and identical by SHA-256; the phone hears the cut in 2 s (was 31 s: a lingering direct close was freed before it went out, fixed 45b478c).
 - 12-12 night: 🟡 built both ways (0.4.146): every send has a resume id (`rid`); a cut-off half file is kept
   15 min (Mac: hidden `.part`; phone: pending download); a re-send asks `file_q`, gets `file_have`, continues with
   `from`. Old peers don't answer in 10 s → from 0 as before.
@@ -885,6 +888,7 @@ Bars are counted on the fresh-install test (P1.9) by a first-time user and on `f
 needs P2 done; agents render screens with `ferry-shots` (never pop windows on the owner's Mac); the owner judges in P5.7.
 
 **P5.1 Setup in one checklist**
+- 12-13 evening: 🟡 the Mac now has its own ordered setup list in the Ferry window (pair, notifications, open at login, Bluetooth; Accessibility optional), each with why, one button and a tick (MacSetup, harness-tested); "Your Devices" tile to remove a phone. Left: the fresh-install timing on the second phone.
 - How: the phone (`MainActivity.java`) and the Mac (`HubWindow.swift`) each show one ordered list of what is left,
   each line with why, a "Show me" button that opens the exact screen, and a tick when done (exists in parts as the
   "Needs you" boxes). Every prompt is preceded by its line (check in code what triggers it).
@@ -935,6 +939,7 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
   Privacy statement in the README: what never leaves the devices; what the relay and push service can see
   (timing and size, not content).
 - **P6.3** Distribution per D2: GitHub release with both apps. Mac: the website's first instruction is the one-line
+- 12-13 evening: 🟡 scripts/release.sh (dry run by default; Ferry.zip as install.sh expects; prints the gh command); install.sh tested into a temp folder: no quarantine. Left: owner picks a version above v1.0.0, release key, publishing.
   `install.sh` (no quarantine mark, so no "Open Anyway": documented by Apple DTS; checked on the test Mac 12-11,
   macOS 27.2.1: a file fetched with curl carries no `com.apple.quarantine`, only `com.apple.provenance`; launch on a
   Mac that never ran Ferry stays suspected until P6.8's fresh-install test); the browser download is the second way, with "Open Anyway" steps and
@@ -991,6 +996,7 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
   Known gaps: file names in some transfer lines; on the phone, keyring device names other than the paired Mac.
   Left: one real phone export on the emulator (the logcat UID scope is unverified).
 - **P6.8** 🟡 12-11 night: docs/RELEASE.md checklist (CI debug-key guard drafted, not in ci.yml: CI has no release
+- 12-13 evening: 🟡 fix 6 done: scripts/check-apk-signer.sh fails a debug-signed APK; CI job checks release assets. Left: pin docs/release-cert.sha256 at the first release-key build.
   key; release zip must be named Ferry.zip for install.sh). Release checklist: version bump both sides, localci, fresh-install test, upgrade-from-previous test, tag.
 - **P6.9** ✅ 12-11 night: watch list in docs/RELEASE.md. Watch list, checked at every macOS/Android release: Mac Wi-Fi Aware availability; Android's local-network
   permission when Ferry targets SDK 37 (must the private network and USB link ask?); the private CoreWLAN no-remember
