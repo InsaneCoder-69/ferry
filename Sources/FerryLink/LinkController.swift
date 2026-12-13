@@ -1160,7 +1160,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         dropPartialDownloads()
         session = s
         if s.transportKind != "direct" { direct.phoneWelcomes = false; direct.gap = 15 }    // P3.5: its info says again
-        if s.transportKind != "relay", let w = relayWait { w.cancel(); relayWait = nil }
+        if let w = relayWait, RelayRoomFor.closeOnSessionOpen(roomFor: relayWaitFor, sessionPeer: s.peerId, transport: s.transportKind) { w.cancel(); relayWait = nil }
         s.send(relayMessage())
         macBeacon.setLinkUp(true)
         phoneName = s.peerName

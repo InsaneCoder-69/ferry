@@ -43,4 +43,12 @@ public enum RelayRoomFor {
         }
         return [primary, beacon].compactMap { $0 }.first { !$0.isEmpty && hasSecret($0) }
     }
+    /// 12-13 live: a session opening nearby closes the waiting room only when it is the room's own phone. Before, the
+    /// second phone joining on home Wi-Fi closed the main phone's room; the main phone (on mobile data, just updated)
+    /// timed out on the relay and came back ~50 s later instead of ~3 s.
+    public static func closeOnSessionOpen(roomFor: String?, sessionPeer: String, transport: String) -> Bool {
+        guard transport != "relay" else { return false }
+        guard let r = roomFor, !r.isEmpty, !sessionPeer.isEmpty else { return true }
+        return r == sessionPeer
+    }
 }
