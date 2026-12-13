@@ -82,6 +82,30 @@ public class LinkService extends Service implements Link.Listener {
     private android.app.PendingIntent retryAlarm;
     private int failedTries;
     private long downAtElapsed, downAtUptime;
+    // ---- Walk-away lock beacon (P4.6): the last token from the Mac, and why the beacon is off (shown on both sides).
+    private volatile byte[] presenceToken;
+    static volatile String presenceWhy;
+    /** Starts the beacon and tells the Mac whether it runs (presence_state {on, why}). Main thread. */
+    private boolean startPresence(byte[] tok, String how) {
+        boolean on = PresenceBeacon.start(this, tok);
+        String why = null;
+        if (!on) {
+            boolean bt = false, adv = false;
+            try {
+                android.bluetooth.BluetoothAdapter ad = getSystemService(android.bluetooth.BluetoothManager.class).getAdapter();
+                bt = ad != null && ad.isEnabled();
+                adv = bt && ad.getBluetoothLeAdvertiser() != null;
+            } catch (Exception ignored) { }
+            why = PresenceState.why(permitted(PresenceBeacon.permissions()), bt, adv);
+            if (why == null) why = "cannot advertise";
+        }
+        if (!java.util.Objects.equals(why, presenceWhy) || how.equals("bluetooth on"))
+            FerryInput.log("presence beacon: " + (on ? "on" : "off (" + why + ")") + " (" + how + ")");
+        presenceWhy = why;
+        send(json("presence_state").put2("on", on).put2("why", why == null ? "" : why));
+        MainActivity.refreshIfVisible();
+        return on;
+    }
     private boolean linkDown() { Link l = link; return l == null || l.closed; }
 
     // ---- Night standby hint (MASTER-PLAN P1.1 "If it fails", 3.25 c): see NightCut. State kept in prefs ("nc*").
@@ -353,6 +377,20 @@ public class LinkService extends Service implements Link.Listener {
         registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) { if (linkDown()) { reconnectNow("timer", false); BleChannel.tick(); } }
         }, new IntentFilter(ACTION_RETRY), RECEIVER_NOT_EXPORTED);
+        // P4.6: Bluetooth turned on: the beacon comes back by itself with the last token; off: the Mac is told at once.
+        registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                int st = i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1);
+                byte[] tok = presenceToken;
+                if (st == android.bluetooth.BluetoothAdapter.STATE_ON && PresenceState.restartOnBluetoothOn(tok != null, !linkDown())) {
+                    PresenceBeacon.stop(LinkService.this);          // a stale advertiser from before the switch
+                    startPresence(tok, "bluetooth on");
+                } else if (st == android.bluetooth.BluetoothAdapter.STATE_OFF && tok != null) {
+                    PresenceBeacon.stop(LinkService.this);
+                    if (!linkDown()) startPresence(tok, "bluetooth off");
+                }
+            }
+        }, new IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED), RECEIVER_EXPORTED);
         IntentFilter pf = new IntentFilter(android.os.PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
         pf.addAction(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED); pf.addAction(Intent.ACTION_POWER_CONNECTED);
         registerReceiver(new BroadcastReceiver() {
@@ -1174,14 +1212,14 @@ public class LinkService extends Service implements Link.Listener {
                 break; }
             case "presence_token": {
                 byte[] tok = android.util.Base64.decode(m.optString("token"), android.util.Base64.DEFAULT);
+                presenceToken = tok;
                 main.post(() -> {
-                    boolean on = PresenceBeacon.start(this, tok);
-                    Log.i(TAG, "presence beacon: " + (on ? "on" : "off"));
+                    boolean on = startPresence(tok, "token");
                     if (!on && !permitted(PresenceBeacon.permissions())) askPerms(PresenceBeacon.permissions(), "Allow Nearby devices so the Mac can tell when you walk away");
                 });
                 break;
             }
-            case "presence_stop": main.post(() -> PresenceBeacon.stop(this)); break;
+            case "presence_stop": presenceToken = null; presenceWhy = null; main.post(() -> { PresenceBeacon.stop(this); MainActivity.refreshIfVisible(); }); break;
             case "mac_beacon_state": { String st = m.optString("state"); main.post(() -> Companion.macBeaconState(this, st)); break; }
             case "bye": {                         // the Mac app is quitting (or serving another phone): stop, then retry only slowly
                 boolean busy = "busy".equals(m.optString("why"));

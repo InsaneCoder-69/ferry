@@ -181,7 +181,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     let center = UNUserNotificationCenter.current()
     var lockWhenAway: Bool {
         get { UserDefaults.standard.bool(forKey: "lockWhenAway") }
-        set { UserDefaults.standard.set(newValue, forKey: "lockWhenAway") }
+        set {
+            let was = lockWhenAway
+            UserDefaults.standard.set(newValue, forKey: "lockWhenAway")
+            if newValue && !was { lockTurnedOn() }
+        }
+    }
+    /// P4.6: switched on by any means (menu, test hook, `defaults write`): the phone gets this session's token now,
+    /// not only at the next session start.
+    func lockTurnedOn() {
+        guard lockWhenAway, let s = session, presenceSession !== s else { return }
+        startPresence(s)
     }
 
     /// Called by the app delegate on quit: leaves no HID devices registered on the phone.
@@ -450,6 +460,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if let n = nightCut {
             a.append((n.line(), session != nil ? "Show on Phone" : nil, session != nil ? #selector(askPhoneNight) : nil))
         }
+        if let h = presenceHint { a.append((h, nil, nil)) }
         if session != nil && phoneBatteryFlipped {
             a.append(("Android switched Ferry on the phone back to “optimised” battery use (some phones do this after updates), so the Mac can lose the phone while it sleeps. Allow it again.", "Show on Phone", #selector(askPhoneBattery)))
         }
@@ -1226,6 +1237,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         case "file_have":
             if let rid = m["rid"] as? String { haveWaiters.removeValue(forKey: rid)?((m["have"] as? NSNumber)?.int64Value ?? 0) }
+        case "presence_state": presenceState(m)
         case "night_cut":
             if let n = NightCutNote(message: m) {
                 linkLog("night cut: the phone's network was off at night for \(n.minutes) min" + (n.doze ? " (Doze)" : "") + "; shown under Needs you")
@@ -1979,7 +1991,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     @objc func toggleLock() {
         lockWhenAway.toggle(); rebuildMenu()
-        if lockWhenAway, let s = session { startPresence(s) } else if !lockWhenAway { ble.stopTracking(); session?.send(["t": "presence_stop"]) }
+        if !lockWhenAway { ble.stopTracking(); session?.send(["t": "presence_stop"]); presenceSession = nil; updatePresenceHint() }
         if lockWhenAway { DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.checkBluetoothReady() } }
     }
     /// Lock When Phone Leaves needs Bluetooth: say plainly what to do when it isn't usable.
@@ -2428,6 +2440,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Bluetooth presence: a fresh random token per session, advertised by the phone, so the Mac can tell distance (RSSI)
     /// even while the Wi-Fi link stays up, and can ignore a Wi-Fi blip while the phone is still next to it.
     func startPresence(_ s: Session) {
+        presenceSession = s; presenceSince = Date(); phoneBeaconWhy = nil
+        if lockObserver == nil {      // a `defaults write … lockWhenAway` reaches here too
+            lockObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.lockTurnedOn()
+            }
+        }
         let token = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
         s.send(["t": "presence_token", "token": token.base64EncodedString()])
         ble.track(token: token)
@@ -2437,8 +2455,28 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
     }
     private var presenceTimer: Timer?
+    /// P4.6: the session this session's token went to, when, and the phone's own word that its beacon is off.
+    private weak var presenceSession: Session?
+    private var presenceSince: Date?
+    private var phoneBeaconWhy: String?
+    private var lockObserver: NSObjectProtocol?
+    /// The Needs-you line when the walk-away lock can't see the phone (PresenceHint).
+    var presenceHint: String? { didSet { if oldValue != presenceHint {
+        linkLog("ble: walk-away hint " + (presenceHint == nil ? "cleared (beacon seen or lock off)" : "shown: \(presenceHint!)")); rebuildMenu() } } }
+    func updatePresenceHint() {
+        presenceHint = PresenceHint.line(lockOn: lockWhenAway, linked: session != nil && presenceSession === session, phoneWhy: phoneBeaconWhy,
+                                         trackingSince: presenceSince, lastSeen: ble.lastSeen, now: Date())
+    }
+    func presenceState(_ m: [String: Any]) {
+        let on = m["on"] as? Bool ?? false
+        phoneBeaconWhy = on ? nil : (m["why"] as? String ?? "off")
+        linkLog("ble: phone's beacon " + (on ? "on" : "off (\(phoneBeaconWhy!))"))
+        if on { presenceSince = Date() }       // restarted (e.g. Bluetooth back on): the 30 s count starts again
+        updatePresenceHint()
+    }
 
     private func checkPresence() {
+        updatePresenceHint()
         guard lockWhenAway, session != nil, !sleeping else { farSince = nil; return }
         switch Date() < testFarUntil ? false : ble.isNear() {
         case false?:

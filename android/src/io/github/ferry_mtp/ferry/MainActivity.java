@@ -320,6 +320,16 @@ public class MainActivity extends Activity {
         View.OnClickListener settingsWay = restricted && !listener ? unblock(openListener) : v -> openListener.run();
         // Android's own box works even while Android 13 greys the switch, so its step skips the restricted walk text.
         boolean box = !listener && notifBoxReady();
+        // Walk-away lock (P4.6): the beacon is off, so the Mac's lock can't work; gone once it runs.
+        String presence = LinkService.isPaired(this) ? PresenceState.phoneLine(LinkService.presenceWhy) : null;
+        if (presence != null) {
+            boolean perm = "permission".equals(LinkService.presenceWhy);
+            into.addView(button("⚠️  " + presence + (perm ? "" : "\nOpen Bluetooth settings"), v -> {
+                try { startActivity(perm ? new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + getPackageName()))
+                                          : new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
+                catch (Exception e) { try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (Exception ignored) { } }
+            }));
+        }
         // Night standby hint (P1.1): only after the phone really cut its network at night; dismissable.
         long nightAt = LinkService.prefs(this).getLong("nightHintAt", 0);
         if (nightAt != 0) {
