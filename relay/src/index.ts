@@ -82,7 +82,7 @@ export default {
     const target = (await r.json()) as PushTarget;
     let sent: { ok: boolean; status: number; gone: boolean };
     try {
-      sent = await sendWake(target, { fetch: (u: string, i: RequestInit) => fetch(u, i), cache: fcmToken, sa: serviceAccount(env) });
+      sent = await sendWake(target, { fetch: (u: string, i: RequestInit) => fetch(u, i), cache: fcmToken, sa: serviceAccount(env), store: tokenStore(env) });
     } catch (e) {
       console.log(`relay: wake failed (${target.kind}): ${(e as Error).message}`);
       return new Response("push failed", { status: 502 });
@@ -107,6 +107,15 @@ function serviceAccount(env: Env): ReturnType<typeof parseServiceAccount> | null
     catch (e) { console.log(`relay: ${(e as Error).message}`); sa = { raw: env.FCM_SA_JSON, parsed: null }; }
   }
   return sa.parsed;
+}
+
+// The OAuth token kept in the Meter's storage, so a fresh isolate reuses it (the Meter is not reachable from outside).
+function tokenStore(env: Env) {
+  const m = () => env.METER.get(env.METER.idFromName("meter"));
+  return {
+    load: async () => { const r = await m().fetch("https://meter/token"); return r.ok ? await r.json() : null; },
+    save: async (v: unknown) => { await m().fetch("https://meter/token", { method: "PUT", body: JSON.stringify(v) }); },
+  };
 }
 
 // The Meter's figure, kept in this isolate's memory for LEVEL_TTL_MS (P3.7: reads stay rare and cheap).
@@ -369,6 +378,11 @@ export class Meter {
   }
 
   async fetch(req: Request): Promise<Response> {
+    if (new URL(req.url).pathname === "/token") {
+      if (req.method === "PUT") { await this.ctx.storage.put("tok", await req.json()); return new Response(null, { status: 204 }); }
+      const t = await this.ctx.storage.get("tok");
+      return t ? Response.json(t) : new Response("none", { status: 404 });
+    }
     if (req.method === "GET") {
       const today = utcDay(Date.now());
       let m = (await this.ctx.storage.get<MeterDay>("m")) ?? { day: today, units: 0, rooms: 0 };

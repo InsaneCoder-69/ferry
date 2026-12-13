@@ -126,5 +126,21 @@ const refused = ["http://push.example.org/x", "https://user:pw@push.example.org/
 for (const u of refused) check(endpointProblem(u) !== "" && !!parsePushTarget({ up: u }).error, `endpoint refused: ${u.slice(0, 40)}`);
 for (const u of [ep, "https://ntfy.example.net/upAbC?up=1", "https://push.example.org:443/x"]) check(endpointProblem(u) === "", `endpoint ok: ${u}`);
 
+// 12-13: the token survives a new isolate through the store; a 401 skips the stored token.
+{
+  let saved = null, fetches = 0;
+  const store = { load: async () => saved, save: async (v) => { saved = v; } };
+  const net1 = { f: async (u) => { if (u === OAUTH_URL) { fetches++; return new Response(JSON.stringify({ access_token: "T" + fetches, expires_in: 3600 })); } return new Response("{}"); } };
+  const iso1 = tokenCache({ fetch: net1.f, subtle, now: () => clock });
+  check(await iso1.get(sa, store) === "T1" && fetches === 1, "store: first get fetches and saves");
+  const iso2 = tokenCache({ fetch: net1.f, subtle, now: () => clock });
+  check(await iso2.get(sa, store) === "T1" && fetches === 1, "store: a new isolate reuses the saved token, no fetch");
+  iso2.clear(); check(await iso2.get(sa, store, true) === "T2" && fetches === 2, "store: fresh (after a 401) fetches a new token");
+  const late = tokenCache({ fetch: net1.f, subtle, now: () => clock + 3600_000 });
+  check(await late.get(sa, store) === "T3", "store: an expired saved token is not used");
+  const broken = { load: async () => { throw new Error("x"); }, save: async () => { throw new Error("x"); } };
+  check(await tokenCache({ fetch: net1.f, subtle, now: () => clock }).get(sa, broken) === "T4", "store: a failing store only costs a fetch");
+}
 console.log(`wake.mjs: ${checks} checks, ${bad} failed`);
 if (bad) process.exit(1);
+

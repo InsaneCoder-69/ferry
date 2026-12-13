@@ -110,9 +110,18 @@ export async function signJwt(sa, nowSec, subtle) {
 export function tokenCache(deps) {
   let cached = { token: "", until: 0, who: "" };
   return {
-    async get(sa) {
+    // `store` (optional, {load, save}): keeps the token across isolates. Cloudflare drops an idle isolate's memory, so
+    // with sparse wakes the memory cache alone missed almost every time (12-13 live: 37 token fetches for 39 wakes).
+    // `fresh`: skip the store (after a 401 the stored token is the bad one).
+    async get(sa, store, fresh = false) {
       const now = deps.now();
       if (cached.token && cached.who === sa.client_email && now < cached.until) return cached.token;
+      if (store && !fresh) {
+        try {
+          const s = await store.load();
+          if (s && typeof s.token === "string" && s.who === sa.client_email && now < s.until) { cached = s; return s.token; }
+        } catch { /* the store is a speed-up only */ }
+      }
       const assertion = await signJwt(sa, Math.floor(now / 1000), deps.subtle);
       const r = await deps.fetch(OAUTH_URL, {
         method: "POST",
@@ -124,6 +133,7 @@ export function tokenCache(deps) {
       if (typeof j.access_token !== "string") throw new Error("oauth: no access_token");
       const life = Math.min(TOKEN_CACHE_MS, Math.max(60, Number(j.expires_in) - 300) * 1000);
       cached = { token: j.access_token, until: now + life, who: sa.client_email };
+      if (store) { try { await store.save(cached); } catch { /* next wake fetches again */ } }
       return cached.token;
     },
     clear() { cached = { token: "", until: 0, who: "" }; },
@@ -138,14 +148,14 @@ export function tokenCache(deps) {
 export async function sendWake(target, deps) {
   if (target.kind === "fcm") {
     if (!deps.sa) return { ok: false, status: 501, gone: false };
-    let bearer = await deps.cache.get(deps.sa);
+    let bearer = await deps.cache.get(deps.sa, deps.store);
     const send = (b) => deps.fetch(`https://fcm.googleapis.com/v1/projects/${deps.sa.project_id}/messages:send`, {
       method: "POST",
       headers: { Authorization: `Bearer ${b}`, "Content-Type": "application/json" },
       body: JSON.stringify(fcmMessage(target.token)),
     });
     let r = await send(bearer);
-    if (r.status === 401) { deps.cache.clear(); bearer = await deps.cache.get(deps.sa); r = await send(bearer); }
+    if (r.status === 401) { deps.cache.clear(); bearer = await deps.cache.get(deps.sa, deps.store, true); r = await send(bearer); }
     let gone = r.status === 404;
     if (!r.ok && !gone && r.status === 400) {
       // An unregistered or malformed token is a 400 with errorCode UNREGISTERED / INVALID_ARGUMENT on the token.
