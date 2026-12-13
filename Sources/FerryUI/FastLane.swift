@@ -18,7 +18,7 @@ final class FastLane {
     private var later: [URL] = []
     private var partials: [String] = []
     private var lastNudge = Date.distantPast, lockedSince: Date?
-    private var names: [String] = []
+    private var names: [String] = [], retried = false
 
     /// "a.mkv" → "a (2).mkv", "a (3).mkv"… the first one not in `taken` (lowercased names).
     static func freeName(_ name: String, taken: Set<String>) -> String {
@@ -174,6 +174,16 @@ final class FastLane {
             }
             let failed = zip(urls, items).filter { if case .done = $0.1.status { return false }; return true }.map { $0.0 }
             let dt = Date().timeIntervalSince(t0)
+            // File mode dropped right at the start (the phone fell back to its default mode): ask for it once more
+            // rather than sending everything at cable-link speed.
+            if !failed.isEmpty, dt < 5, items.allSatisfy({ $0.bytesDone == 0 }), !self.retried {
+                self.retried = true
+                linkLog("fast lane: file mode dropped as the copy started; asking the phone for it once more")
+                for (u, t) in zip(urls, items) where failed.contains(u) { _ = t; self.queue.append(u) }
+                self.link.fastLane = true
+                self.link.askPhoneForFileMode(size: size)
+                return self.waitForFileMode(since: Date())
+            }
             linkLog(String(format: "fast lane: %d of %d file(s), %.1f MB in %.1f s (%.1f MB/s)", urls.count - failed.count, urls.count,
                            Double(size) / 1e6, dt, Double(size) / 1e6 / max(dt, 0.001)))
             for (u, t) in zip(urls, items) { if case .done = t.status { linkLog("file sent: \(u.lastPathComponent) over the fast lane") } }
@@ -187,6 +197,7 @@ final class FastLane {
 
     /// Ends the fast lane: the cable goes back to the link; leftovers go over the link.
     private func finish(fallBack: Bool) {
+        retried = false
         if link.fastLaneAsk != nil { link.fastLaneAsk = nil }
         link.fastLane = false
         if fallBack || !later.isEmpty { self.fallBack() } else { running = false; queue = [] }

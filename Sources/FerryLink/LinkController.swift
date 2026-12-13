@@ -451,7 +451,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
         } else { usbSettle.gone() }
         usbBusy = true
-        let known = usbSerial, hint = phoneSaysUsb
+        let known = usbSerial, hint = phoneSaysUsb, leftAt = weLeftCableAt
         // Only a settled phone may be switched. The accessory may vanish between this look and the one below (the
         // link just ended): that is no licence to switch a phone that never sat still (12-13 07:26:21).
         let maySwitch = settledNow
@@ -462,7 +462,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     do { opened = try UsbAoa(svc) } catch { note = "open failed: \(error.localizedDescription)" }
                 }
             } else if wantMtp {
-                if UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true {
+                // Once per switch: the phone re-opens the accessory for a moment while it leaves (its handshake
+                // retries), and each extra reset looks like a new plug-in to the phone, after which realme puts it
+                // back in its default mode, killing the File transfer it was just asked for (own run 12-13 14:29:43:
+                // three resets in one second, the copy failed after 0 bytes).
+                if Date().timeIntervalSince(leftAt) > 4, UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true {
                     DispatchQueue.main.async { self?.weLeftCableAt = Date() }
                     UsbAoa.leaveAccessoryMode()
                 }
