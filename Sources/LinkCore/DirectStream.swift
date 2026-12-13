@@ -160,7 +160,8 @@ public final class DirectTransport: LinkTransport {
         // A queue: twice the minimum and at least 30 ms over it. Jitter alone (reordering, a late Wi-Fi datagram) on a
         // sub-millisecond path read as a queue and held a loopback stream to 4 segments.
         if s > 2 * m, s - m > Self.capQueue { delayCapped = true } else if s < 1.5 * m || s - m < Self.capQueue / 2 { delayCapped = false }
-        return delayCapped ? max(Int(Self.minWindow), Int((2 * rateMax * max(m, Self.capMinRtt)).rounded(.up))) : nil
+        // Never under 1.25 x the path's rate over the current round trip (the phone's comment has the 12-13 mobile case).
+        return delayCapped ? max(Int(Self.minWindow), Int(max(2 * rateMax * max(m, Self.capMinRtt), 1.25 * rateMax * s).rounded(.up))) : nil
     }
     static let maxReorder: Double = 0.25, reorderHalfLife: TimeInterval = 10
 
@@ -315,7 +316,8 @@ public final class DirectTransport: LinkTransport {
             unsent.append(d); deliver { done(nil) }
         }
         var limit = min(Int(cwnd), Self.maxInflight)
-        if let cap = delayCap() { limit = min(limit, cap) }
+        let cap = delayCap()
+        if let cap { limit = min(limit, cap) }
         // Paced only with more waiting than a window: a bulk transfer's bursts overflow a queue; a screen frame (a
         // window validated to what the screen uses) waited for the bucket, 20 ms more at the p95 at 1 % loss.
         let rate = unsent.count > Int(cwnd) * DirectDatagram.maxPayload ? paceRate : nil, now = Self.now()
@@ -345,7 +347,8 @@ public final class DirectTransport: LinkTransport {
             order += 1
             let seg = Seg(payload, Self.now(), order)
             seg.deliveredAtSend = delivered
-            seg.appLimited = unsent.count == 0 && inflight.count + 1 - lost.count < limit
+            seg.appLimited = (unsent.count == 0 && inflight.count + 1 - lost.count < limit)
+                || (cap.map { inflight.count + 1 - lost.count >= $0 } ?? false)     // held by the delay cap, not the path
             inflight[nextSeg] = seg
             lastDataTx = Self.now()
             transmit(.data, segment: nextSeg, payload: payload)

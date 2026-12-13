@@ -163,7 +163,10 @@ final class DirectStream {
         // A queue: twice the minimum and at least 30 ms over it (jitter alone on a sub-millisecond path read as one).
         if (srtt > 2 * minRtt && srtt - minRtt > CAP_QUEUE) delayCapped = true;
         else if (srtt < 1.5 * minRtt || srtt - minRtt < CAP_QUEUE / 2) delayCapped = false;
-        return delayCapped ? Math.max((int) MIN_WINDOW, (int) Math.ceil(2 * rateMax * Math.max(minRtt, CAP_MIN_RTT))) : 0;
+        // Never under 1.25 x what the path delivers in the current round trip (12-13 17:31, mobile data: srtt swings
+        // 2-5x the minimum with no queue of ours, the cap held 5-12 segments in flight, throughput fell under the
+        // measured rate, the next maximum was lower still: 1 Mbit/s down to 0.13). Capped sends can't lower the maximum.
+        return delayCapped ? Math.max((int) MIN_WINDOW, (int) Math.ceil(Math.max(2 * rateMax * Math.max(minRtt, CAP_MIN_RTT), 1.25 * rateMax * srtt))) : 0;
     }
     private boolean reorderSeen;
     private long reoDecayAt;
@@ -340,7 +343,8 @@ final class DirectStream {
             order++;
             Seg ns = new Seg(p, now(), order);
             ns.deliveredAtSend = delivered;
-            ns.appLimited = unsent.size() == 0 && inflight.size() + 1 - lost.size() < limit;
+            ns.appLimited = (unsent.size() == 0 && inflight.size() + 1 - lost.size() < limit)
+                    || (cap > 0 && inflight.size() + 1 - lost.size() >= cap);      // held by the delay cap, not the path
             inflight.put(nextSeg, ns);
             lastDataTx = now();
             transmit(DATA, nextSeg, p);
