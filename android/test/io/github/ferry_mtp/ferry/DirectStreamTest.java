@@ -116,16 +116,22 @@ public class DirectStreamTest {
         check(p[1].socket().getInputStream().read() == -1, "a read after the end: -1");
 
         // The close is acknowledged (twin of the Mac's test): 300 closes at 10 % loss, every one heard, no hang.
-        int hangs = 0, acked = 0;
+        // A hang is a close never heard. The bound is generous on purpose: the close is resent ~18 times over 1.5 s and the
+        // receiver's socket keeps every copy queued, so a slow answer only means a starved receive thread (12-13: one
+        // "hang" at 3 s with two test runs under full CPU load). Slow ones are counted and printed, not failed.
+        int hangs = 0, acked = 0, slow = 0; long slowest = 0;
         for (int i = 0; i < 300; i++) {
             DirectStream[] c = pair(new DirectStream.Shim(0.1, 0, 0, 1000 + i));
+            long c0 = System.nanoTime();
             c[0].close();
-            if (!waitFor(3000, c[1]::isDead)) hangs++;
+            if (!waitFor(15000, c[1]::isDead)) hangs++;
+            long ms = (System.nanoTime() - c0) / 1_000_000; slowest = Math.max(slowest, ms); if (ms > 3000) slow++;
             waitFor(2000, () -> !c[0].closeState().equals("waiting"));
             if (c[0].closeState().equals("acked")) acked++;
             c[1].close();
         }
         check(hangs == 0, "every close heard by the other side (" + hangs + " hangs of 300)");
+        System.out.println("     DirectStreamTest: closes heard, slowest " + slowest + " ms, " + slow + " over 3 s (load)");
         check(acked >= 297, "the closer saw the ack " + acked + " times of 300");
         // An older peer that never acks: the closer gives up quietly after about 1.5 s.
         DirectStream[] old = pair(null);

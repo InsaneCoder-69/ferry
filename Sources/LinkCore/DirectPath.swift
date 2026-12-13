@@ -258,6 +258,12 @@ public final class DirectPath {
     public var onOther: ((Data, DirectAddress) -> Void)?
 
     private let fd: Int32
+    /// Guards the fd's lifetime: send() runs on any thread (DirectStream's timers), and the reader's cancel handler
+    /// closes the fd on `q`. Without it a send racing close() wrote to a closed fd NUMBER that a new socket had just
+    /// reused; sendto on that fresh, unbound socket bound it implicitly, so its own bind() failed with EINVAL
+    /// (CI: "threw socket(22)" in DirectStreamTests). sendto now runs only while the fd is ours.
+    private final class FdState { let lock = NSLock(); var open = true }
+    private let fdState = FdState()      // its own object: the cancel handler may run after deinit
     private let q = DispatchQueue(label: "ferry.direct")
     private let onQueue = DispatchSpecificKey<Bool>()
     /// Runs f on the queue, inline when already there (so close() works from inside a callback).
@@ -286,6 +292,30 @@ public final class DirectPath {
     /// Binds the socket on all addresses, `port` 0 = any free port.
     public init(role: DirectProbe.Role, port: UInt16 = 0) throws {
         self.role = role
+        let s: Int32, dual: Bool
+        do { (s, dual) = try Self.openSocket(port: port) } catch Failure.socket(EINVAL) where port == 0 {
+            // Belt and braces (the cause, fd reuse after close, is fixed above): one more try with a new socket.
+            linkLog("direct: bind on a new socket failed (EINVAL); trying once more with another socket")
+            (s, dual) = try Self.openSocket(port: port)
+        }
+        localPort = Self.boundPort(s)
+        fd = s
+        dualStack = dual
+        q.setSpecific(key: onQueue, value: true)
+        reader = DispatchSource.makeReadSource(fileDescriptor: s, queue: q)
+        reader.setEventHandler { [weak self] in self?.drain() }
+        let st = fdState
+        reader.setCancelHandler { st.lock.lock(); st.open = false; Darwin.close(s); st.lock.unlock() }
+        reader.resume()
+    }
+
+    private static func boundPort(_ s: Int32) -> UInt16 {
+        var ss = sockaddr_storage(); var sl = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        _ = withUnsafeMutablePointer(to: &ss) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(s, $0, &sl) } }
+        return portOnly(ss)
+    }
+
+    private static func openSocket(port: UInt16) throws -> (Int32, Bool) {
         var s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP)
         var dual = s >= 0
         if dual {
@@ -311,16 +341,7 @@ public final class DirectPath {
         var bufSize: Int32 = 1 << 20                      // a DirectStream window in flight (P3.5 part 2)
         _ = setsockopt(s, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
         _ = setsockopt(s, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
-        var ss = sockaddr_storage(); var sl = socklen_t(MemoryLayout<sockaddr_storage>.size)
-        _ = withUnsafeMutablePointer(to: &ss) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(s, $0, &sl) } }
-        localPort = Self.portOnly(ss)
-        fd = s
-        dualStack = dual
-        q.setSpecific(key: onQueue, value: true)
-        reader = DispatchSource.makeReadSource(fileDescriptor: s, queue: q)
-        reader.setEventHandler { [weak self] in self?.drain() }
-        reader.setCancelHandler { Darwin.close(s) }
-        reader.resume()
+        return (s, dual)
     }
 
     deinit { if !closed { reader.cancel() } }
@@ -359,6 +380,8 @@ public final class DirectPath {
             withUnsafeMutableBytes(of: &ss) { $0.copyBytes(from: withUnsafeBytes(of: &s4) { Data($0) }) }
             len = socklen_t(MemoryLayout<sockaddr_in>.size)
         }
+        fdState.lock.lock(); defer { fdState.lock.unlock() }
+        guard fdState.open else { return false }
         let n = d.withUnsafeBytes { b in
             withUnsafePointer(to: &ss) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, b.baseAddress, d.count, 0, $0, len) } }
         }
