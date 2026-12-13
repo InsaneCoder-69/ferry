@@ -4,9 +4,53 @@ import AppKit
 import FakePhone
 import FerryCore
 import FerryUI
+import FerryLink
+import LinkCore
 import MTPKit
 
 let args = CommandLine.arguments
+
+// `ferry-shots --menu <dir>`: the menu bar icon in each state (PNG, 8× and 1×) and the menu's items per state (text).
+// Offscreen only: no window, no NSApplication run loop.
+if args.count > 1, args[1] == "--menu" {
+    let dir = URL(fileURLWithPath: args.count > 2 ? args[2] : "menu-shots", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    for (name, st) in [("linked", MenuIconState.linked), ("not-linked", .notLinked), ("wired", .wired)] {
+        for scale in [1, 8] {
+            let px = 18 * scale
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            NSColor.white.setFill(); NSRect(x: 0, y: 0, width: px, height: px).fill()
+            MenuIcon.image(state: st).draw(in: NSRect(x: 0, y: 0, width: px, height: px))
+            NSGraphicsContext.restoreGraphicsState()
+            try! rep.representation(using: .png, properties: [:])!.write(to: dir.appendingPathComponent("icon-\(name)@\(scale)x.png"))
+        }
+    }
+    var text = ""
+    let states: [(String, MenuModel.State)] = [
+        ("unpaired", .init(paired: false, linked: false)),
+        ("not connected", .init(paired: true, linked: false, lockOn: true)),
+        ("cable, needs you", .init(paired: true, linked: true, phoneName: "Pixel", battery: "82%", kind: "usb",
+                                   needs: ["Turn on “Ferry: use from Mac” on the phone."], browserName: "Safari", loginOn: true, lockOn: true)),
+        ("far apart", .init(paired: true, linked: true, phoneName: "Pixel", battery: "40%", kind: "relay", relaySet: true)),
+    ]
+    for (name, st) in states {
+        text += "== \(name)\n"
+        for e in MenuModel.entries(st) {
+            switch e.kind {
+            case .separator: text += "  ----\n"
+            case .toggle(let on): text += "  [\(on ? "x" : " ")] \(e.title)\(e.enabled ? "" : "  (grey)")\n"
+            case .more: text += "  \(e.title) ▸\n"
+            default: text += "  \(e.title)\(e.enabled || e.kind == .info ? "" : "  (grey)")\n"
+            }
+        }
+    }
+    try! text.write(to: dir.appendingPathComponent("menu.txt"), atomically: true, encoding: .utf8)
+    print("menu shots in \(dir.path)")
+    exit(0)
+}
 let outDir = URL(fileURLWithPath: args.count > 1 ? args[1] : "shots", isDirectory: true)
 try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 

@@ -99,7 +99,7 @@ final class FileStore: LegacyPairStore {
 
 /// Ferry's Continuity side: the menu-bar item, the phone link and its services.
 /// Owned by Ferry's AppDelegate; runs for as long as Ferry runs.
-public final class LinkController: NSObject, UNUserNotificationCenterDelegate, NSWindowDelegate {
+public final class LinkController: NSObject, UNUserNotificationCenterDelegate, NSWindowDelegate, NSMenuDelegate {
     let openFerryWindow: () -> Void
     public init(openFerryWindow: @escaping () -> Void) { self.openFerryWindow = openFerryWindow }
 
@@ -3378,17 +3378,74 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         NSWorkspace.shared.open(p.url)
     }
 
+    /// The icon, the bar title and the hub. The menu itself is ONE persistent NSMenu, filled when it opens
+    /// (menuNeedsUpdate) and updated in place while it is open: a state change never replaces an open menu.
     func rebuildMenu() {
         if isViewLoadedHub { hub.refresh() }
-        let on = session != nil
-        // E: while the phone's tether carries the Mac's internet, the icon says so (a phone with a cable).
-        let plain = on ? "iphone.radiowaves.left.and.right" : "iphone.slash"
-        let img = ((wiredLine.badge ? NSImage(systemSymbolName: "cable.connector", accessibilityDescription: "Ferry: internet from your phone over the cable") : nil)
-                   ?? NSImage(systemSymbolName: plain, accessibilityDescription: "Ferry"))?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
-        img?.isTemplate = true
-        item.button?.image = img
+        item.button?.image = MenuIcon.image(state: .pick(paired: hasPairedPhone, linked: session != nil, wiredPrimary: wiredLine.badge))
+        item.button?.image?.accessibilityDescription = session == nil ? "Ferry: phone not connected" : wiredLine.badge ? "Ferry: internet from your phone over the cable" : "Ferry"
         updateLiveTitle()
+        if item.menu !== mainMenu { mainMenu.delegate = self; mainMenu.autoenablesItems = false; item.menu = mainMenu }
+        if menuOpen { refreshOpenMenu() }
+    }
+    let mainMenu = NSMenu()
+    private var menuOpen = false
+
+    var menuState: MenuModel.State {
+        let k = session?.transportKind
+        let tether = k == "wifi" && !wired.phoneAddress.isEmpty && session?.peerHost == wired.phoneAddress
+        return MenuModel.State(paired: hasPairedPhone, linked: session != nil, phoneName: phoneName, battery: battery, kind: k, onTether: tether,
+                               needs: needsYou.map(\.text), browserName: lastBrowserId.flatMap { Self.browsers[$0]?.name },
+                               loginOn: SMAppService.mainApp.status == .enabled, lockOn: lockWhenAway, dndOn: phoneFocus,
+                               edgeOn: UniversalControl.enabled, bigOverDataOn: bigOverData, relaySet: relayBase != nil)
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === mainMenu else { return }
+        menu.removeAllItems()
+        for e in MenuModel.entries(menuState) { menu.addItem(menuItem(e)) }
+    }
+    public func menuWillOpen(_ menu: NSMenu) { if menu === mainMenu { menuOpen = true } }
+    public func menuDidClose(_ menu: NSMenu) { if menu === mainMenu { menuOpen = false } }
+
+    /// While open: same entries → titles and states change in place; a different list waits for the next open.
+    private func refreshOpenMenu() {
+        let es = MenuModel.entries(menuState)
+        guard es.map(\.id) == mainMenu.items.map({ $0.identifier?.rawValue ?? "" }) else { return }
+        for (e, i) in zip(es, mainMenu.items) where e.kind != .separator && e.kind != .more {
+            if i.title != e.title { i.title = e.title }
+            i.isEnabled = e.enabled
+            if case .toggle(let on) = e.kind { i.state = on ? .on : .off }
+        }
+    }
+
+    private func menuItem(_ e: MenuModel.Entry) -> NSMenuItem {
+        if e.kind == .separator { let s = NSMenuItem.separator(); s.identifier = .init(e.id); return s }
+        let actions: [String: (Selector, String)] = [
+            "pair": (#selector(pair), ""), "screen": (#selector(openMirror), "p"), "send": (#selector(sendFiles), "o"),
+            "files": (#selector(openFiles), ""), "photos": (#selector(openRecentPhotos), ""), "messages": (#selector(openMessages), ""),
+            "ring": (#selector(ring), "r"), "page": (#selector(openPageOnPhone), ""), "login": (#selector(toggleLoginItem), ""),
+            "lock": (#selector(toggleLock), ""), "dnd": (#selector(togglePhoneFocus), ""), "edge": (#selector(toggleUniversal), ""),
+            "bigdata": (#selector(toggleBigOverData), ""), "open": (#selector(showHub), "0"), "log": (#selector(saveLogForBugReport), ""),
+            "quit": (#selector(NSApplication.terminate(_:)), "q")]
+        let a = actions[e.id]
+        let i = NSMenuItem(title: e.title, action: a?.0, keyEquivalent: a?.1 ?? "")
+        i.identifier = .init(e.id)
+        i.target = e.id == "quit" ? nil : self
+        i.isEnabled = e.enabled
+        switch e.kind {
+        case .toggle(let on): i.state = on ? .on : .off
+        case .needs: i.action = #selector(showHub)        // the hub's Needs you box has the button for it
+        case .more: i.submenu = moreMenu()
+        default: break
+        }
+        if e.id == "bigdata" { i.toolTip = FarGuard.costLine() }
+        return i
+    }
+
+    /// Everything else the old menu had, one level down.
+    private func moreMenu() -> NSMenu {
+        let on = session != nil
         let m = NSMenu()
         let status = on ? "\(phoneName)" + (battery.isEmpty ? "" : " — \(battery)") : (hasPairedPhone ? "Phone not connected" : "No phone paired")
         m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
@@ -3475,7 +3532,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let hint = NSMenuItem(title: "Open This Menu From Anywhere", action: nil, keyEquivalent: "f")
         hint.keyEquivalentModifierMask = [.control, .option]; m.addItem(hint)
         m.addItem(NSMenuItem(title: "Quit Ferry", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        item.menu = m
+        return m
     }
 
     // MARK: notifications

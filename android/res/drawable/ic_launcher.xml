@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ferry's app icon, the same artwork as the Mac's (scripts/make-icon.swift): a teal-to-blue rounded square with two
+     white opposing arrows (copying both ways). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp" android:height="48dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <path android:pathData="M285,88 H739 A185,185 0 0 1 924,273 V727 A185,185 0 0 1 739,912 H285 A185,185 0 0 1 100,727 V273 A185,185 0 0 1 285,88 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="512" android:startY="88" android:endX="512" android:endY="912"
+                android:startColor="#FF21CCBD" android:endColor="#FF266BED"/>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#1FFFFFFF" android:pathData="M100,694 C230,624 380,764 512,694 C644,624 794,764 924,694 V727 A185,185 0 0 1 739,912 H285 A185,185 0 0 1 100,727 Z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M282,364 H622 V428 H282 Z M742,396 L592,288 L592,504 Z M402,572 H742 V636 H402 Z M282,604 L432,496 L432,712 Z"/>
+</vector>
