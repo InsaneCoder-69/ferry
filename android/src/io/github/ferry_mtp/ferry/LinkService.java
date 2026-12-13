@@ -775,7 +775,8 @@ public class LinkService extends Service implements Link.Listener {
     private long relayNextTry, relayWait = 30_000, relayEndedAt;
     /** 12-13 live: when this process started. Right after an update the Mac opens its room within a second or two of
      *  the phone's first try; an 8 s wait missed it by a second and the next try was 30 s away (44 s to link). For the
-     *  first 2 minutes a try waits as long as a woken one, and a missed one is tried again 5 s later. */
+     *  first 2 minutes a missed try is tried again 5 s later. (A 25 s wait was worse, 32 s: the first hello can reach the
+     *  Mac's old relay socket, still in the room until the old session closes, and is never answered.) */
     private static final long PROCESS_START = SystemClock.elapsedRealtime();
     static final long FRESH_MS = 120_000, FRESH_RETRY_MS = 5_000;
     static boolean freshStart(long now, long started) { return now - started < FRESH_MS; }
@@ -816,7 +817,7 @@ public class LinkService extends Service implements Link.Listener {
             // 12-12: woken 7 s before the Mac's room opened, an 8 s wait gave up just as the Mac came (45 s to link).
             // 12-12 live: right after a relay session ended the Mac opens a new room within seconds; an 8 s wait gave
             // up 1 s before it (the relay held our hello for it), then waited 30 s more. Wait as long as when woken.
-            boolean woken = fresh || (pushWokeAt != 0 && now - pushWokeAt < 60_000) || (relayEndedAt != 0 && now - relayEndedAt < 60_000);
+            boolean woken = (pushWokeAt != 0 && now - pushWokeAt < 60_000) || (relayEndedAt != 0 && now - relayEndedAt < 60_000);
             RelaySocket rs = RelaySocket.connect(u, lt, "phone", 8000);
             l.openRelay(rs, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, lt, woken ? 25_000 : 8000);
             { final Link rl = l; rs.onNote = note -> directOffer(rl, rs, note); }      // P3.5: directOffer checks the switch, so turning it on mid-link works
