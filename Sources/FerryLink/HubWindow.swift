@@ -1,32 +1,54 @@
 import AppKit
 import LinkCore
 
-/// A card-style button: icon, title and a one-line explanation. Highlights on hover, dims when unavailable.
+/// A card-style button: icon in a tinted badge, title and a one-line explanation. On macOS 26+ the card is Liquid Glass
+/// (interactive on 27+, so it answers a press the way system controls do); older macOS gets a plain rounded card.
+/// Hover tints the card with the tile's colour; unavailable tiles dim.
 final class HubTile: NSControl {
     private let icon = NSImageView(), title = NSTextField(labelWithString: ""), detail = NSTextField(labelWithString: "")
+    private let badge = NSView(), card: NSView
+    private let tint: NSColor
     private var hovering = false { didSet { updateLook() } }
     override var isEnabled: Bool { didSet { updateLook() } }
 
     init(_ t: String, _ d: String, symbol: String, tint: NSColor, target: AnyObject?, action: Selector) {
+        self.tint = tint
+        if #available(macOS 26, *) {
+            let g = NSGlassEffectView(); g.cornerRadius = 18; g.style = .regular
+            if #available(macOS 27, *) { g.effectIsInteractive = true }
+            card = g
+        } else {
+            card = NSView(); card.wantsLayer = true; card.layer?.cornerRadius = 14; card.layer?.borderWidth = 1
+        }
         super.init(frame: .zero)
         self.target = target; self.action = action
-        wantsLayer = true
-        layer?.cornerRadius = 10
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: t)
-        icon.symbolConfiguration = .init(pointSize: 20, weight: .medium)
+        icon.symbolConfiguration = .init(pointSize: 16, weight: .semibold)
         icon.contentTintColor = tint
+        badge.wantsLayer = true; badge.layer?.cornerRadius = 9
+        icon.translatesAutoresizingMaskIntoConstraints = false; badge.addSubview(icon)
+        NSLayoutConstraint.activate([badge.widthAnchor.constraint(equalToConstant: 32), badge.heightAnchor.constraint(equalToConstant: 32),
+                                     icon.centerXAnchor.constraint(equalTo: badge.centerXAnchor), icon.centerYAnchor.constraint(equalTo: badge.centerYAnchor)])
         title.stringValue = t; title.font = .systemFont(ofSize: 13, weight: .semibold)
         detail.stringValue = d; detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor
         detail.maximumNumberOfLines = 3; detail.lineBreakMode = .byWordWrapping
-        detail.preferredMaxLayoutWidth = 118
+        detail.preferredMaxLayoutWidth = 120
         let text = NSStackView(views: [title, detail]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
-        let s = NSStackView(views: [icon, text]); s.orientation = .vertical; s.alignment = .leading; s.spacing = 8
-        s.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 10)
+        let s = NSStackView(views: [badge, text]); s.orientation = .vertical; s.alignment = .leading; s.spacing = 9
+        s.edgeInsets = NSEdgeInsets(top: 13, left: 13, bottom: 12, right: 10)
         s.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(s)
-        NSLayoutConstraint.activate([s.leadingAnchor.constraint(equalTo: leadingAnchor), s.trailingAnchor.constraint(equalTo: trailingAnchor),
-                                     s.topAnchor.constraint(equalTo: topAnchor), s.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
-                                     widthAnchor.constraint(equalToConstant: 142), heightAnchor.constraint(equalToConstant: 104)])
+        let content = NSView(); content.addSubview(s)
+        NSLayoutConstraint.activate([s.leadingAnchor.constraint(equalTo: content.leadingAnchor), s.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                                     s.topAnchor.constraint(equalTo: content.topAnchor), s.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor)])
+        if #available(macOS 26, *), let g = card as? NSGlassEffectView { g.contentView = content }
+        else { content.translatesAutoresizingMaskIntoConstraints = false; card.addSubview(content)
+            NSLayoutConstraint.activate([content.leadingAnchor.constraint(equalTo: card.leadingAnchor), content.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+                                         content.topAnchor.constraint(equalTo: card.topAnchor), content.bottomAnchor.constraint(equalTo: card.bottomAnchor)]) }
+        card.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(card)
+        NSLayoutConstraint.activate([card.leadingAnchor.constraint(equalTo: leadingAnchor), card.trailingAnchor.constraint(equalTo: trailingAnchor),
+                                     card.topAnchor.constraint(equalTo: topAnchor), card.bottomAnchor.constraint(equalTo: bottomAnchor),
+                                     widthAnchor.constraint(equalToConstant: 142), heightAnchor.constraint(equalToConstant: 112)])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
         setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityLabel(t); setAccessibilityHelp(d)
         // P5.6: VoiceOver reads the tile as one button ("Phone Screen, button, Mirror it; …"), not its three parts.
@@ -35,18 +57,34 @@ final class HubTile: NSControl {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    override func updateLayer() { updateLook() }
+    /// The whole card is one button: clicks on the glass, badge or text all land here.
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        guard !isHidden, let sv = superview else { return nil }
+        return bounds.contains(convert(p, from: sv)) ? self : nil
+    }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateLook() }
     private func updateLook() {
-        let base = NSColor.controlBackgroundColor.blended(withFraction: hovering && isEnabled ? 0.12 : 0, of: .labelColor) ?? .controlBackgroundColor
-        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = base.cgColor; layer?.borderColor = NSColor.separatorColor.cgColor }
-        layer?.borderWidth = 1
+        let on = hovering && isEnabled
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            badge.layer?.backgroundColor = tint.withAlphaComponent(on ? 0.26 : 0.16).cgColor
+            if #available(macOS 26, *), let g = card as? NSGlassEffectView {
+                g.tintColor = on ? tint.withAlphaComponent(0.14) : nil
+            } else {
+                let base = NSColor.controlBackgroundColor.blended(withFraction: on ? 0.10 : 0, of: tint) ?? .controlBackgroundColor
+                card.layer?.backgroundColor = base.cgColor
+                card.layer?.borderColor = (on ? tint.withAlphaComponent(0.5) : NSColor.separatorColor).cgColor
+            }
+        }
         alphaValue = isEnabled ? 1 : 0.45
     }
     override func mouseEntered(with e: NSEvent) { hovering = true }
     override func mouseExited(with e: NSEvent) { hovering = false }
-    override func mouseDown(with e: NSEvent) { guard isEnabled else { return }; layer?.opacity = 0.7 }
+    override func mouseDown(with e: NSEvent) {
+        guard isEnabled else { return }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.08; card.animator().alphaValue = 0.78 }
+    }
     override func mouseUp(with e: NSEvent) {
-        layer?.opacity = 1
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.18; card.animator().alphaValue = 1 }
         guard isEnabled, bounds.contains(convert(e.locationInWindow, from: nil)) else { return }
         sendAction(action, to: target)
     }
@@ -54,6 +92,21 @@ final class HubTile: NSControl {
     /// VoiceOver says "dimmed" for a tile that needs the phone connected.
     override func isAccessibilityEnabled() -> Bool { isEnabled }
     override func accessibilityPerformPress() -> Bool { guard isEnabled else { return false }; sendAction(action, to: target); return true }
+}
+
+/// The window's backdrop: the system's translucent window material with three soft colour washes (blue, green, purple,
+/// Ferry's section colours), so the glass cards above have light to bend. Quieter in light mode.
+private final class AuroraView: NSView {
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func draw(_ r: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let a: CGFloat = dark ? 0.24 : 0.15
+        let w = bounds.width, h = bounds.height
+        for (c, x, y, rad) in [(NSColor.systemBlue, 0.10, 0.92, 0.75), (NSColor.systemGreen, 0.95, 0.55, 0.65), (NSColor.systemPurple, 0.12, 0.06, 0.55)] {
+            let g = NSGradient(colors: [c.withAlphaComponent(a), c.withAlphaComponent(0)])
+            g?.draw(fromCenter: NSPoint(x: w * x, y: h * y), radius: 0, toCenter: NSPoint(x: w * x, y: h * y), radius: max(w, h) * rad, options: [])
+        }
+    }
 }
 
 /// Ferry's main window: the phone's state, every feature grouped by what it does, the automatic features, and recent activity.
@@ -108,23 +161,25 @@ final class HubWindowController: NSWindowController {
             if sel == #selector(LinkController.ring) || sel == #selector(LinkController.sendClipboard) { bleTiles.append(v) }
             return v
         }
+        // Even rows of four; the two device tiles together at the end (12-14: "Pair a Phone" sat under Phone, "Your
+        // Devices" under Internet).
         let see = section("See and control", [
             tile("Phone Screen", "Mirror it; mouse and keyboard work", "iphone.gen3", .systemBlue, #selector(LinkController.openMirror), phone: true),
             tile("Phone Files", "Browse and copy, cable or Wi-Fi", "folder.fill", .systemBlue, #selector(LinkController.openFiles), phone: false),
-            tile("Photos", "The phone's newest photos", "photo.on.rectangle", .systemBlue, #selector(LinkController.openRecentPhotos), phone: true)])
-        let send = section("Send", [
+            tile("Photos", "The phone's newest photos", "photo.on.rectangle", .systemBlue, #selector(LinkController.openRecentPhotos), phone: true),
+            tile("Phone's Page", "Open the phone's web page here", "safari.fill", .systemBlue, #selector(LinkController.openPhonePage), phone: true)])
+        let send = section("Send and talk", [
             tile("Files", "Straight to the phone's Downloads", "doc.fill", .systemGreen, #selector(LinkController.sendFiles), phone: true),
             tile("Clipboard", "Send what you copied", "doc.on.clipboard.fill", .systemGreen, #selector(LinkController.sendClipboard), phone: true),
-            tile("Quick Share", "To any Android phone nearby", "dot.radiowaves.left.and.right", .systemGreen, #selector(LinkController.quickShareSend), phone: false),
-            tile("Messages", "Read and send the phone's texts", "message.fill", .systemGreen, #selector(LinkController.openMessages), phone: true)])
-        let phoneRow = section("Phone", [
-            tile("Contacts", "Call or text from the Mac", "person.crop.circle.fill", .systemOrange, #selector(LinkController.openContacts), phone: true),
+            tile("Messages", "Read and send the phone's texts", "message.fill", .systemGreen, #selector(LinkController.openMessages), phone: true),
+            tile("Contacts", "Call or text from the Mac", "person.crop.circle.fill", .systemGreen, #selector(LinkController.openContacts), phone: true)])
+        let phoneRow = section("Nearby", [
+            tile("Quick Share", "To any Android phone nearby", "dot.radiowaves.left.and.right", .systemOrange, #selector(LinkController.quickShareSend), phone: false),
             tile("Ring", "Find your phone", "bell.and.waves.left.and.right.fill", .systemOrange, #selector(LinkController.ring), phone: true),
-            tile("Phone's Page", "Open the phone's web page here", "safari.fill", .systemOrange, #selector(LinkController.openPhonePage), phone: true),
-            tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemOrange, #selector(LinkController.pair), phone: false)])
-        let netRow = section("Internet", [
-            tile("Hotspot", "Join the phone's hotspot in one click", "personalhotspot", .systemPurple, #selector(LinkController.joinHotspot), phone: false),
-            tile("Wired Internet", "The phone's internet over the cable", "cable.connector", .systemPurple, #selector(LinkController.toggleWired), phone: false),
+            tile("Hotspot", "Join the phone's hotspot in one click", "personalhotspot", .systemOrange, #selector(LinkController.joinHotspot), phone: false),
+            tile("Wired Internet", "The phone's internet over the cable", "cable.connector", .systemOrange, #selector(LinkController.toggleWired), phone: false)])
+        let netRow = section("Your devices", [
+            tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemPurple, #selector(LinkController.pair), phone: false),
             // 12-13 owner: "basic common sense to add pair and unpair": removing a phone was two menus deep.
             tile("Your Devices", "See or remove paired phones and Macs", "iphone.and.arrow.forward", .systemPurple, #selector(LinkController.showDevices), phone: false)])
         // "Share This Mac's Wi-Fi with Phone" stays in the menu only: reading a Wi-Fi password needs the Mac's administrator
@@ -226,7 +281,16 @@ final class HubWindowController: NSWindowController {
                                      stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor), stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
                                      doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)])
         self.stack = stack
-        win.contentView = scroll
+        // Backdrop: the window's own translucent material, colour washes, then the scrolling page with the glass cards.
+        let backdrop = NSVisualEffectView(); backdrop.material = .underWindowBackground; backdrop.blendingMode = .behindWindow; backdrop.state = .followsWindowActiveState
+        let aurora = AuroraView()
+        let root = NSView()
+        for v in [backdrop, aurora, scroll] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(v)
+            NSLayoutConstraint.activate([v.leadingAnchor.constraint(equalTo: root.leadingAnchor), v.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                                         v.topAnchor.constraint(equalTo: root.topAnchor), v.bottomAnchor.constraint(equalTo: root.bottomAnchor)])
+        }
+        win.contentView = root
         refresh()
         fitWindow()
         win.center()

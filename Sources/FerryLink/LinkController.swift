@@ -3075,7 +3075,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 let f = { (a: [Double]) in a.isEmpty ? "window not open" : String(format: "median %.1f ms, max %.1f ms", a.sorted()[a.count / 2], a.max() ?? 0) }
                 linkLog("uitime: menu rebuild \(f(menu)); Ferry window refresh \(f(win))")
             }
-            else if c.hasPrefix("hubsnap:"), let v = (hub.window?.contentView as? NSScrollView)?.documentView ?? hub.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            else if c.hasPrefix("hubsnap:"), let v = (hub.window?.contentView?.subviews.compactMap { $0 as? NSScrollView }.first)?.documentView ?? hub.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                 hub.refresh()
                 v.cacheDisplay(in: v.bounds, to: rep)
                 // Paint the window background under it (a snapshot of a hidden window has none: white text vanished).
@@ -3087,7 +3087,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: String(c.dropFirst(8))))
                 }
             }
-            else if c == "hubgeom", let w = hub.window, let sc = w.contentView as? NSScrollView {        // test: window vs content
+            else if c == "hubgeom", let w = hub.window, let sc = w.contentView?.subviews.compactMap({ $0 as? NSScrollView }).first {        // test: window vs content
                 linkLog("hub: window \(Int(w.frame.height)) content \(Int(sc.contentView.bounds.height)) doc \(Int(sc.documentView?.fittingSize.height ?? 0)) visibleTop \(Int(sc.documentVisibleRect.minY)) inset \(Int(sc.contentInsets.top))")
             }
             else if c.hasPrefix("needsdemo:") { let t = String(c.dropFirst(10)); fastLaneAsk = t.isEmpty ? nil : t }      // test: the hub's "Needs you" box

@@ -67,38 +67,59 @@ public class MainActivity extends Activity {
         if (needsNotifAsk() && LinkService.isPaired(this)) { notifAsked = true; askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1); }
         startForegroundService(new Intent(this, LinkService.class));
 
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
         dp = getResources().getDisplayMetrics().density;
+        int pad = (int) (20 * dp);
         night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        pal = new Pal(night);
         LinearLayout col = new LinearLayout(this); this.col = col;
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(pad, pad * 2, pad, pad);
-        TextView title = new TextView(this); title.setText("Ferry"); title.setTextSize(30); title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); col.addView(title);
-        title.setAccessibilityHeading(true);
+        col.setPadding(pad, (int) (28 * dp), pad, (int) (36 * dp));
 
-        // Connection card: which Mac, and whether it's live.
+        // Header: the name, and one line on what Ferry is.
+        LinearLayout head = new LinearLayout(this); head.setOrientation(LinearLayout.VERTICAL);
+        TextView title = text("Ferry", 34, pal.text, BOLD); title.setLetterSpacing(-0.02f); head.addView(title);
+        title.setAccessibilityHeading(true);
+        head.addView(text("Your phone and your Mac, working as one", 14.5f, pal.text2, REGULAR));
+        col.addView(head);
+
+        // Connection card: which Mac, and whether it's live. Its colours change with the link (heroColors).
         LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); statusCard = card;
-        card.setBackground(rounded(night ? 0xFF22302A : 0xFFE6F2EC)); card.setPadding(pad, pad * 3 / 4, pad, pad * 3 / 4);
-        status = new TextView(this); status.setTextSize(17); card.addView(status);
-        statusDetail = new TextView(this); statusDetail.setTextSize(13); statusDetail.setAlpha(0.75f); card.addView(statusDetail);
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2); cardLp.setMargins(0, pad / 2, 0, 0);
+        heroBg = new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, pal.hero(false));
+        heroBg.setCornerRadius(24 * dp); heroBg.setStroke((int) Math.max(1, dp), pal.stroke);
+        card.setBackground(heroBg); card.setPadding(pad, (int) (18 * dp), pad, (int) (18 * dp));
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.FrameLayout dotBox = new android.widget.FrameLayout(this);
+        halo = circle(pal.green); dot = circle(pal.text3);
+        int ds = (int) (10 * dp);
+        dotBox.addView(halo, new android.widget.FrameLayout.LayoutParams(ds, ds, Gravity.CENTER));
+        dotBox.addView(dot, new android.widget.FrameLayout.LayoutParams(ds, ds, Gravity.CENTER));
+        halo.setAlpha(0f); dotBox.setClipChildren(false); top.setClipChildren(false); card.setClipChildren(false);
+        top.addView(dotBox, new LinearLayout.LayoutParams((int) (22 * dp), (int) (22 * dp)));
+        status = text("", 18, pal.text, MEDIUM);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, -2, 1); sLp.setMarginStart((int) (8 * dp));
+        top.addView(status, sLp);
+        card.addView(top);
+        statusDetail = text("", 13.5f, pal.text2, REGULAR); statusDetail.setLineSpacing(2 * dp, 1f);
+        statusDetail.setPadding((int) (30 * dp), (int) (4 * dp), 0, 0);
+        card.addView(statusDetail);
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2); cardLp.setMargins(0, (int) (20 * dp), 0, 0);
         col.addView(card, cardLp);
         buildTransfers();
         col.addView(xferBox);
 
         col.addView(label("SEND TO YOUR MAC"));
-        col.addView(row(tile("📋", "Clipboard", "What you copied, now on the Mac", v -> startActivity(new Intent(this, ClipActivity.class))),
-                        tile("📄", "Files", "Pick any files to send", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+        col.addView(row(tile(R.drawable.ui_clip, pal.green, "Clipboard", "What you copied, now on the Mac", v -> startActivity(new Intent(this, ClipActivity.class))),
+                        tile(R.drawable.ui_file, pal.green, "Files", "Pick any files to send", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILE))));
-        col.addView(row(tile("🖥", "This screen", "Show it; control it from the Mac", v -> macOpen("screen")),
-                        tile("📡", "Quick Share", "Send to any device nearby", v -> openQuickShare())));
+        col.addView(row(tile(R.drawable.ui_screen, pal.blue, "This screen", "Show it on the Mac and control it there", v -> macOpen("screen")),
+                        tile(R.drawable.ui_share, pal.green, "Quick Share", "Send to any device nearby", v -> openQuickShare())));
         col.addView(label("OPEN ON YOUR MAC"));
-        col.addView(row(tile("💬", "Messages", "Read and send texts on the Mac", v -> macOpen("messages")),
-                        tile("👥", "Contacts", "Call or text anyone from the Mac", v -> macOpen("contacts"))));
-        col.addView(row(tile("🖼", "Photos", "This phone's newest photos on the Mac", v -> macOpen("photos")),
-                        tile("📁", "Phone files", "Browse this phone from the Mac", v -> macOpen("files"))));
+        col.addView(row(tile(R.drawable.ui_chat, pal.blue, "Messages", "Read and send texts on the Mac", v -> macOpen("messages")),
+                        tile(R.drawable.ui_people, pal.orange, "Contacts", "Call or text anyone from the Mac", v -> macOpen("contacts"))));
+        col.addView(row(tile(R.drawable.ui_photo, pal.blue, "Photos", "This phone's newest photos on the Mac", v -> macOpen("photos")),
+                        tile(R.drawable.ui_folder, pal.blue, "Phone files", "Browse this phone from the Mac", v -> macOpen("files"))));
         col.addView(label("ON THIS PHONE"));
-        col.addView(row(tile("🔌", "Wired internet", "Share this phone's internet with the Mac over the USB cable", v -> {
+        col.addView(row(tile(R.drawable.ui_plug, pal.purple, "Wired internet", "Share this phone's internet with the Mac over the cable", v -> {
                             int st = FerryInput.usbTetherState(this);
                             String say = st == -1 ? "Plug this phone into the Mac with a USB cable first."
                                     : st == 1 ? "Wired internet is already on. The Mac is using this phone's internet."
@@ -106,46 +127,80 @@ public class MainActivity extends Activity {
                             if (say != null) android.widget.Toast.makeText(this, say, android.widget.Toast.LENGTH_LONG).show();
                             if (st == 0) FerryInput.usbTether(this, true);
                         }),
-                        tile("📶", "Hotspot", "Turn it on here, or one click on the Mac (Join Phone Hotspot)", v -> startActivity(HotspotHelper.settingsIntent(this)))));
-        col.addView(row(tile("🔗", "Pair a Mac", "Add or switch Mac", v -> pairBox.setVisibility(pairBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE)),
-                        new View(this)));
+                        tile(R.drawable.ui_hotspot, pal.purple, "Hotspot", "Turn it on here, or join it from the Mac in one click", v -> startActivity(HotspotHelper.settingsIntent(this)))));
+        Button pairRow = item(twoLine("Pair a Mac", "Add a Mac, or switch to another"), R.drawable.ui_link, pal.purple, pal.text, true, v -> {
+            boolean open = pairBox.getVisibility() != View.VISIBLE;
+            pairBox.setVisibility(open ? View.VISIBLE : View.GONE);
+            if (open) reveal(pairBox);
+        });
+        pairRow.setContentDescription("Pair a Mac. Add a Mac, or switch to another");
+        col.addView(pairRow, itemLp());
 
+        // Pairing: three short numbered steps, the Macs found on this Wi-Fi, the code, and one clear Pair button.
         pairBox = new LinearLayout(this); pairBox.setOrientation(LinearLayout.VERTICAL);
-        pairBox.addView(label("On the Mac: Ferry → Pair a Phone. Then tap the Mac here and type the 6-digit code."
-                + " Once paired, Android asks " + (needsNotifAsk() ? "to let Ferry show notifications (the link's status and what the Mac sends), then " : "")
-                + "to let it run in the background, so it stays connected while the phone sleeps."));
-        macs = new LinearLayout(this); macs.setOrientation(LinearLayout.VERTICAL); pairBox.addView(macs);
-        host = new EditText(this); host.setHint("Or type the Mac's IP address"); host.setInputType(InputType.TYPE_CLASS_PHONE); pairBox.addView(host);
-        code = new EditText(this); code.setHint("6-digit code"); code.setInputType(InputType.TYPE_CLASS_NUMBER); pairBox.addView(code);
-        pairBox.addView(button("Pair", v -> pair(host.getText().toString().trim())));
+        pairBox.setBackground(card(pal.surface, pal.stroke, 22)); int pp = (int) (18 * dp); pairBox.setPadding(pp, pp, pp, pp);
+        TextView pt = text("Pair with your Mac", 17, pal.text, MEDIUM); pt.setAccessibilityHeading(true); pairBox.addView(pt);
+        pairBox.addView(numbered(1, "On your Mac, open Ferry → Pair a Phone"));
+        pairBox.addView(numbered(2, "Tap your Mac below, or type its IP address"));
+        pairBox.addView(numbered(3, "Type the 6-digit code it shows, then Pair"));
+        macs = new LinearLayout(this); macs.setOrientation(LinearLayout.VERTICAL); macs.setPadding(0, (int) (8 * dp), 0, 0); pairBox.addView(macs);
+        host = field("Or type the Mac's IP address", InputType.TYPE_CLASS_PHONE); pairBox.addView(host, fieldLp());
+        code = field("6-digit code", InputType.TYPE_CLASS_NUMBER); codeStyle(code); pairBox.addView(code, fieldLp());
+        Button pairBtn = primary("Pair", v -> pair(host.getText().toString().trim()));
+        pairBox.addView(pairBtn, fieldLp());
         // Device keyring: no code; the Mac asks its person to confirm with the number shown here.
-        pairBox.addView(label("No code? Tap the Mac, then Join. Click Add on the Mac when both show the same number."));
-        pairBox.addView(button("Join without a code", v -> join(host.getText().toString().trim())));
+        TextView nc = text("No code? Tap your Mac above, then Join. Click Add on the Mac when both show the same number.", 13.5f, pal.text2, REGULAR);
+        nc.setLineSpacing(2 * dp, 1f); nc.setPadding(0, (int) (16 * dp), 0, 0); pairBox.addView(nc);
+        pairBox.addView(secondary("Join without a code", v -> join(host.getText().toString().trim())), fieldLp());
+        TextView after = text("Once paired, Android asks " + (needsNotifAsk() ? "to let Ferry show notifications (the link's status and what the Mac sends), then " : "")
+                + "to let it run in the background, so it stays connected while the phone sleeps.", 12.5f, pal.text3, REGULAR);
+        after.setLineSpacing(2 * dp, 1f); after.setPadding(0, (int) (14 * dp), 0, 0); pairBox.addView(after);
         pairBox.setVisibility(LinkService.isPaired(this) ? View.GONE : View.VISIBLE);
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(-1, -2); pbLp.setMargins(0, (int) (12 * dp), 0, 0);
+        pairBox.setLayoutParams(pbLp);
         // Not paired yet: nothing else here works, so pairing comes first, right under the status card.
         if (LinkService.isPaired(this)) col.addView(pairBox); else col.addView(pairBox, col.indexOfChild(card) + 1);
 
         col.addView(label("FROM THE MAC, NO TAPS NEEDED"));
-        col.addView(label("• Notifications appear on the Mac; reply from there\n• Clipboard and files both ways\n• See and control this screen\n• Incoming calls and texts; one-time codes too once Text messages is allowed\n• Ring this phone; lock the Mac when you walk away\n• Continue on the Mac the page this phone's browser has open\n• Do Not Disturb follows between this phone and the Mac\n• Use this phone from the Mac's keyboard and mouse past the screen's right edge (the Mac's one switch)"));
+        col.addView(autoCard(new String[]{"Notifications appear on the Mac; reply from there", "Clipboard and files both ways",
+                "See and control this screen", "Incoming calls and texts; one-time codes too once Text messages is allowed",
+                "Ring this phone; lock the Mac when you walk away", "Continue on the Mac the page this phone's browser has open",
+                "Do Not Disturb follows between this phone and the Mac",
+                "Use this phone from the Mac's keyboard and mouse past the screen's right edge (the Mac's one switch)"}));
 
-        setupHeader = new Button(this); setupHeader.setAllCaps(false); setupHeader.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        setupHeader.setOnClickListener(v -> { setupOpen = !setupOpen; refresh(); });
-        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(-1, -2); shLp.setMargins(0, pad, 0, 0);
-        col.addView(setupHeader, shLp);
-        setup = new LinearLayout(this); setup.setOrientation(LinearLayout.VERTICAL); col.addView(setup);
-        extrasHeader = new Button(this); extrasHeader.setAllCaps(false); extrasHeader.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        extrasHeader.setAlpha(0.8f);
-        extrasHeader.setOnClickListener(v -> { extrasOpen = !extrasOpen; refresh(); });
-        col.addView(extrasHeader);
-        extras = new LinearLayout(this); extras.setOrientation(LinearLayout.VERTICAL); col.addView(extras);
-        Button lg = button("Share a log for a bug report", v -> shareLog()); lg.setAlpha(0.8f); col.addView(lg);
-        Button fg = button("Forget every Mac (lost or stolen Mac)", v -> confirmForget()); fg.setAlpha(0.8f); col.addView(fg);
+        // What the person still has to do, then the optional extras: one group that moves (refresh) as steps get done.
+        setupGroup = new LinearLayout(this); setupGroup.setOrientation(LinearLayout.VERTICAL);
+        setupGroup.setPadding(0, (int) (20 * dp), 0, 0);
+        setupHeader = item("", 0, 0, pal.text, false, v -> { setupOpen = !setupOpen; refresh(); if (setup.getVisibility() == View.VISIBLE) reveal(setup); });
+        setupHeader.setTypeface(MEDIUM);
+        setupGroup.addView(setupHeader, itemLp());
+        setup = new LinearLayout(this); setup.setOrientation(LinearLayout.VERTICAL); setupGroup.addView(setup);
+        extrasHeader = item("", 0, 0, pal.text2, false, v -> { extrasOpen = !extrasOpen; refresh(); if (extrasOpen) reveal(extras); });
+        setupGroup.addView(extrasHeader, itemLp());
+        extras = new LinearLayout(this); extras.setOrientation(LinearLayout.VERTICAL); setupGroup.addView(extras);
+        col.addView(setupGroup);
+
+        footer = new LinearLayout(this); footer.setOrientation(LinearLayout.VERTICAL);
+        footer.addView(label("MORE"));
+        Button lg = item("Share a log for a bug report", R.drawable.ui_log, pal.text2, pal.text, true, v -> shareLog());
+        footer.addView(lg, itemLp());
+        Button fg = item(twoLine("Forget every Mac", "If a Mac was lost or stolen"), R.drawable.ui_delete, pal.red, pal.red, false, v -> confirmForget());
+        fg.setContentDescription("Forget every Mac, if a Mac was lost or stolen");
+        footer.addView(fg, itemLp());
+        String ver = "";
+        try { ver = " " + getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) { }
+        TextView about = text("Ferry" + ver + "  ·  open source  ·  encrypted end to end", 12, pal.text3, REGULAR);
+        about.setGravity(Gravity.CENTER); about.setPadding(0, (int) (22 * dp), 0, 0); footer.addView(about);
+        col.addView(footer);
 
         ScrollView sv = new ScrollView(this); sv.addView(col); scroll = sv;
+        sv.setBackgroundColor(pal.bg); sv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars.
         if (getActionBar() != null) getActionBar().hide();
         sv.setFitsSystemWindows(true);
         setContentView(sv);
+        styleWindow();
+        if (b == null) enter(col);
 
         handlePairIntent(getIntent());
         showTransfersIfAsked(getIntent());
@@ -235,7 +290,7 @@ public class MainActivity extends Activity {
         if (!on) LinkService.prefs(this).edit().putBoolean("notifBoxSpent", true).apply();
     }
     @Override protected void onPause() { super.onPause(); visible = null; stopDiscover(); pauses++; ticker.removeCallbacks(tick);
-        if (!LinkService.board.busy()) xferWanted = false; }    // "No transfers running" doesn't stay on the main screen
+        if (!LinkService.board.busy()) xferWanted = false; stopPulse(); }    // "No transfers running" doesn't stay on the main screen
 
     /** One tap of a greyed-out setup step: try the switch (Android then shows its block), then App info, then the switch. */
     private View.OnClickListener unblock(Runnable open) {
@@ -281,7 +336,7 @@ public class MainActivity extends Activity {
     void refresh() {
         if (status != null) {
             boolean on = LinkService.status.startsWith("Connected");
-            status.setText((on ? "🟢  " : "⚪️  ") + LinkService.status);
+            status.setText(LinkService.status); heroState(on);
             status.setContentDescription(LinkService.status);            // TalkBack: the words, not the dot's colour name
             statusDetail.setText(on ? "Notifications, clipboard and files sync by themselves."
                     : LinkService.isPaired(this) ? FarGuard.notConnectedDetail(Companion.mine(this) != null) : "Not paired yet: pair with your Mac just below.");
@@ -330,7 +385,7 @@ public class MainActivity extends Activity {
         String presence = LinkService.isPaired(this) ? PresenceState.phoneLine(LinkService.presenceWhy) : null;
         if (presence != null) {
             boolean perm = "permission".equals(LinkService.presenceWhy);
-            into.addView(button("⚠️  " + presence + (perm ? "" : "\nOpen Bluetooth settings"), v -> {
+            into.addView(warn(presence + (perm ? "" : "\nOpen Bluetooth settings"), v -> {
                 try { startActivity(perm ? new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + getPackageName()))
                                           : new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
                 catch (Exception e) { try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (Exception ignored) { } }
@@ -342,7 +397,7 @@ public class MainActivity extends Activity {
             java.util.Calendar nc = java.util.Calendar.getInstance(); nc.setTimeInMillis(nightAt);
             String line = NightCut.phoneLine(android.os.Build.MANUFACTURER, nc.get(java.util.Calendar.HOUR_OF_DAY),
                     nc.get(java.util.Calendar.MINUTE), LinkService.prefs(this).getInt("nightHintMin", 0));
-            into.addView(button("⚠️  " + line + "\nShow me", v -> {
+            into.addView(warn(line + "\nShow me", v -> {
                 try { startActivity(LinkService.nightSettingsIntent(this)); }
                 catch (Exception e) {
                     try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (Exception ignored) { }
@@ -373,9 +428,9 @@ public class MainActivity extends Activity {
         // D10 (owner, 12-11): payment apps won't pay while it is on, so Ferry pauses it by itself then. 12-12 (owner,
         // CMF as a new user): Phone Screen must not ask "Start recording?" every time, and only this switch lets Ferry
         // press Start, so it is a main step again (recommended), not an extra.
-        step(FerryInput.on(), (FerryInput.pausedForPayment(this) ? "Paused for a payment: turn it back on. " : "Recommended: ")
-                + "control this phone from the Mac. Phone Screen starts with no prompts; mouse, keyboard and hotspot work "
-                + "(Accessibility → Ferry: use from Mac). Pauses itself while you pay" + (FerryInput.on() ? "" : r),
+        step(FerryInput.on(), "Control this phone from the Mac\n" + (FerryInput.pausedForPayment(this) ? "Paused for a payment: turn it back on. " : "Recommended. ")
+                + "Phone Screen starts with no prompts; mouse, keyboard and hotspot work. Pauses itself while you pay. "
+                + "(Accessibility → Ferry: use from Mac)" + (FerryInput.on() ? "" : r),
                 restricted && !FerryInput.on() ? unblock(this::openInputSwitch) : v -> openInputSwitch());
         into = extras;
         step(battery, "Stay connected in the background", v ->
@@ -398,7 +453,8 @@ public class MainActivity extends Activity {
             });
         int xOn = 0;
         for (int i = 0; i < extras.getChildCount(); i++) if (!extras.getChildAt(i).isEnabled()) xOn++;
-        extrasHeader.setText("Extras (not needed; features ask when used): " + xOn + " of " + extras.getChildCount() + " on" + (extrasOpen ? "   ▾" : "   ▸"));
+        extrasHeader.setText(twoLine("Extras", "Not needed: features ask when used · " + xOn + " of " + extras.getChildCount() + " on"));
+        extrasHeader.setCompoundDrawablesRelative(icon(R.drawable.ui_tune, pal.text2, 22), null, icon(extrasOpen ? R.drawable.ui_expand : R.drawable.ui_chevron, pal.text3, 20), null);
         extrasHeader.setContentDescription("Extras, not needed; features ask when used. " + xOn + " of " + extras.getChildCount() + " on. "
                 + (extrasOpen ? "Expanded" : "Collapsed"));
         extras.setVisibility(extrasOpen ? View.VISIBLE : View.GONE);
@@ -406,21 +462,23 @@ public class MainActivity extends Activity {
         for (int i = 0; i < setup.getChildCount(); i++) if (!setup.getChildAt(i).isEnabled()) done++;
         int all = setup.getChildCount();
         boolean show = setupOpen || done < all;
-        setupHeader.setText((done == all ? "✅  Setup complete (" : "👉  Needs you: ") + done + " of " + all + (done == all ? ")" : " done") + (show ? "   ▾" : "   ▸"));
+        boolean complete = done == all;
+        setupHeader.setText(complete ? "Setup complete · " + done + " of " + all : "Needs you · " + done + " of " + all + " done");
+        setupHeader.setTextColor(complete ? pal.text : pal.accent);
+        setupHeader.setBackground(pressBg(complete ? card(pal.surface, pal.stroke, 16) : card(Pal.alpha(pal.accent, night ? 0x22 : 0x14), Pal.alpha(pal.accent, 0x40), 16)));
+        setupHeader.setCompoundDrawablesRelative(icon(complete ? R.drawable.ui_done : R.drawable.ui_todo, complete ? pal.green : pal.accent, 22), null,
+                icon(show ? R.drawable.ui_expand : R.drawable.ui_chevron, complete ? pal.text3 : pal.accent, 20), null);
         setupHeader.setContentDescription((done == all ? "Setup complete, " : "Needs you: ") + done + " of " + all + " done. " + (show ? "Expanded" : "Collapsed"));
         setup.setVisibility(show ? View.VISIBLE : View.GONE);
         // Owner's rule: a step only the person can do must be obvious. While any is left it sits right under the
         // connection card; once all are done it moves to the bottom.
-        if (col != null && setupHeader.getParent() == col) {
-            int want = done < all ? (pairBox.getParent() == col && pairBox.getVisibility() == View.VISIBLE && !LinkService.isPaired(this)
-                    ? col.indexOfChild(pairBox) + 1 : 2) : col.getChildCount() - 2;
-            if (col.indexOfChild(setupHeader) != want) {
-                col.removeView(setupHeader); col.removeView(setup); col.removeView(extrasHeader); col.removeView(extras);
-                // Not paired yet: the pairing box stays first, the steps go right under it.
-                int at = pairBox.getParent() == col && pairBox.getVisibility() == View.VISIBLE && !LinkService.isPaired(this)
-                        ? col.indexOfChild(pairBox) + 1 : 2;
-                if (done < all) { col.addView(setupHeader, at); col.addView(setup, at + 1); col.addView(extrasHeader); col.addView(extras); }
-                else { col.addView(setupHeader); col.addView(setup); col.addView(extrasHeader); col.addView(extras); }
+        if (col != null && setupGroup.getParent() == col) {
+            boolean pairFirst = pairBox.getParent() == col && pairBox.getVisibility() == View.VISIBLE && !LinkService.isPaired(this);
+            int at = col.indexOfChild(setupGroup);
+            boolean ok = complete ? at == col.indexOfChild(footer) - 1 : at == (pairFirst ? col.indexOfChild(pairBox) + 1 : 2);
+            if (!ok) {
+                col.removeView(setupGroup);
+                col.addView(setupGroup, complete ? col.indexOfChild(footer) : pairFirst ? col.indexOfChild(pairBox) + 1 : 2);
             }
         }
     }
@@ -430,23 +488,288 @@ public class MainActivity extends Activity {
         g.setColor(color); g.setCornerRadius(14 * dp); return g;
     }
 
-    /** A card: icon, title and a short explanation. */
-    private View tile(String icon, String t, String d, View.OnClickListener l) {
+    /** A card: an icon in a tinted badge, a title and a short explanation. */
+    private View tile(int iconId, int color, String t, String d, View.OnClickListener l) {
         LinearLayout v = new LinearLayout(this); v.setOrientation(LinearLayout.VERTICAL);
-        int p = (int) (14 * dp); v.setPadding(p, p, p, p);
-        // Touch ripple: light on the dark tile, dark on the light one (a white ripple was invisible in light mode).
-        v.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(night ? 0x33FFFFFF : 0x22000000),
-                rounded(night ? 0xFF2C2F33 : 0xFFF0F1F3), null));
-        TextView i = new TextView(this); i.setText(icon); i.setTextSize(24); v.addView(i);
-        // P5.6: TalkBack reads the tile as one button, "Clipboard. What you copied, now on the Mac", not the emoji's name.
+        int p = (int) (16 * dp); v.setPadding(p, p, p, p);
+        v.setBackground(pressBg(card(pal.surface, pal.stroke, 20)));
+        android.widget.ImageView i = new android.widget.ImageView(this);
+        i.setImageDrawable(icon(iconId, color, 22)); i.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        i.setBackground(card(Pal.alpha(color, night ? 0x2B : 0x1C), 0, 12));
+        // P5.6: TalkBack reads the tile as one button, "Clipboard. What you copied, now on the Mac", not the icon.
         i.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int s = (int) (40 * dp); v.addView(i, new LinearLayout.LayoutParams(s, s));
         v.setContentDescription(t + ". " + d);
         asButton(v);
-        TextView a = new TextView(this); a.setText(t); a.setTextSize(16); a.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); a.setPadding(0, (int) (6 * dp), 0, 0); v.addView(a);
-        TextView b = new TextView(this); b.setText(d); b.setTextSize(12.5f); b.setAlpha(0.7f); v.addView(b);
-        v.setClickable(true); v.setOnClickListener(l); v.setMinimumHeight((int) (112 * dp));
+        TextView a = text(t, 15.5f, pal.text, MEDIUM); a.setPadding(0, (int) (12 * dp), 0, 0); v.addView(a);
+        TextView b = text(d, 13, pal.text2, REGULAR); b.setLineSpacing(1.5f * dp, 1f); b.setPadding(0, (int) (3 * dp), 0, 0); v.addView(b);
+        v.setClickable(true); v.setOnClickListener(haptic(l)); v.setMinimumHeight((int) (128 * dp)); pressable(v);
         return v;
     }
+
+    // ---------------------------------------------------------------- look (one palette for light and dark)
+
+    /**
+     * Every colour Ferry's screen uses, set by Ferry itself: the theme's colours and dimmed alphas looked different on
+     * each phone maker's skin, and washed out in dark mode. Section colours match the Mac's Ferry window.
+     */
+    static final class Pal {
+        final int bg, surface, surface2, stroke, text, text2, text3, accent, onAccent, ripple, green, blue, orange, purple, red;
+        final boolean night;
+        Pal(boolean n) {
+            night = n;
+            bg       = n ? 0xFF0B0D12 : 0xFFF3F4F7;
+            surface  = n ? 0xFF151922 : 0xFFFFFFFF;
+            surface2 = n ? 0xFF1C212C : 0xFFF0F2F6;
+            stroke   = n ? 0x17FFFFFF : 0x14101828;
+            text     = n ? 0xFFF2F4F8 : 0xFF11141A;
+            text2    = n ? 0xFFA8B0BE : 0xFF545C6A;
+            text3    = n ? 0xFF7A8394 : 0xFF7B8392;
+            accent   = n ? 0xFF7AB0FF : 0xFF2563EB;
+            onAccent = n ? 0xFF08101F : 0xFFFFFFFF;
+            ripple   = n ? 0x26FFFFFF : 0x1A0B1A3A;
+            green    = n ? 0xFF4ADE9A : 0xFF14A04B;
+            blue     = n ? 0xFF6AAEFF : 0xFF2563EB;
+            orange   = n ? 0xFFFFB25C : 0xFFE26E06;
+            purple   = n ? 0xFFC792FF : 0xFF8B3CE0;
+            red      = n ? 0xFFFF7A7A : 0xFFD42A2A;
+        }
+        /** The connection card: green-teal while linked, quiet grey while not. */
+        int[] hero(boolean on) {
+            if (on) return night ? new int[]{0xFF0E3A2C, 0xFF0D2636} : new int[]{0xFFD9F6E8, 0xFFDDEBFF};
+            return night ? new int[]{0xFF1A1F29, 0xFF141821} : new int[]{0xFFEDF0F5, 0xFFF8F9FB};
+        }
+        static int alpha(int c, int a) { return (c & 0x00FFFFFF) | (a << 24); }
+    }
+
+    private Pal pal;
+    private android.graphics.drawable.GradientDrawable heroBg;
+    private View dot, halo;
+    private LinearLayout setupGroup, footer;
+    private Boolean heroOn;
+    private android.animation.ObjectAnimator pulse;
+    private Button selectedMac;
+    private static final android.graphics.Typeface REGULAR = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL),
+            MEDIUM = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL),
+            BOLD = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD);
+
+    /** Status and navigation bars in the page's own colour, with dark icons on the light page. */
+    private void styleWindow() {
+        getWindow().setStatusBarColor(pal.bg); getWindow().setNavigationBarColor(pal.bg);
+        getWindow().getDecorView().setBackgroundColor(pal.bg);
+        android.view.WindowInsetsController c = getWindow().getInsetsController();
+        int m = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        if (c != null) c.setSystemBarsAppearance(night ? 0 : m, m);
+    }
+
+    private static boolean motion() { return android.animation.ValueAnimator.areAnimatorsEnabled(); }
+
+    /** First open: the page settles in, top to bottom. Off when the person turned animations off. */
+    private void enter(LinearLayout col) {
+        if (!motion()) return;
+        for (int i = 0; i < col.getChildCount(); i++) {
+            View c = col.getChildAt(i);
+            c.setAlpha(0f); c.setTranslationY(18 * dp);
+            c.animate().alpha(1f).translationY(0).setStartDelay(Math.min(i, 9) * 38L).setDuration(460)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(2.2f)).start();
+        }
+    }
+
+    /** Something that just opened fades and slides into place. */
+    private void reveal(View v) {
+        if (!motion()) return;
+        v.setAlpha(0f); v.setTranslationY(-6 * dp);
+        v.animate().alpha(1f).translationY(0).setStartDelay(0).setDuration(240).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+
+    /** Presses sink a little and spring back; a light tick under the finger. */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private void pressable(View v) {
+        v.setOnTouchListener((x, e) -> {
+            if (!x.isEnabled() || !motion()) return false;
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    x.animate().scaleX(0.965f).scaleY(0.965f).setStartDelay(0).setDuration(110).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+                    break;
+                case android.view.MotionEvent.ACTION_UP: case android.view.MotionEvent.ACTION_CANCEL:
+                    x.animate().scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(260).setInterpolator(new android.view.animation.OvershootInterpolator(2.4f)).start();
+                    break;
+            }
+            return false;
+        });
+    }
+
+    private View.OnClickListener haptic(View.OnClickListener l) {
+        return l == null ? null : v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK); l.onClick(v); };
+    }
+
+    private TextView text(String s, float size, int color, android.graphics.Typeface face) {
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color); t.setTypeface(face);
+        return t;
+    }
+
+    private android.graphics.drawable.GradientDrawable card(int fill, int stroke, float radius) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(fill); g.setCornerRadius(radius * dp); if (stroke != 0) g.setStroke((int) Math.max(1, dp), stroke); return g;
+    }
+
+    private android.graphics.drawable.Drawable pressBg(android.graphics.drawable.Drawable base) {
+        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(pal.ripple), base, null);
+    }
+
+    private View circle(int color) {
+        View v = new View(this);
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setShape(android.graphics.drawable.GradientDrawable.OVAL); g.setColor(color); v.setBackground(g);
+        return v;
+    }
+
+    private android.graphics.drawable.Drawable icon(int id, int color, float size) {
+        android.graphics.drawable.Drawable d = getDrawable(id).mutate(); d.setTint(color);
+        int s = (int) (size * dp); d.setBounds(0, 0, s, s); return d;
+    }
+
+    /** "Title" over a smaller, quieter second line, in one button. */
+    private CharSequence twoLine(String title, String sub) {
+        android.text.SpannableString s = new android.text.SpannableString(title + "\n" + sub);
+        int a = title.length() + 1;
+        s.setSpan(new android.text.style.RelativeSizeSpan(0.86f), a, s.length(), 0);
+        s.setSpan(new android.text.style.ForegroundColorSpan(pal.text2), a, s.length(), 0);
+        return s;
+    }
+
+    /** A full-width row: icon, text, and a chevron when it opens something. */
+    private Button item(CharSequence s, int iconId, int iconColor, int textColor, boolean chevron, View.OnClickListener l) {
+        Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextSize(15); b.setTextColor(textColor); b.setTypeface(REGULAR);
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); b.setStateListAnimator(null);
+        b.setBackground(pressBg(card(pal.surface, pal.stroke, 16)));
+        int h = (int) (16 * dp), v = (int) (14 * dp); b.setPadding(h, v, h, v);
+        b.setMinHeight((int) (56 * dp)); b.setMinimumHeight((int) (56 * dp)); b.setLineSpacing(2 * dp, 1f);
+        b.setCompoundDrawablePadding((int) (14 * dp));
+        b.setCompoundDrawablesRelative(iconId == 0 ? null : icon(iconId, iconColor, 22), null, chevron ? icon(R.drawable.ui_chevron, pal.text3, 20) : null, null);
+        b.setOnClickListener(haptic(l)); pressable(b); b.setLayoutParams(itemLp());
+        return b;
+    }
+
+    private LinearLayout.LayoutParams itemLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, (int) (5 * dp), 0, (int) (5 * dp)); return lp;
+    }
+
+    private LinearLayout.LayoutParams fieldLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, (int) (10 * dp), 0, 0); return lp;
+    }
+
+    /** The one main action of a section: filled with the accent colour. */
+    private Button primary(String s, View.OnClickListener l) {
+        Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextSize(16); b.setTypeface(MEDIUM);
+        b.setTextColor(pal.onAccent); b.setStateListAnimator(null); b.setGravity(Gravity.CENTER);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF), card(pal.accent, 0, 14), null));
+        b.setMinHeight((int) (52 * dp)); b.setMinimumHeight((int) (52 * dp));
+        b.setOnClickListener(haptic(l)); pressable(b); return b;
+    }
+
+    /** A second choice next to a primary one: tinted, not filled. */
+    private Button secondary(String s, View.OnClickListener l) {
+        Button b = primary(s, l); b.setTextColor(pal.accent);
+        b.setBackground(pressBg(card(Pal.alpha(pal.accent, night ? 0x24 : 0x16), 0, 14)));
+        return b;
+    }
+
+    /** A small text-only action (Cancel on a transfer). */
+    private Button textButton(String s, int color, View.OnClickListener l) {
+        Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setTextSize(14); b.setTypeface(MEDIUM); b.setTextColor(color);
+        b.setStateListAnimator(null); b.setBackground(pressBg(card(0x00000000, 0, 10)));
+        int h = (int) (12 * dp); b.setPadding(h, 0, h, 0); b.setMinHeight((int) (44 * dp)); b.setMinimumHeight((int) (44 * dp)); b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setOnClickListener(haptic(l)); return b;
+    }
+
+    /** Something only the person can fix (walk-away lock off, night cut-off): amber, at the top of the steps. */
+    private Button warn(String s, View.OnClickListener l) {
+        Button b = item(s, R.drawable.ui_warn, pal.orange, pal.text, l != null, l);
+        b.setBackground(pressBg(card(Pal.alpha(pal.orange, night ? 0x1F : 0x17), Pal.alpha(pal.orange, 0x40), 16)));
+        return b;
+    }
+
+    /** A text box: filled, rounded, and outlined in the accent colour while typing in it. */
+    private EditText field(String hint, int type) {
+        EditText e = new EditText(this); e.setHint(hint); e.setInputType(type); e.setTextSize(16);
+        e.setTextColor(pal.text); e.setHintTextColor(pal.text3); e.setTypeface(REGULAR); e.setSingleLine(true);
+        android.graphics.drawable.Drawable idle = card(pal.surface2, pal.stroke, 14), on = card(pal.surface2, 0, 14);
+        ((android.graphics.drawable.GradientDrawable) on).setStroke((int) (2 * dp), pal.accent);
+        e.setBackground(idle); int h = (int) (16 * dp); e.setPadding(h, (int) (15 * dp), h, (int) (15 * dp));
+        e.setOnFocusChangeListener((v, f) -> v.setBackground(f ? on : idle));
+        return e;
+    }
+
+    /** The code box: big, spaced digits once typing starts; six at most. */
+    private void codeStyle(EditText e) {
+        e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        e.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            public void afterTextChanged(android.text.Editable s) {
+                boolean any = s.length() > 0;
+                e.setLetterSpacing(any ? 0.42f : 0f); e.setTextSize(any ? 22 : 16); e.setTypeface(any ? MEDIUM : REGULAR);
+            }
+        });
+    }
+
+    /** A numbered step: the number in a small accent circle, then the words. */
+    private View numbered(int n, String s) {
+        LinearLayout r = new LinearLayout(this); r.setGravity(Gravity.CENTER_VERTICAL); r.setPadding(0, (int) (10 * dp), 0, 0);
+        TextView num = text(String.valueOf(n), 12.5f, pal.accent, MEDIUM); num.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setShape(android.graphics.drawable.GradientDrawable.OVAL); g.setColor(Pal.alpha(pal.accent, night ? 0x2E : 0x1C)); num.setBackground(g);
+        num.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int s22 = (int) (24 * dp); r.addView(num, new LinearLayout.LayoutParams(s22, s22));
+        TextView t = text(s, 14.5f, pal.text, REGULAR); t.setPadding((int) (12 * dp), 0, 0, 0);
+        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        r.setContentDescription("Step " + n + ": " + s);
+        return r;
+    }
+
+    /** What works from the Mac without a tap here: a quiet card with a green check per line. */
+    private View autoCard(String[] lines) {
+        LinearLayout c = new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(card(pal.surface, pal.stroke, 20)); int p = (int) (16 * dp); c.setPadding(p, (int) (6 * dp), p, (int) (14 * dp));
+        for (String s : lines) {
+            TextView t = text(s, 14, pal.text2, REGULAR); t.setLineSpacing(2 * dp, 1f);
+            t.setCompoundDrawablesRelative(icon(R.drawable.ui_check, pal.green, 18), null, null, null);
+            t.setCompoundDrawablePadding((int) (12 * dp)); t.setPadding(0, (int) (10 * dp), 0, 0);
+            c.addView(t);
+        }
+        return c;
+    }
+
+    /** Linked: green dot with a slow ripple and the green card; not linked: grey. Colours cross-fade on a change. */
+    private void heroState(boolean on) {
+        if (heroBg == null) return;
+        ((android.graphics.drawable.GradientDrawable) dot.getBackground()).setColor(on ? pal.green : pal.text3);
+        if (heroOn == null || !motion()) heroBg.setColors(pal.hero(on));
+        else if (heroOn != on) {
+            int[] from = pal.hero(heroOn), to = pal.hero(on);
+            android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(0f, 1f); a.setDuration(520);
+            android.animation.ArgbEvaluator ev = new android.animation.ArgbEvaluator();
+            a.addUpdateListener(x -> { float f = (float) x.getAnimatedValue();
+                heroBg.setColors(new int[]{(int) ev.evaluate(f, from[0], to[0]), (int) ev.evaluate(f, from[1], to[1])}); });
+            a.start();
+        }
+        heroBg.setStroke((int) Math.max(1, dp), on ? Pal.alpha(pal.green, night ? 0x38 : 0x40) : pal.stroke);
+        heroOn = on;
+        if (on && visible == this && motion()) {
+            if (pulse == null) {
+                pulse = android.animation.ObjectAnimator.ofPropertyValuesHolder(halo,
+                        android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 2.8f),
+                        android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 2.8f),
+                        android.animation.PropertyValuesHolder.ofFloat(View.ALPHA, 0.55f, 0f));
+                pulse.setDuration(1900); pulse.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+                pulse.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            }
+            if (!pulse.isStarted()) pulse.start();
+        } else stopPulse();
+    }
+
+    private void stopPulse() { if (pulse != null) pulse.cancel(); if (halo != null) halo.setAlpha(0f); }
 
     /** TalkBack says "button" for a clickable card, as for a real Button. */
     private static void asButton(View v) {
@@ -500,7 +823,9 @@ public class MainActivity extends Activity {
     private Button extrasHeader;
     private boolean extrasOpen;
     private void step(boolean done, String text, View.OnClickListener grant) {
-        Button b = button((done ? "✓  " : "○  ") + text, done ? null : grant);
+        int nl = text.indexOf('\n');      // "Title\nmore": the title, then the rest smaller and quieter
+        CharSequence shown = nl > 0 ? twoLine(text.substring(0, nl), text.substring(nl + 1)) : text;
+        Button b = item(shown, done ? R.drawable.ui_done : R.drawable.ui_todo, done ? pal.green : pal.accent, done ? pal.text2 : pal.text, !done, done ? null : grant);
         b.setContentDescription((done ? "Done: " : "To do: ") + text);     // not "check mark" / "white circle"
         b.setEnabled(!done); into.addView(b);
     }
@@ -607,7 +932,7 @@ public class MainActivity extends Activity {
                     public void onServiceResolved(NsdServiceInfo s) {
                         String name = s.getServiceName(), addr = s.getHost().getHostAddress();
                         runOnUiThread(() -> { if (found.put(name, addr) == null) {
-                            Button b = button("💻 " + name, v -> { host.setText(addr); code.requestFocus(); });
+                            Button b = item(name, R.drawable.ui_mac, pal.blue, pal.text, false, v -> { host.setText(addr); code.requestFocus(); pickMac((Button) v); });
                             b.setContentDescription("Mac: " + name); macs.addView(b);
                         } });
                     }
@@ -622,16 +947,27 @@ public class MainActivity extends Activity {
         nsd.discoverServices("_ferrylink._tcp", NsdManager.PROTOCOL_DNS_SD, discovery);
     }
 
+    /** The Mac tapped in the list: outlined and ticked, so it's clear which one the code goes to. */
+    private void pickMac(Button b) {
+        if (selectedMac != null) { selectedMac.setBackground(pressBg(card(pal.surface, pal.stroke, 16)));
+            selectedMac.setCompoundDrawablesRelative(icon(R.drawable.ui_mac, pal.blue, 22), null, null, null); }
+        android.graphics.drawable.GradientDrawable g = card(Pal.alpha(pal.accent, night ? 0x1C : 0x10), 0, 16); g.setStroke((int) (2 * dp), pal.accent);
+        b.setBackground(pressBg(g)); b.setCompoundDrawablesRelative(icon(R.drawable.ui_mac, pal.blue, 22), null, icon(R.drawable.ui_check, pal.accent, 20), null);
+        selectedMac = b;
+    }
+
     private void stopDiscover() {
         if (discovery != null) try { getSystemService(NsdManager.class).stopServiceDiscovery(discovery); } catch (Exception ignored) { }
         discovery = null;
     }
 
     private TextView label(String s) {
-        TextView t = new TextView(this); t.setText(s); t.setPadding(0, (int) (18 * dp), 0, (int) (6 * dp));
-        t.setTextSize(s.equals(s.toUpperCase()) ? 12 : 14); t.setAlpha(s.equals(s.toUpperCase()) ? 0.6f : 0.85f);
-        if (s.equals(s.toUpperCase())) {
-            t.setLetterSpacing(0.08f);
+        boolean head = s.equals(s.toUpperCase());
+        TextView t = text(s, head ? 12.5f : 14, head ? pal.text3 : pal.text2, head ? MEDIUM : REGULAR);
+        t.setPadding((int) ((head ? 4 : 0) * dp), (int) ((head ? 28 : 10) * dp), 0, (int) ((head ? 10 : 6) * dp));
+        t.setLineSpacing(2 * dp, 1f);
+        if (head) {
+            t.setLetterSpacing(0.1f);
             // A section title: TalkBack can jump between headings, and reads it in normal case, not letter by letter.
             t.setAccessibilityHeading(true);
             t.setContentDescription(s.substring(0, 1) + s.substring(1).toLowerCase());
@@ -713,7 +1049,7 @@ public class MainActivity extends Activity {
         xferRows = new LinearLayout(this); xferRows.setOrientation(LinearLayout.VERTICAL); xferBox.addView(xferRows);
         xferEmpty = label("No transfers running. Files sent either way show here while they move.");
         xferBox.addView(xferEmpty);
-        xferCancelAll = button("Cancel all transfers", v -> {
+        xferCancelAll = textButton("Cancel all transfers", pal.red, v -> {
             LinkService s = LinkService.instance;
             if (s == null) { Toast.makeText(this, "Ferry isn't running", Toast.LENGTH_SHORT).show(); return; }
             s.cancelAllTransfers();
@@ -758,31 +1094,35 @@ public class MainActivity extends Activity {
     private View[] transferRow(Transfers.Item it) {
         int p = (int) (12 * dp);
         LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(night ? 0xFF2C2F33 : 0xFFF0F1F3)); card.setPadding(p, p, p, p / 2);
-        TextView title = new TextView(this); title.setTextSize(15); title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        card.setBackground(card(pal.surface, pal.stroke, 18)); card.setPadding((int) (16 * dp), p, (int) (8 * dp), p / 2);
+        TextView title = text("", 15, pal.text, MEDIUM);
         title.setText((it.toMac ? "↑  To your Mac: " : "↓  From your Mac: ") + it.name);
         title.setSingleLine(true); title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         title.setContentDescription((it.toMac ? "Sending to your Mac: " : "Receiving from your Mac: ") + it.name);
         card.addView(title);
-        TextView detail = new TextView(this); detail.setTextSize(13); detail.setAlpha(0.75f); card.addView(detail);
+        TextView detail = text("", 13, pal.text2, REGULAR); detail.setPadding(0, (int) (2 * dp), 0, 0); card.addView(detail);
         android.widget.ProgressBar bar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(100); card.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        bar.setMax(100); bar.setProgressTintList(android.content.res.ColorStateList.valueOf(pal.accent));
+        bar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(pal.accent));
+        bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(pal.surface2));
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, -2); bl.setMargins(0, (int) (8 * dp), (int) (8 * dp), 0);
+        card.addView(bar, bl);
         String key = it.key;
-        Button cancel = button("Cancel", v -> {
+        Button cancel = textButton("Cancel", pal.red, v -> {
             LinkService s = LinkService.instance;
             if (s == null) { Toast.makeText(this, "Ferry isn't running", Toast.LENGTH_SHORT).show(); return; }
             v.setEnabled(false);
             s.cancelTransfer(key);
         });
         cancel.setContentDescription("Cancel " + it.name);
-        card.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-2, -2); cl.gravity = Gravity.END;
+        card.addView(cancel, cl);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.setMargins(0, (int) (5 * dp), 0, (int) (5 * dp));
         card.setLayoutParams(lp);
         return new View[]{card, title, detail, bar};
     }
 
     private Button button(String s, View.OnClickListener l) {
-        Button b = new Button(this); b.setText(s); b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); b.setAllCaps(false);
-        b.setOnClickListener(l); return b;
+        return item(s, 0, 0, pal.text, false, l);
     }
 }
