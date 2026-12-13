@@ -939,6 +939,7 @@ cableAfterUpdateTests()   // after an update over the cable: reopen, re-plug onl
 farGuardTests()       // P3.4/P3.5: Phone Screen and big files: local, direct with the opt-in, never relay (FarGuardTests.swift)
 transferCancelTests()  // file_cancel: stop a link transfer from either device (TransferCancelTests.swift)
 videoNalTests()       // 12-13 Phone Screen in H.265: NAL types, codec from the header, real decode (VideoNalTests.swift)
+pointerFeelTests()  // 12-13 trackpad on the phone: macOS scrolling and momentum, Android's speed-up undone (PointerFeelTests.swift)
 
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

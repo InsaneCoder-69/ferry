@@ -74,8 +74,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     private var lastKeyAsk = Date.distantPast
     private var phoneState = "Connecting…"
     private var touching = false
-    private var scrollPoint: CGPoint?
-    private var scrollStart: CGPoint = .zero
+    /// Two-finger scrolling's finger on the phone, in view points (y down); see ScrollFinger.
+    private var scrollFinger = ScrollFinger(start: .init(minX: 0, minY: 0, maxX: 0, maxY: 0), travel: .init(minX: 0, minY: 0, maxX: 0, maxY: 0))
     private var scrollEnd: Timer?
     private var keysDown: [UInt8] = []
     private var hidTimer: Timer?
@@ -593,42 +593,48 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// Two fingers on the trackpad move one finger on the phone, 1:1, exactly like a real finger: it goes down where
-    /// the gesture starts and lifts when your fingers leave the trackpad. macOS momentum is ignored, since Android
-    /// flings by itself from the finger's speed at lift. Mouse wheels (no phases) make short drags.
+    /// Two fingers on the trackpad move one finger on the phone, 1:1 in view points, the way macOS scrolls: its precise
+    /// deltas, its scroll-direction setting and its momentum (ScrollFinger, LinkCore/PointerFeel.swift). 12-13 (owner: "it
+    /// does not work the way our trackpad has been curated"): momentum was dropped for Android's own fling, the finger
+    /// went the natural way whatever the Mac's setting, and a long scroll stopped at the window's edge. Mouse wheels (no
+    /// phases) make short drags.
     func scroll(_ e: NSEvent) {
         guard !touching else { return }
-        if e.momentumPhase != [] { return }
         let b = view.bounds
         guard b.width > 0, b.height > 0 else { return }
-        let wheel = !e.hasPreciseScrollingDeltas
-        var dx = e.scrollingDeltaX, dy = e.scrollingDeltaY
-        if wheel { dx *= b.height * 0.03; dy *= b.height * 0.03 }
-        if e.phase.contains(.ended) || e.phase.contains(.cancelled) { endScroll(); return }
-        if scrollPoint == nil || e.phase.contains(.began) {
-            if scrollPoint != nil { endScroll() }
-            let p = view.convert(e.locationInWindow, from: nil)
-            scrollStart = p; scrollPoint = p
-            touch(true, phonePoint(p))
-        }
-        guard var p = scrollPoint else { return }
-        // The finger follows the fingers on the trackpad whatever the Mac's scroll direction setting (natural: as is).
-        let finger: CGFloat = e.isDirectionInvertedFromDevice || wheel ? 1 : -1
-        p.x = max(1, min(b.width - 1, p.x + finger * dx))
-        p.y = max(1, min(b.height - 1, p.y - finger * dy))      // view y grows upwards
-        scrollPoint = p
-        touch(true, phonePoint(p), move: true)
-        scrollEnd?.invalidate()
-        // Safety lift if the trackpad never reports the end (and the end of each mouse-wheel burst).
-        scrollEnd = Timer.scheduledTimer(withTimeInterval: wheel ? 0.12 : 0.4, repeats: false) { [weak self] _ in self?.endScroll() }
+        let precise = e.hasPreciseScrollingDeltas
+        var dx = Double(e.scrollingDeltaX), dy = Double(e.scrollingDeltaY)
+        if !precise { dx *= b.height * 0.03; dy *= b.height * 0.03 }
+        // A finger is put down clear of the phone's edge gestures (Back from the sides, the shade, Home), and may travel
+        // almost to the edges.
+        scrollFinger.start = .init(minX: b.width * 0.04, minY: b.height * 0.06, maxX: b.width * 0.96, maxY: b.height * 0.94)
+        scrollFinger.travel = .init(minX: 1, minY: 1, maxX: b.width - 1, maxY: b.height - 1)
+        let p = view.convert(e.locationInWindow, from: nil)
+        let acts = scrollFinger.event(phase: .init(e.phase), momentum: .init(e.momentumPhase), dx: dx, dy: dy, precise: precise,
+                                      anchor: (Double(p.x), Double(b.height - p.y)), now: CACurrentMediaTime())
+        play(acts)
     }
 
-    private func endScroll() {
+    /// The finger's moves onto the phone (view points, y down → the picture → the phone), and the next timer.
+    private func play(_ acts: [ScrollFinger.Act]) {
+        let hgt = Double(view.bounds.height)
+        for a in acts {
+            switch a {
+            case let .down(x, y): touch(true, phonePoint(CGPoint(x: x, y: hgt - y)))
+            case let .move(x, y): touch(true, phonePoint(CGPoint(x: x, y: hgt - y)), move: true)
+            case let .up(x, y): touch(false, phonePoint(CGPoint(x: x, y: hgt - y)))
+            }
+        }
         scrollEnd?.invalidate(); scrollEnd = nil
-        guard let p = scrollPoint else { return }
-        scrollPoint = nil
-        touch(false, phonePoint(p))
+        if let d = scrollFinger.deadline {
+            scrollEnd = Timer.scheduledTimer(withTimeInterval: max(0, d - CACurrentMediaTime()), repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.play(self.scrollFinger.tick(now: CACurrentMediaTime()))
+            }
+        }
     }
+
+    private func endScroll() { play(scrollFinger.cancel()) }
 
     func key(_ e: NSEvent, down: Bool) {
         if e.type == .flagsChanged { sendKeys(e.modifierFlags); return }
@@ -662,6 +668,15 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
         send(["t": "mirror_stop"])
         linkLog("mirror: window closed (shown \(framesShown), dropped \(framesDropped))")
         onClosed()
+    }
+}
+
+extension ScrollFinger.Phase {
+    /// AppKit's gesture phase (a bit set) → the one phase it says.
+    init(_ p: NSEvent.Phase) {
+        if p.contains(.ended) { self = .ended } else if p.contains(.cancelled) { self = .cancelled }
+        else if p.contains(.mayBegin) { self = .mayBegin } else if p.contains(.began) { self = .began }
+        else if p.contains(.changed) { self = .changed } else if p.contains(.stationary) { self = .stationary } else { self = .none }
     }
 }
 
