@@ -489,19 +489,23 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - 3.4: cable overnight. 3.13: 8 cable mid-read cuts, relink ≤ 2 s. 3.26: File transfer picked during the cable link →
   Phone Files falls back to the link. Fast lane: 1 GB to the phone, hash identical. 3.9: cut loop for an hour, no decrypt error.
 - If drops continue on the new cable, it is no longer "the cable": open a Ferry bug with the port logs.
-- 12-13 09:32–09:43 IST, realme 0.4.194 on the USB-C cable, owner present: ✅ fast lane 1 GB to the phone in 71 s
-  (14 MB/s), read back 24 MB/s, sha256 identical (test file deleted both sides). ✅ 5 unplug/replug cuts and 2 File
+- 12-13 09:32–09:43 IST, realme 0.4.194 on the USB-C cable, owner present: ⚠️ "fast lane 1 GB in 71 s (14 MB/s)"
+  was WRONG: the phone was locked, the lane fell back and the copy went over the cable link. Read back 24 MB/s,
+  sha256 identical (test file deleted both sides). ✅ 5 unplug/replug cuts and 2 File
   transfer picks: Wi-Fi took over within 1 s every time, no session lost; File transfer kept until unplug.
   ❌ cable back after a replug or after leaving File transfer: 4–14 s (bar ≤ 2 s). Causes in the log: the Mac polls
   USB every 5 s, then waits 2–7 s before the accessory switch, once "Failed to create IOUSBHostInterface". Fix in
   progress (IOKit matching notifications, cut the waits). Mode-change loop (10) and Wired Internet hour not run.
 - **Rules for copies on the cable (owner's spec, 12-13; built in the lab, not yet tested on a device):**
-  - **A. The person picked File transfer.**
-    - Ferry's copies use that file mode: Mac→phone sends of any size, and Phone Files copies. The rest runs on Wi-Fi.
-    - The cable link comes back once nothing has been copied for 5 s (`FilePickHold`).
-    - **Decision (Claude): a pick Ferry never copies on** is taken to be for Finder, Android File Transfer or Image Capture.
-      - It is held for 2 min from the pick, and for as long as another app holds the phone's file mode, then the cable link comes back after 5 s quiet.
-      - Unplugging, or the phone leaving file mode itself, ends it at once, as before.
+  - **A. The person picked File transfer.** (as built 12-13, `CablePick`; replaces the 2-min `FilePickHold`)
+    - Android carries the cable link (accessory) OR File transfer (MTP), never both: while the pick holds, Ferry's
+      link runs over Wi-Fi/relay, and Ferry's copies use the file mode (Mac→phone sends of any size, Phone Files).
+    - The pick holds until unplug (absent ≥ 3 s; shorter gaps are re-enumeration) or the phone leaves File transfer
+      (Charging etc.). It survives a Mac relaunch (`usbUserPick`). **Owner decision pending:** hold vs return to the
+      cable link after copies.
+    - realme: "Charging" is file mode with data locked (USB broadcast `mtp` without `unlocked`), so the phone counts
+      File transfer only with `unlocked` (0.4.199). The Mac infers a pick from the cable only with no link up.
+    - A copy cut by the pick goes on over File transfer (resend waits 2.5 s for the pick message).
   - **B. Plugged in, no pick.** Everything runs on the cable link, files included. One exception, unchanged: files of 300 MB and up use the fast lane when the phone shares a Wi-Fi with the Mac.
   - **C. Wired Internet on.** The link runs over the tether.
     - With no session, the Mac wakes the phone on its tether address.
@@ -511,6 +515,14 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
     - It has a "Use the faster lane" button. That moves the copy to the phone's file mode, and the status says other features pause.
     - The cable link comes back when the copy ends or fails. It uses the fast lane's own path (`usb_files`); there is no new phone prompt.
   - **E. Wired Internet status.** While the tether is the Mac's primary route (State:/Network/Global/IPv4 PrimaryInterface equals the tether's utun), the menu bar icon becomes a cable and the menu says "Internet: from your phone over the cable". It is checked every 5 s and clears when the tether stops.
+- 12-13 13:45–14:57 IST, own runs (sendfile hook, 1 GB test file, realme 0.4.199/0.4.200, owner present):
+  - ✅ fast lane 1 GB in 26 s (41.3 / 40.8 / 40.5 MB/s, 3 runs) vs cable link 15.5 MB/s. realme runs USB 2.0 here.
+  - Fixed on the way: update APK took the File transfer route into Download (never installed); a name already in
+    Download sent the whole copy over the cable link; 3 resets in 1 s while leaving the link put realme back in
+    Charging; the lane gave up 1 s before realme unlocked storage; an unpicked USB pop-up was left open.
+  - ❌ open: twice file mode said "unlocked" but the Mac's MTP session listed no storage for 15–29 s (14:37, 14:44);
+    once the phone's helper didn't find "File transfer" in realme's "Use USB for" pop-up for 20 s. Logging added
+    (0.4.200 + 9015980); not yet reproduced with it. 14:42–14:51 results void: two test loops overlapped (my error).
 - 12-12 22:16 (0.4.187, eb63d60): after a phone update over the cable the Mac reopens the cable instead of
   re-plugging: ✅ cable back in 1 s ("back after the update without a re-plug"; was 12 s on Wi-Fi every update).
 - 12-12 17:59 (old cable, after the close-handler fix 9877f1a that re-enabled the Wi-Fi wake on a cable drop):
