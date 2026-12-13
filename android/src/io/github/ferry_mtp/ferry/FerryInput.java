@@ -450,6 +450,7 @@ public class FerryInput extends AccessibilityService {
         if (!opened) return false;
         expectUsbFilesUntil = SystemClock.uptimeMillis() + 20_000;
         usbShadeTapped = false;
+        usbChoiceOpenedAt = SystemClock.elapsedRealtime(); usbSettleNoted = false;
         if (instance != null) { instance.usbLooks = 0; instance.h.postDelayed(instance.usbFilesTick, 300); }
         if (instance != null) { instance.h.removeCallbacks(instance.closeUsbChoice); instance.h.postDelayed(instance.closeUsbChoice, 21_000); }
         if (!canTapUsbFiles()) {
@@ -464,7 +465,8 @@ public class FerryInput extends AccessibilityService {
 
     private static String usbFilesLabel = "File transfer";
     private static String usbNoteTitle = "";
-    private static boolean usbShadeTapped;
+    private static boolean usbShadeTapped, usbSettleNoted;
+    private static long usbChoiceOpenedAt;
     /** Letters and digits only, lower case: "File transfer / Android Auto" with any slash or space Android uses. */
     private static String norm(CharSequence x) {
         StringBuilder b = new StringBuilder();
@@ -563,8 +565,19 @@ public class FerryInput extends AccessibilityService {
             if (c != null && selfClick(c)) { usbShadeTapped = true; log("fast lane: tapped \"" + note + "\" in the shade"); }
             return;
         }
+        // Wait until the phone's USB has come up in its default mode and stayed so for 1 s. Picked earlier, while it is
+        // still coming up from the cable link, Android applies "data unlocked" without restarting its file service,
+        // which then serves no storage at all (own runs 12-13: 4 of 4 early picks gave the Mac an empty phone for 15+ s;
+        // 5 of 5 picks after the default mode came up showed storage in ~1 s). After 6 s, pick anyway.
+        long settled = LinkService.usbSettledAt, nowR = SystemClock.elapsedRealtime();
+        long waited = nowR - usbChoiceOpenedAt;
+        if ((settled == 0 || nowR - settled < 1000) && waited < 6000) {
+            if (!usbSettleNoted) { usbSettleNoted = true; log("fast lane: USB choice found; waiting for the phone's USB to settle before picking"); }
+            return;
+        }
         boolean ok = pressRow(root, row);
-        log("fast lane: picked " + want + " in the USB choice (" + pkg + "): " + ok);
+        log("fast lane: picked " + want + " in the USB choice (" + pkg + "): " + ok
+                + (settled == 0 ? " (USB never settled; picked after " + waited + " ms)" : " (USB settled " + (nowR - settled) + " ms)"));
         expectUsbFilesUntil = 0;
         h.removeCallbacks(closeUsbChoice);
         // Close what Ferry opened so the person is back where they were: a Settings page with Back (the choice is

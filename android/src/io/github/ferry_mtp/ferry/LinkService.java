@@ -332,6 +332,7 @@ public class LinkService extends Service implements Link.Listener {
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         fs.start();
         // USB as the phone sees it, sent to the Mac's log when it changes (to explain a cable that drops).
+        usbSettledAt = 0;
         registerReceiver(new android.content.BroadcastReceiver() {
             String last = "", logged = "";
             long pickPendingUntil = 0;
@@ -368,6 +369,10 @@ public class LinkService extends Service implements Link.Listener {
                 // Straight from the cable link to locked file mode: a pick may still unlock in a moment.
                 if (last.contains("accessory") && b.getBoolean("mtp") && !files) pickPendingUntil = SystemClock.elapsedRealtime() + 8000;
                 if (!files) userPickedFiles = false;
+                // When the phone's USB last came up configured outside the cable link (its default mode), for the
+                // fast lane's pick: see FerryInput.usbFiles.
+                boolean settled = b.getBoolean("connected") && b.getBoolean("configured") && !b.getBoolean("accessory");
+                usbSettledAt = settled ? SystemClock.elapsedRealtime() : 0;
                 last = now; usbMtp = files; usbMtpAny = b.getBoolean("mtp");
                 // Android sends a burst (connected, then configured, then the function) within a second: one line for
                 // where it settles, 600 ms after the last change.
@@ -455,6 +460,8 @@ public class LinkService extends Service implements Link.Listener {
             }
         }, new IntentFilter("android.hardware.usb.action.USB_STATE"), RECEIVER_EXPORTED);
     }
+    /** elapsedRealtime of the last USB change that left the phone configured outside the cable link; 0 otherwise. */
+    static volatile long usbSettledAt = 0;
     /** usbMtp: File transfer with its data unlocked (a pick or Ferry's fast lane); usbMtpAny: the MTP function at all. */
     private volatile boolean usbPlugged, usbStateOn, usbMtp, usbMtpAny, userPickedFiles;
     boolean inFileMode() { return usbMtp; }
