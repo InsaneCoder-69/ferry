@@ -941,6 +941,7 @@ transferCancelTests()  // file_cancel: stop a link transfer from either device (
 videoNalTests()       // 12-13 Phone Screen in H.265: NAL types, codec from the header, real decode (VideoNalTests.swift)
 pointerFeelTests()  // 12-13 trackpad on the phone: macOS scrolling and momentum, Android's speed-up undone (PointerFeelTests.swift)
 phoneLaneTests()      // 12-13 phone → Mac big files over the cable: the question, the pull path (PhoneLaneTests.swift)
+macSetupTests()       // 12-13 P5.1 the Mac's setup in one ordered list (MacSetupTests.swift)
 
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

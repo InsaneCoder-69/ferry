@@ -70,6 +70,7 @@ final class HubWindowController: NSWindowController {
     private var bleTiles: [HubTile] = []
     private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch(), ucSwitch = NSSwitch(), dndSwitch = NSSwitch()
     private let needsBox = NSStackView()
+    private let setupBox = NSStackView()
     private let lockDetail = NSTextField(labelWithString: "")
     private let activityStack = NSStackView()
     private var activity: [(Date, String)] = HubWindowController.loadActivity()
@@ -203,7 +204,11 @@ final class HubWindowController: NSWindowController {
         needsBox.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         needsBox.wantsLayer = true; needsBox.layer?.cornerRadius = 10
         needsBox.isHidden = true
-        let stack = NSStackView(views: [top, needsBox, transferRow, see, send, phoneRow, netRow, auto, recent, settings, hint])
+        setupBox.orientation = .vertical; setupBox.alignment = .leading; setupBox.spacing = 8
+        setupBox.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        setupBox.wantsLayer = true; setupBox.layer?.cornerRadius = 10
+        setupBox.isHidden = true
+        let stack = NSStackView(views: [top, setupBox, needsBox, transferRow, see, send, phoneRow, netRow, auto, recent, settings, hint])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 38, left: 22, bottom: 18, right: 22)
         // Nothing in the window may be squeezed: when a row appears or the Recent list grows, the window grows instead.
@@ -340,6 +345,38 @@ final class HubWindowController: NSWindowController {
         lockSwitch.state = link.lockWhenAway ? .on : .off
         ucSwitch.state = UniversalControl.enabled ? .on : .off
         dndSwitch.state = link.phoneFocus ? .on : .off; dndSwitch.isEnabled = on
+        // P5.1: the Mac's own setup, one ordered list with a tick per step; hidden once every needed step is done.
+        link.readMacNotifications()
+        setupBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        (window?.contentView?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+            setupBox.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.10).cgColor
+        }
+        let ms = link.macSetup
+        if let head = MacSetup.header(ms) {
+            setupBox.isHidden = false
+            let title = NSTextField(labelWithString: head); title.font = .systemFont(ofSize: 11, weight: .semibold); title.textColor = .systemBlue
+            setupBox.addArrangedSubview(title)
+            for st in MacSetup.steps(ms) {
+                let icon = NSImageView(image: NSImage(systemSymbolName: st.done ? "checkmark.circle.fill" : "circle", accessibilityDescription: nil)!)
+                icon.contentTintColor = st.done ? .systemGreen : .tertiaryLabelColor; icon.setAccessibilityElement(false)
+                let t = NSTextField(wrappingLabelWithString: st.text); t.font = .systemFont(ofSize: 13)
+                t.textColor = st.done ? .secondaryLabelColor : .labelColor
+                t.preferredMaxLayoutWidth = 420; t.widthAnchor.constraint(lessThanOrEqualToConstant: 420).isActive = true
+                t.setAccessibilityLabel((st.done ? "Done: " : "To do: ") + st.text)
+                var row: [NSView] = [icon, t]
+                if !st.done {
+                    if let why = MacSetup.blocked(st, ms) {
+                        let l = NSTextField(labelWithString: why); l.font = .systemFont(ofSize: 12); l.textColor = .secondaryLabelColor; row.append(l)
+                    } else {
+                        let b = NSButton(title: st.button, target: link, action: #selector(LinkController.setupStep(_:)))
+                        b.bezelStyle = .rounded; b.identifier = NSUserInterfaceItemIdentifier(st.id.rawValue); b.setAccessibilityHelp(st.text)
+                        row.append(b)
+                    }
+                }
+                let r = NSStackView(views: row); r.spacing = 10; r.alignment = .centerY
+                setupBox.addArrangedSubview(r)
+            }
+        } else { setupBox.isHidden = true }
         // "Needs you": every step only the person can do, with why and a button where Ferry can start it.
         needsBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
         (window?.contentView?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {

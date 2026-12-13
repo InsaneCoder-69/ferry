@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import Carbon.HIToolbox
 import UserNotifications
 import LinkCore
+import CoreBluetooth
 import Network
 import SystemConfiguration
 import ServiceManagement
@@ -649,6 +650,55 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         return a
     }
     @objc func askPhoneInput() { session?.send(["t": "input_setup"]) }
+
+    // MARK: P5.1 the Mac's setup in one list (MacSetup in LinkCore; the hub shows it above Needs you)
+
+    /// Mac notifications for Ferry, read when the hub refreshes (macOS answers asynchronously).
+    private(set) var macNotifications: MacSetup.Ask = .notAsked
+    func readMacNotifications() {
+        center.getNotificationSettings { [weak self] st in
+            let a: MacSetup.Ask = st.authorizationStatus == .notDetermined ? .notAsked
+                : [.authorized, .provisional].contains(st.authorizationStatus) ? .allowed : .denied
+            DispatchQueue.main.async {
+                guard let self, self.macNotifications != a else { return }
+                self.macNotifications = a
+                if self.isViewLoadedHub { self.hub.refresh() }
+            }
+        }
+    }
+    var macSetup: MacSetup.State {
+        let bt: MacSetup.Ask = CBManager.authorization == .allowedAlways ? .allowed
+            : CBManager.authorization == .notDetermined ? .notAsked : .denied
+        return MacSetup.State(paired: hasPairedPhone, notifications: macNotifications, openAtLogin: loginItemOn,
+                              bluetooth: bt, accessibility: AXIsProcessTrusted())
+    }
+    /// The button of a setup step.
+    @objc func setupStep(_ sender: NSButton) {
+        guard let id = MacSetup.Id(rawValue: sender.identifier?.rawValue ?? "") else { return }
+        linkLog("setup: \(id.rawValue) button")
+        func open(_ u: String) { if let url = URL(string: u) { NSWorkspace.shared.open(url) } }
+        switch id {
+        case .pair: pair()
+        case .notifications:
+            if macNotifications == .notAsked {
+                center.requestAuthorization(options: [.alert, .sound]) { [weak self] ok, _ in
+                    linkLog("notification auth (setup): \(ok)"); DispatchQueue.main.async { self?.readMacNotifications() }
+                }
+            } else {
+                open("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier ?? "")")
+            }
+        case .login: if !loginItemOn { toggleLoginItem() }
+        case .bluetooth:
+            if CBManager.authorization == .notDetermined { refreshMacBeacon(allowPrompt: true) }
+            else { open("x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth") }
+        case .accessibility:
+            if !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) {
+                open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            }
+        }
+        // Allowing happens in macOS's own box or page: look again when the person comes back.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.readMacNotifications(); self?.rebuildMenu() }
+    }
     /// P0.2: set when the phone refused an update for a key mismatch; no more update tries until the next launch.
     var phoneNeedsReinstall = false { didSet { if oldValue != phoneNeedsReinstall { rebuildMenu() } } }
     /// P1.1: the phone's latest night cut, kept across launches until a night without one or the person acts on it.
