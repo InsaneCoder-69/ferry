@@ -1878,22 +1878,28 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self.sendUpdateWhenSettled(apk, tries: 0)
         }
     }
-    private func sendUpdateWhenSettled(_ apk: URL, tries: Int) {
+    private func sendUpdateWhenSettled(_ apk: URL, tries: Int, for phone: String? = nil) {
         let s = session
+        let target = phone ?? s?.peerId
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, tries < 30 else { return }
+            guard PhoneAppRestart.updateStillFor(target: target, current: self.session?.peerId) else {
+                linkLog("phone app: \(self.session?.peerName ?? "another phone") holds the Mac now; the update waits for its own phone's next link")
+                self.updateSentFor = nil
+                return
+            }
             // A cable answer still pending blocks the restart, but only while fresh: the cable loop drops it after 12 s,
             // except while it is paused (a test's solo, a tether), when a stale mark used to hold every update forever
             // (12-12: the CMF and a test phone never got theirs while the realme sat on the cable).
             let cableWaiting = self.usbPending.map { Date().timeIntervalSince($0.since) < 12 } ?? false
             guard let now = self.session, now === s, !cableWaiting, !self.usbBusy else {
-                return self.sendUpdateWhenSettled(apk, tries: tries + 1)
+                return self.sendUpdateWhenSettled(apk, tries: tries + 1, for: target)
             }
             // The phone app restarts to update: never in the middle of a transfer or a mirror session.
             // Wait for them however long they take (these waits don't count as tries).
             if TransferBoard.shared.isBusy || self.fastLane || self.mirror != nil || self.phoneInCall {
                 if tries == 0 || !self.updateWaitNoted { linkLog("phone app: update waits until transfers, the mirror and any call are done"); self.updateWaitNoted = true }
-                return self.sendUpdateWhenSettled(apk, tries: tries)
+                return self.sendUpdateWhenSettled(apk, tries: tries, for: target)
             }
             self.updateWaitNoted = false
             linkLog("phone app: sending the update over \(now.transportKind)")

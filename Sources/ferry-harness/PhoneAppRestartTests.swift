@@ -4,6 +4,12 @@ import LinkCore
 /// After a phone-app update over direct/relay: a fresh hello on the parked session closes the OLD current one at once,
 /// never a fresh session the updated phone already opened.
 func phoneAppRestartTests() {
+    test("phone app update goes only to the phone it is for (12-13 live)") {
+        check(PhoneAppRestart.updateStillFor(target: "cmf", current: "cmf"), "same phone: send")
+        check(!PhoneAppRestart.updateStillFor(target: "cmf", current: "realme"), "another phone took the Mac: wait for the CMF")
+        check(PhoneAppRestart.updateStillFor(target: "cmf", current: nil), "no session yet: keep waiting as before")
+        check(PhoneAppRestart.updateStillFor(target: nil, current: "realme"), "an old phone with no id: as before")
+    }
     test("phone app restart: clear reason and drop only the stale session at once") {
         let now = Date()
         check(PhoneAppRestart.decryptReason("nonce out of order", updateAt: now.addingTimeInterval(-10), now: now) == "replaced by the updated phone app", "10 s after an update: says so")

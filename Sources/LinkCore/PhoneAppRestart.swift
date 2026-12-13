@@ -7,6 +7,13 @@ import Foundation
 /// but the direct session waited 20 s for acknowledgements a dead process never sends (closed 11:34:13), and the phone
 /// was back only at 11:34:26. Now the current direct/relay session closes at once and the relay room reopens in 1 s.
 public enum PhoneAppRestart {
+    /// 12-13 live: an update is for the phone whose old version asked for it. Each 10 s wait re-read the current session,
+    /// so the CMF's update (223) went to the realme that had taken the Mac meanwhile (already 224): it reinstalled the
+    /// same app and dropped its link. False: another phone holds the Mac; the update waits for its phone's next session.
+    public static func updateStillFor(target: String?, current: String?) -> Bool {
+        guard let t = target, !t.isEmpty, let c = current, !c.isEmpty else { return true }
+        return t == c
+    }
     /// An update sent this long ago still counts.
     public static let window: TimeInterval = 180
     public static let replacedReason = "replaced by the updated phone app"
