@@ -79,10 +79,13 @@ func test(_ name: String, _ body: () throws -> Void) {
     do { try body() } catch { failed += 1; print("  FAIL: threw \(error)") }
     print("\(failed == before ? "ok  " : "FAIL") \(name)")
 }
+/// GitHub's shared runners are slower and busier than a real Mac: there every wait may take 3× as long (12-14: one of
+/// 300 closes took over 3 s there). A condition that comes true still returns at once; kit/localci.sh keeps 1×.
+let ciSlack: Double = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ? 3 : 1
 /// Spins the main run loop (PhoneController delivers on the main queue) until `cond` or timeout.
 @discardableResult
 func wait(_ seconds: Double = 5, _ cond: () -> Bool) -> Bool {
-    let end = Date().addingTimeInterval(seconds)
+    let end = Date().addingTimeInterval(seconds * ciSlack)
     while !cond() && Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
     return cond()
 }
