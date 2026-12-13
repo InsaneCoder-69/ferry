@@ -4,23 +4,31 @@ import LinkCore
 /// Every transfer between this Mac and a phone (Ferry link files both ways, Quick Share both ways), combined into
 /// one progress: Ferry's window shows it, and so does the notch island when Ferry is not in front.
 /// All methods may be called from any thread; the callbacks run on the main thread, at most ~12 times a second.
-public final class TransferBoard {
+public final class TransferBoard: NSObject {
     public static let shared = TransferBoard()
+    private override init() { super.init() }
 
     /// fraction 0...1, title (file name, "+N more"), detail ("12.3 of 40 MB · 8.1 MB/s"), toPhone.
     public var onChange: ((Double, String, String, Bool) -> Void)?
-    /// The batch ended (ok = nothing failed), with a one-line summary.
-    public var onFinish: ((Bool, String) -> Void)?
+    /// The batch ended (ok = nothing failed; cancelled files are not failures), with a one-line summary.
+    public var onFinish: ((LinkBatchSummary) -> Void)?
     /// Extra listeners inside FerryLink (the hub window).
     var hubChange: ((Double, String, String, Bool) -> Void)?
     var hubFinish: ((Bool, String) -> Void)?
+    /// Stops every running transfer that can be stopped (the island's Stop, the hub's Cancel). Set by LinkController.
+    var cancelAllHandler: (() -> Void)?
+    public func cancelAll() { DispatchQueue.main.async { self.cancelAllHandler?() } }
+    @objc func cancelAllClicked() { cancelAll() }
+
+    /// How a transfer ended.
+    enum Outcome { case ok, failed, cancelled }
 
     private struct Item { var name: String; var size: Int64; var done: Int64; let toPhone: Bool; var counted = false }
     private let q = DispatchQueue(label: "ferry.transfers")
     private var items: [String: Item] = [:]
     private var order: [String] = []
     private var batchStart = Date(), batchBytes: Int64 = 0, finishedBytes: Int64 = 0
-    private var okFiles = 0, failed = 0, batchToPhone = true, batchQuiet = true
+    private var okFiles = 0, failed = 0, cancelled = 0, batchToPhone = true, batchQuiet = true
     private var lastPush = Date.distantPast, pending = false
     /// Bytes really moved in this batch (a resumed file's first jump is its earlier part, not counted) and the speed
     /// over the last 3 s (RateMeter; 12-13: the average since the start read 500, then sank).
@@ -37,7 +45,7 @@ public final class TransferBoard {
     /// quiet: Ferry's own file (the phone app update): progress shows, but no "Sent 1 file" line when it ends.
     func start(_ id: String, name: String, size: Int64, toPhone: Bool, quiet: Bool = false) {
         q.async {
-            if self.items.isEmpty { self.batchStart = Date(); self.okFiles = 0; self.failed = 0; self.finishedBytes = 0; self.batchToPhone = toPhone; self.batchQuiet = true; self.moved = 0; self.meter.reset() }
+            if self.items.isEmpty { self.batchStart = Date(); self.okFiles = 0; self.failed = 0; self.cancelled = 0; self.finishedBytes = 0; self.batchToPhone = toPhone; self.batchQuiet = true; self.moved = 0; self.meter.reset() }
             if !quiet { self.batchQuiet = false }
             self.items[id] = Item(name: name, size: max(size, 0), done: 0, toPhone: toPhone)
             self.order.append(id)
@@ -65,11 +73,18 @@ public final class TransferBoard {
         }
     }
 
-    func end(_ id: String, ok: Bool) {
+    func end(_ id: String, ok: Bool) { end(id, ok ? .ok : .failed) }
+
+    /// A transfer that ended already (cancelled, say) is not counted again.
+    func end(_ id: String, _ outcome: Outcome) {
         q.async {
             guard let it = self.items.removeValue(forKey: id) else { return }
             self.order.removeAll { $0 == id }
-            if ok { self.okFiles += 1; self.finishedBytes += it.size } else { self.failed += 1 }
+            switch outcome {
+            case .ok: self.okFiles += 1; self.finishedBytes += it.size
+            case .failed: self.failed += 1
+            case .cancelled: self.cancelled += 1
+            }
             if self.items.isEmpty { self.finishBatch() } else { self.push(force: true) }
         }
     }
@@ -80,8 +95,9 @@ public final class TransferBoard {
             guard self.items.removeValue(forKey: id) != nil else { return }
             self.order.removeAll { $0 == id }
             guard self.items.isEmpty else { return self.push(force: true) }
-            if self.okFiles + self.failed > 0 { return self.finishBatch() }
-            DispatchQueue.main.async { self.onFinish?(true, "Moved to the faster lane"); self.hubFinish?(true, "") }
+            if self.okFiles + self.failed + self.cancelled > 0 { return self.finishBatch() }
+            DispatchQueue.main.async {
+                self.onFinish?(LinkBatchSummary(ok: true, cancelledOnly: false, title: "Moved to the faster lane")); self.hubFinish?(true, "") }
         }
     }
 
@@ -137,17 +153,14 @@ public final class TransferBoard {
     }
 
     private func finishBatch() {
-        let n = okFiles, f = failed, toPhone = batchToPhone
         let secs = Date().timeIntervalSince(batchStart)
-        linkLog(String(format: "transfers: %d ok, %d failed, %@ moved %@ in %.1f s (%.1f MB/s)%@", n, f, Self.mb(moved), toPhone ? "to the phone" : "from the phone",
-                       secs, secs > 0 ? Double(moved) / secs / 1e6 : 0, routeNow.map { " over " + $0 } ?? ""))
-        let quiet = batchQuiet && f == 0       // the phone app update: end the progress, but no "Sent 1 file" line
-        let what = n == 1 ? "1 file" : "\(n) files"
-        let title = f > 0 ? (n > 0 ? "\(what) done, \(f) didn't copy: send those again" : (f == 1 ? "The file didn't copy: send it again" : "\(f) files didn't copy: send them again"))
-                          : (toPhone ? "Sent \(what) to the phone" : "Received \(what) from the phone")
+        linkLog(String(format: "transfers: %d ok, %d failed, %d cancelled, %@ moved %@ in %.1f s (%.1f MB/s)%@", okFiles, failed, cancelled, Self.mb(moved),
+                       batchToPhone ? "to the phone" : "from the phone", secs, secs > 0 ? Double(moved) / secs / 1e6 : 0, routeNow.map { " over " + $0 } ?? ""))
+        let sum = LinkBatchSummary(done: okFiles, failed: failed, cancelled: cancelled, toPhone: batchToPhone)
+        let quiet = batchQuiet && failed == 0 && cancelled == 0     // the phone app update: end the progress, but no "Sent 1 file" line
         DispatchQueue.main.async {
-            self.onFinish?(f == 0, title)
-            self.hubFinish?(f == 0, quiet ? "" : title)
+            self.onFinish?(sum)
+            self.hubFinish?(sum.ok, quiet ? "" : sum.title)
         }
     }
 
@@ -158,3 +171,4 @@ public final class TransferBoard {
         return String(format: "%.0f KB", max(v / 1e3, 0))
     }
 }
+

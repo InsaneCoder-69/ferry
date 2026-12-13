@@ -186,7 +186,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             // Phone transfers (Ferry link and Quick Share) in the notch, like USB copies, whenever Ferry isn't in front.
             linkIsland.shouldShow = { !NSApp.isActive }
             TransferBoard.shared.onChange = { [weak self] f, t, d, toPhone in self?.linkIsland.update(fraction: f, title: t, detail: d, toPhone: toPhone) }
-            TransferBoard.shared.onFinish = { [weak self] ok, t in self?.linkIsland.finish(ok: ok, title: t) }
+            TransferBoard.shared.onFinish = { [weak self] sum in self?.linkIsland.finish(ok: sum.ok, title: sum.title, cancelled: sum.cancelledOnly) }
+            // The island's Stop: every phone transfer on the link stops, on both devices (the USB island has its own Stop).
+            linkIsland.onStop = { TransferBoard.shared.cancelAll() }
             // With the link running, closing the window keeps Ferry in the menu bar (no Dock icon).
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: wc.window, queue: .main) { _ in
                 NSApp.setActivationPolicy(.accessory)
