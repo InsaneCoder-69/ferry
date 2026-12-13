@@ -866,6 +866,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: a call app on the Mac picks "Ferry Phone Mic"; 10 min without dropouts.
 
 **P4.11 Phone Screen feel (owner: "laggier than before")**
+- 12-13 23:30 owner session over mobile data (direct path, rtt ~90 ms): only 20–27 fps, frame age p95 380–575 ms; the encoder paused 8 times in 20 s on "frames queued 150–166 ms" while the path delivered 2.5–4.7 Mbit/s against a 1.5–2.1 Mbit/s target. The 150 ms pause line (VideoGate.HIGH_MS) looks too tight for a ~90 ms mobile path: look at it with a longer run. Owner found it fine.
 - Needs: nobody for measurement; owner for the feel check. How: measure fps and frame age on the cable, LAN and private
   network on the current build with `mirrorsnap`/Mac log; compare with the 72–90 fps of 12-07 (0b); check the frame-rate
   rule against the real phone (lessons: an emulator-tuned rule once capped it to 15 fps).
@@ -931,6 +932,7 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
 - Test: `ferry-shots` renders all; VoiceOver reads every control.
 
 **P5.7 Owner walkthrough**
+- 12-13 night: ✅ owner tried everything in the current Mac app and is satisfied ("everything works"). Log: Phone Screen over mobile data (direct path), two 1.4 MB sends to the phone in 0.8 s each, 0 failures.
 - The owner judges every screen once, including the Wired Internet password text (never seen on screen, 0b) and the
   Mac hub; findings go back into P5.1–P5.6.
 
