@@ -104,7 +104,7 @@ public final class PhoneController {
             }
             if !p.isPresent() { lost() }
         }
-        guard let p = provider.phones().first else { publish(.searching); return }
+        guard let p = provider.phones().first else { emptySince = nil; reopenedEmpty = false; publish(.searching); return }
         connect(p)
     }
 
@@ -147,7 +147,20 @@ public final class PhoneController {
         guard let s = session, let p = phone else { return }
         do {
             let ids = try s.storageIDs()
-            if ids.isEmpty { publish(.locked(p.name)); retry(after: 1.5); return }
+            if ids.isEmpty {
+                // 12-13: the phone said its file mode was unlocked, yet this session listed no storage for 16 s.
+                // Log it, and after 4 s open a fresh session (Android may have restarted its MTP service when the data
+                // unlocked, leaving this session on the locked one).
+                if emptySince == nil { emptySince = Date(); log("file mode: \(p.name) shows no storage yet (locked or still starting)") }
+                if Date().timeIntervalSince(emptySince!) > 4, !reopenedEmpty {
+                    reopenedEmpty = true
+                    log("file mode: still no storage after 4 s; opening a fresh session")
+                    lost(); retry(after: 0.5); return
+                }
+                publish(.locked(p.name)); retry(after: 1.5); return
+            }
+            if let e = emptySince { log(String(format: "file mode: %d storage(s) after %.1f s%@", ids.count, Date().timeIntervalSince(e), reopenedEmpty ? " (fresh session)" : "")) }
+            emptySince = nil; reopenedEmpty = false
             let list = try ids.map { Storage(id: $0, info: try s.storageInfo($0)) }
             var confined: (FolderRef, String)?
             if let name = confineNewName {
@@ -186,6 +199,8 @@ public final class PhoneController {
             if confineNewName == nil, initialConfinedHandle == nil { retry(after: 3) }
         }
     }
+
+    private var emptySince: Date?, reopenedEmpty = false
 
     private func retry(after seconds: Double) {
         retryGeneration += 1
