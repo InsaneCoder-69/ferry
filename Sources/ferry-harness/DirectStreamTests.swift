@@ -215,7 +215,10 @@ func directStreamTests() {
             let med = v.isEmpty ? 9 : v[v.count / 2], p95 = v.isEmpty ? 9 : v[v.count * 95 / 100]
             let what = String(format: "%@: %d/%d frames, age %.0f ms median, %.0f ms p95 (%d resent)", name, v.count, frames, med * 1000, p95 * 1000, p.stats.retransmits)
             print("     video " + what)
-            check(v.count == frames && med < bound.0 && p95 < bound.1, what)
+            // Wall-clock bars hold on real hardware (kit/localci.sh, strict). GitHub's shared runners are slower and busier
+            // (12-14: 513 ms median there, ~100 ms here), so there every frame must still arrive, with 4× the time.
+            let slack = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ? 4.0 : 1.0
+            check(v.count == frames && med < bound.0 * slack && p95 < bound.1 * slack, what)
             m.shim = nil; p.shim = nil; m.cancel(); p.cancel()
         }
     }
