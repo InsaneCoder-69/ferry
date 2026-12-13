@@ -353,15 +353,24 @@ public class DirectStreamTest {
     static void phoneScreen() throws Exception {
         VideoGate g = new VideoGate();
         check(g.decide(0, 10, 0) == VideoGate.SEND && g.decide(2, 150, 10) == VideoGate.SEND, "gate: a queue up to 150 ms sends");
-        check(g.decide(0, 151, 20) == VideoGate.DROP_SLOW_DOWN && g.dropping() && g.episodes == 1, "gate: past 150 ms it drops, and says slow down once");
-        check(g.decide(1, 500, 30) == VideoGate.SEND, "gate: the stream header always goes");
-        check(g.decide(2, 100, 40) == VideoGate.DROP, "gate: a keyframe while the queue is still long is dropped too");
-        check(g.decide(0, 40, 50) == VideoGate.DROP_ASK_KEY && g.decide(0, 40, 100) == VideoGate.DROP && g.decide(0, 40, 350) == VideoGate.DROP_ASK_KEY,
+        check(g.decide(0, 151, 20) == VideoGate.SEND_PAUSE && g.paused() && g.dropping() && g.episodes == 1,
+                "gate: past 150 ms the frame still goes and the encoder is paused (0.4.207), once");
+        check(g.decide(0, 400, 25) == VideoGate.SEND, "gate: frames made before the pause took hold still go");
+        check(!g.poll(100) && g.paused(), "gate: still paused while the queue is over 50 ms");
+        check(g.poll(40) && !g.paused() && !g.dropping(), "gate: resumed once the queue is under 50 ms, with no keyframe needed");
+        check(g.decide(0, 200, 40) == VideoGate.SEND_PAUSE && g.episodes == 2, "gate: once the queue was short, 150 ms again");
+        check(g.decide(1, 900, 45) == VideoGate.SEND, "gate: the stream header always goes");
+        check(g.decide(0, 700, 50) == VideoGate.DROP_SLOW_DOWN && g.dropping() && !g.paused(),
+                "gate: an encoder that ignores the pause (queue past 600 ms): the old drops take over");
+        check(g.decide(2, 100, 60) == VideoGate.DROP, "gate: a keyframe while the queue is still long is dropped too");
+        check(g.decide(0, 40, 70) == VideoGate.DROP_ASK_KEY && g.decide(0, 40, 100) == VideoGate.DROP && g.decide(0, 40, 380) == VideoGate.DROP_ASK_KEY,
                 "gate: once the queue is short it asks for a keyframe, at most every 300 ms");
-        check(g.decide(2, 40, 360) == VideoGate.SEND && !g.dropping() && g.decide(0, 60, 370) == VideoGate.SEND, "gate: the keyframe ends the drops");
-        check(g.decide(0, 290, 380) == VideoGate.SEND, "gate: while that keyframe goes, up to 300 ms is allowed");
-        check(g.decide(0, 40, 390) == VideoGate.SEND && g.decide(0, 200, 400) == VideoGate.DROP_SLOW_DOWN, "gate: once the queue was short, 150 ms again");
-        check(g.dropped == 6 && g.episodes == 2, "gate: counts (" + g.dropped + " dropped, " + g.episodes + " episodes)");
+        check(g.decide(2, 40, 390) == VideoGate.SEND && !g.dropping() && g.decide(0, 290, 400) == VideoGate.SEND,
+                "gate: the keyframe ends the drops; while it goes, up to 300 ms is allowed");
+        check(g.dropped == 5 && g.episodes == 2, "gate: counts (" + g.dropped + " dropped, " + g.episodes + " episodes)");
+        VideoGate h = new VideoGate();
+        check(h.decide(0, 400, 0) == VideoGate.SEND_PAUSE && h.poll(700) && h.dropping() && !h.paused(),
+                "gate: a queue past 600 ms while paused resumes the encoder and drops to a keyframe");
 
         // queueDelayMs: how long the oldest unsent byte has waited, 0 once all has gone (as the Mac's queueDelay).
         DirectStream[] w = pair(new DirectStream.Shim(0, 0, 0, 5, 20));
@@ -410,23 +419,28 @@ public class DirectStreamTest {
         DataOutputStream o = new DataOutputStream(tx.socket().getOutputStream());
         VideoGate g = new VideoGate();
         Random r = new Random(7);
-        double scale = 1; boolean key = true; int frames = 0;
+        double scale = 1; boolean key = true; int frames = 0, pausedTicks = 0; long slot = 0;
         long t0 = System.nanoTime();
         while (System.nanoTime() - t0 < ms * 1_000_000L) {
             int size = (int) ((key ? 120_000 : 2_000 + r.nextInt(25_000)) * scale);
             int d = g.decide(key ? 2 : 0, tx.queueDelayMs(), System.nanoTime() / 1_000_000);
-            if (d == VideoGate.SEND) { o.writeInt(size + 8); o.writeLong(System.nanoTime()); o.write(new byte[size]); o.flush(); }
-            else if (d == VideoGate.DROP_SLOW_DOWN) scale = Math.max(0.25, scale * 0.7);
+            if (d == VideoGate.SEND || d == VideoGate.SEND_PAUSE) { o.writeInt(size + 8); o.writeLong(System.nanoTime()); o.write(new byte[size]); o.flush(); }
+            if (d == VideoGate.DROP_SLOW_DOWN || d == VideoGate.SEND_PAUSE) scale = Math.max(0.25, scale * 0.7);
+            // Paused (MirrorService.pauseInput): the encoder makes nothing until the gate says go (polled every 20 ms).
+            if (d == VideoGate.SEND_PAUSE) while (!g.poll(tx.queueDelayMs()) && System.nanoTime() - t0 < ms * 1_000_000L) { Thread.sleep(20); pausedTicks++; }
+            if (d == VideoGate.SEND_PAUSE) slot = (System.nanoTime() - t0) * 42 / 1_000_000_000L;    // frames not made while paused
             key = d == VideoGate.DROP_ASK_KEY;                          // the encoder's next frame is then a keyframe
-            frames++;
-            long left = t0 + frames * 1_000_000_000L / 42 - System.nanoTime();
+            frames++; slot++;
+            long left = t0 + slot * 1_000_000_000L / 42 - System.nanoTime();
             if (left > 0) Thread.sleep(left / 1_000_000, (int) (left % 1_000_000));
         }
         rd.join(4000);
         List<Long> v = new ArrayList<>(ages);
         java.util.Collections.sort(v);
-        if (v.isEmpty()) return new long[]{9999, 9999, frames, g.dropped};
-        return new long[]{v.get(v.size() / 2), v.get(Math.min(v.size() - 1, v.size() * 95 / 100)), frames, g.dropped};
+        // Frames not made while paused count as not shown: the Mac sees made − dropped.
+        long missed = slot - frames;
+        if (v.isEmpty()) return new long[]{9999, 9999, slot, g.dropped + missed};
+        return new long[]{v.get(v.size() / 2), v.get(Math.min(v.size() - 1, v.size() * 95 / 100)), slot, g.dropped + missed};
     }
 
     /** RelaySocket against a minimal stand-in relay: class-1 notes both ways stay out of the link's bytes. */

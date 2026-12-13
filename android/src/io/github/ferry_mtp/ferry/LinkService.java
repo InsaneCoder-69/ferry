@@ -1740,11 +1740,13 @@ public class LinkService extends Service implements Link.Listener {
         DirectStream ds = l.direct;
         if (ds != null && (flags & 4) == 0) {       // P3.5: over direct a frame that would queue is dropped (VideoGate)
             int g = l.gate.decide(flags, ds.queueDelayMs(), android.os.SystemClock.elapsedRealtime());
+            if (g == VideoGate.SEND_PAUSE && MirrorService.instance == null) g = VideoGate.SEND;
             if (g != VideoGate.SEND) {
                 MirrorService m = MirrorService.instance;
-                if (m != null && g == VideoGate.DROP_SLOW_DOWN) m.slowDown(ds.queueDelayMs());
+                if (m != null && g == VideoGate.SEND_PAUSE) { m.pauseInput(l, ds.queueDelayMs()); g = VideoGate.SEND; }
+                else if (m != null && g == VideoGate.DROP_SLOW_DOWN) m.slowDown(ds.queueDelayMs());
                 else if (m != null && g == VideoGate.DROP_ASK_KEY) m.requestSyncFrame();
-                return true;
+                if (g != VideoGate.SEND) return true;
             }
         }
         try { l.sendVideo(flags, pts, data); return true; }

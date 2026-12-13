@@ -162,6 +162,13 @@ public class MirrorService extends Service {
             MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+            // Far apart, constant bitrate where the encoder has it (12-13: at a 0.3-1 Mbit/s target the VBR encoder made
+            // 2.0-2.3 Mbit/s, over what the mobile uplink carried).
+            try {
+                MediaCodecInfo.EncoderCapabilities ec = codec.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).getEncoderCapabilities();
+                if (far(bitrateKind) && ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
+                    f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+            } catch (Exception ignored) { }
             f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
             f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
             f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000);   // a still screen still refreshes the Mac
@@ -195,7 +202,7 @@ public class MirrorService extends Service {
 
     private void drainLoop(MediaCodec c) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        long frames = 0, bytes = 0, t0 = System.nanoTime();
+        long frames = 0, bytes = 0, keys = 0, keyBytes = 0, t0 = System.nanoTime();
         // Where a frame's time goes on the phone: capture→encoder output ("encode"), then the link write ("send").
         long[] enc = new long[1024], wr = new long[1024]; int n = 0;
         boolean warmup = true;            // the first 10 s after a (re)start include the share prompt and the encoder warming up
@@ -220,10 +227,12 @@ public class MirrorService extends Service {
             long now = System.nanoTime();
             if (flags != 1 && n < enc.length) { enc[n] = out / 1000 - info.presentationTimeUs; wr[n] = (now - out) / 1000; n++; }
             frames++; bytes += data.length;
+            if (flags == 2) { keys++; keyBytes += data.length; }
             if (now - t0 > 10_000_000_000L) {
                 double fps = frames / ((now - t0) / 1e9);
-                FerryInput.log(String.format(java.util.Locale.US, "mirror: phone sent %.0f fps (cap %.0f), %.1f Mbit/s; encode %s; send %s",
-                        fps, fpsCap, bytes * 8 / ((now - t0) / 1e9) / 1e6, spread(enc, n), spread(wr, n)), false);
+                FerryInput.log(String.format(java.util.Locale.US, "mirror: encoder made %.0f fps (cap %.0f), %.2f Mbit/s (target %.2f), %d keyframes %d KB, %d pauses; encode %s; send %s",
+                        fps, fpsCap, bytes * 8 / ((now - t0) / 1e9) / 1e6, bitrate / 1e6, keys, keyBytes / 1024, pauses, spread(enc, n), spread(wr, n)), false);
+                keys = 0; keyBytes = 0; pauses = 0;
                 // Frames queueing in the encoder: feed it fewer, at about what it managed. Judged only while the screen
                 // moves (a still screen sends little, and its repeat frames say nothing about speed), never in the
                 // warm-up, and only on a real backlog: measured 2026-12-10, a realme GT 6T runs 32-57 ms with no backlog
@@ -246,7 +255,8 @@ public class MirrorService extends Service {
                     int ep = dl.gate.episodes, full = clampBitrate(c, bitrateFor("direct"));
                     FerryInput.log("mirror: direct: " + dl.direct.summary() + "; " + dl.gate.dropped + " frames dropped in " + ep + " queue episodes", false);
                     if (ep == gateEpisodes && bitrate < full && "direct".equals(bitrateKind) && !dl.gate.dropping()) {
-                        int want = Math.min(full, (int) (bitrate * 1.25));
+                        // Quiet 10 s: × 1.25, or straight to 0.8 of what the path delivered when that is more (0.4.207).
+                        int want = Math.min(full, Math.max((int) (bitrate * 1.25), (int) (dl.direct.deliveredBps() * 0.8)));
                         Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
                         try { c.setParameters(p); bitrate = want; learn(); FerryInput.log("mirror: direct path quiet: " + want / 1000 + " kbit/s"); } catch (Exception ignored) { }
                     }
@@ -291,6 +301,42 @@ public class MirrorService extends Service {
         Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
         try { c.setParameters(p); bitrate = want; learn(); FerryInput.log("mirror: frames queued " + queuedMs + " ms on the direct path: dropping to a keyframe, " + want / 1000 + " kbit/s"); }
         catch (Exception ignored) { }
+    }
+
+    /** VideoGate's first answer to a queue (12-13, 0.4.207): suspend the encoder's input until the queue is short, so no
+     *  frame is dropped and no keyframe is needed after; the bitrate goes to 3/4 of what the path delivers. Drain thread. */
+    void pauseInput(Link l, long queuedMs) {
+        MediaCodec c = codec;
+        if (c == null) return;
+        suspend(c, true);
+        long t = android.os.SystemClock.elapsedRealtime();
+        DirectStream ds = l.direct;
+        double path = ds != null ? ds.deliveredBps() : 0;
+        if (t - slowedAt >= 1000) {
+            slowedAt = t;
+            int want = Math.max(MIN_DIRECT_BITRATE, path > 0 ? (int) Math.min(bitrate * 0.85, path * 0.75) : (int) (bitrate * 0.7));
+            if (want < bitrate) {
+                Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
+                try { c.setParameters(p); bitrate = want; learn(); } catch (Exception ignored) { }
+            }
+        }
+        pauses++;
+        FerryInput.log("mirror: frames queued " + queuedMs + " ms on the direct path (it delivers ~" + Math.round(path / 1000)
+                + " kbit/s): encoder paused, " + bitrate / 1000 + " kbit/s", false);
+        main.postDelayed(() -> pollGate(l), 20);
+    }
+    private int pauses;
+
+    private void pollGate(Link l) {
+        MediaCodec c = codec;
+        DirectStream ds = l.direct;
+        if (c == null || ds == null || l.gate.poll(ds.queueDelayMs())) { if (c != null) suspend(c, false); return; }
+        main.postDelayed(() -> pollGate(l), 20);
+    }
+
+    private static void suspend(MediaCodec c, boolean on) {
+        Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, on ? 1 : 0);
+        try { c.setParameters(p); } catch (Exception ignored) { }
     }
 
     /** VideoGate: the queue is short again: a keyframe, so the picture resumes (the header is still the Mac's). */

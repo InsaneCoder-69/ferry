@@ -217,6 +217,9 @@ final class DirectStream {
     /** One line for the phone's mirror log, then the diagnostics start over: "rtt 12 ms (min 4), window 40, resent 3 of
      *  5120, send errors 0, queue 0 ms; rtt samples 44 ms median (300), acked 30/s, most in 20 ms 13, wait max 1 ms,
      *  send max 0 ms". */
+    /** What the path delivered at best lately (BBR's delivery-rate maximum, ~3 s), in bits a second; 0 before a sample. */
+    synchronized double deliveredBps() { return rateMax * MAX_PAYLOAD * 8; }
+
     synchronized String summary() {
         long t = now();
         double span = Math.max((t - diagSince) / 1e9, 0.001);
