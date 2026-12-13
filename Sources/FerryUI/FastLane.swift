@@ -101,7 +101,7 @@ final class FastLane {
         // The phone is in file mode on the USB, but Phone Files still talks to it over the link (it stays on a route
         // while a copy runs; 12-13 13:38: the next copy waited 35 s and went over Wi-Fi). Move it now, when idle.
         if let id = combined.usbPhoneID, controller.phoneID != id, !controller.hasActiveTransfers,
-           Date().timeIntervalSince(lastNudge) > 2 {
+           Date().timeIntervalSince(lastNudge) > 8 {      // each nudge reopens the file connection: not every 2 s (12-13 14:37)
             lastNudge = Date()
             linkLog("fast lane: the phone's file mode is on the USB; moving Phone Files onto it")
             controller.devicesChanged()

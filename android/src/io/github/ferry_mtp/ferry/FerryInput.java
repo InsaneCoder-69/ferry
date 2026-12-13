@@ -507,8 +507,10 @@ public class FerryInput extends AccessibilityService {
         AccessibilityNodeInfo r = getRootInActiveWindow();
         String p = r == null ? "" : String.valueOf(r.getPackageName());
         if (p.equals("com.android.systemui") || p.contains("settings")) {
-            if (android.os.Build.VERSION.SDK_INT >= 31) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
-            else performGlobalAction(GLOBAL_ACTION_BACK);
+            // Back first: it closes the USB pop-up itself (realme's sits over the home screen, outside the shade, and
+            // putting the shade away left it open: own run 12-13 14:37). Nothing was picked, so Back cancels nothing.
+            performGlobalAction(GLOBAL_ACTION_BACK);
+            h.postDelayed(() -> { if (android.os.Build.VERSION.SDK_INT >= 31) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE); }, 300);
             log("fast lane: closed the USB choice (nothing picked)");
         }
     };
@@ -532,9 +534,21 @@ public class FerryInput extends AccessibilityService {
             if (f != null) { row = f; root = r; break; }
             if (root == null) root = r;
         }
-        if (++usbLooks == 4 || usbLooks == 16) {       // what Ferry sees (window kinds only, no screen text)
+        if (++usbLooks == 4 || usbLooks == 16 || usbLooks == 36) {  // what Ferry sees (window kinds and counts only, no screen text)
             StringBuilder w = new StringBuilder();
             for (AccessibilityNodeInfo r : roots) w.append(r.getPackageName()).append(' ');
+            try {
+                for (android.view.accessibility.AccessibilityWindowInfo x : getWindows()) {
+                    android.graphics.Rect b = new android.graphics.Rect(); x.getBoundsInScreen(b);
+                    AccessibilityNodeInfo r = x.getRoot();
+                    int[] k = new int[3];       // nodes, nodes with text, nodes whose text mentions "transfer"
+                    if (r != null) find(r, n -> { k[0]++; CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();
+                        if (t != null && t.length() > 0) { k[1]++; if (norm(t).contains("transfer")) k[2]++; } return false; });
+                    w.append("[type ").append(x.getType()).append(" layer ").append(x.getLayer()).append(' ').append(b.height()).append("px ")
+                     .append(r == null ? "no root" : r.getPackageName() + " " + k[0] + " nodes " + k[1] + " text " + k[2] + " transfer")
+                     .append(x.isActive() ? " active" : "").append("] ");
+                }
+            } catch (Exception e) { w.append("(windows: ").append(e).append(") "); }
             log("fast lane: looking for the USB choice; windows: " + w.toString().trim() + "; shade note "
                     + (usbNoteTitle.isEmpty() ? "unknown" : "known") + (usbShadeTapped ? ", tapped" : ""));
         }
