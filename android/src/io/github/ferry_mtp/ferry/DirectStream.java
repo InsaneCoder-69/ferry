@@ -302,7 +302,11 @@ final class DirectStream {
     /** Segments a second the pacing allows; 0 (unpaced) before any round trip is known. */
     private double paceRate() {
         if (srtt <= 0) return 0;
-        return (cwnd < ssthresh ? PACE_SLOW_START_GAIN : PACE_GAIN) * cwnd / srtt;
+        // Paced by at most twice the path's minimum round trip: on the realme (2026-12-13) Phone Screen over mobile data
+        // measured srtt at about 1 s while the path did 90 ms, and pacing by that capped the stream at 0.6 Mbit/s. The
+        // window still bounds what is in flight, so a pacing rate above the true one only lets bursts out a little sooner.
+        double rtt = minRtt > 0 ? Math.min(srtt, Math.max(2 * minRtt, 0.02)) : srtt;
+        return (cwnd < ssthresh ? PACE_SLOW_START_GAIN : PACE_GAIN) * cwnd / rtt;
     }
 
     private void retransmit(int s, Seg seg) {

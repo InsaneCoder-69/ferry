@@ -320,7 +320,10 @@ public final class DirectTransport: LinkTransport {
     /// Segments a second the pacing allows, nil (unpaced) before any round trip is known.
     private var paceRate: Double? {
         guard let srtt, srtt > 0 else { return nil }
-        return (cwnd < ssthresh ? Self.paceSlowStartGain : Self.paceGain) * cwnd / srtt
+        // Paced by at most twice the path's minimum round trip (the Java twin says why: an inflated srtt capped Phone
+        // Screen at 0.6 Mbit/s on a 90 ms path). The window still bounds what is in flight.
+        let rtt = minRtt.map { $0 > 0 ? min(srtt, max(2 * $0, 0.02)) : srtt } ?? srtt
+        return (cwnd < ssthresh ? Self.paceSlowStartGain : Self.paceGain) * cwnd / rtt
     }
 
     private func retransmit(_ s: UInt32, _ seg: Seg) {
