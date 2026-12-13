@@ -78,7 +78,7 @@ Ferry never pretends to be an iPhone and uses no Apple account: each feature goe
 curl -fsSL https://raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.sh | bash
 ```
 
-**Phone: coming to Google Play.** Ferry uses permissions that Android rightly guards: notification access, Accessibility (to control the phone from the Mac) and SMS (texts from the Mac). In several countries, including India, Google Play Protect blocks apps with these permissions when they are installed from a file. We won't ask anyone to switch off Play Protect or to tap past a warning, so the phone app will be installed from Google Play, where Google reviews it first. Until then, the Mac app works on its own for file transfer over the cable, with any Android phone in **File transfer** mode.
+**Phone: coming to Google Play.** Ferry uses permissions that Android rightly guards: notification access, Accessibility (to control the phone from the Mac) and SMS (texts from the Mac). Google Play Protect may warn about, or in some countries block, apps with these permissions when they are installed from a file. We won't ask anyone to switch off Play Protect or to tap past a warning, so the phone app will be installed from Google Play, where Google reviews it first. Until then, the Mac app works on its own for file transfer over the cable, with any Android phone in **File transfer** mode.
 
 **Pair:** on the Mac, Ferry → Pair a Phone. On the phone, open Ferry, tap your Mac and type the 6-digit code.
 

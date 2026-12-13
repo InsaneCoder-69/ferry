@@ -38,7 +38,10 @@ public struct WalkAwayLock {
 /// 12-13: when the link is lost, reasons the walk-away lock must hold off even though the linked phone's beacon is gone.
 public enum WalkAwayHold {
     /// nil = lock. `otherPhoneNearAgo`: seconds since another paired phone was last turned away on Wi-Fi or the cable.
-    public static func reason(otherPhoneNearAgo: TimeInterval?, soloTest: Bool, phoneOnCable: Bool = false) -> String? {
+    public static func reason(otherPhoneNearAgo: TimeInterval?, soloTest: Bool, phoneOnCable: Bool = false, lostLink: String? = nil) -> String? {
+        // 12-13 23:53: the realme on mobile data lost its far-apart link and the Mac locked with the owner at it. A far-apart
+        // link ("relay", or "direct" over mobile data) dropping says nothing about where the person is.
+        if let k = lostLink, ["relay", "direct"].contains(k) { return "the link that dropped was a far-apart one (\(k))" }
         if phoneOnCable { return "a phone is plugged into this Mac" }
         if soloTest { return "a one-phone test is on" }
         if let a = otherPhoneNearAgo, a >= 0, a < 90 { return "another paired phone is here (heard \(Int(a)) s ago)" }

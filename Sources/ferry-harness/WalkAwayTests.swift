@@ -47,5 +47,9 @@ func walkAwayTests() {
         check(WalkAwayHold.reason(otherPhoneNearAgo: nil, soloTest: true) != nil, "one-phone test on: no lock (12-13 the Mac locked mid-test)")
         check(WalkAwayHold.reason(otherPhoneNearAgo: -5, soloTest: false) == nil, "clock went back: lock as before")
         check(WalkAwayHold.reason(otherPhoneNearAgo: nil, soloTest: false, phoneOnCable: true) != nil, "phone plugged in, link stuck: no lock (12-13 21:40 live)")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: nil, soloTest: false, lostLink: "relay") != nil, "relay link dropped: no lock")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: nil, soloTest: false, lostLink: "direct") != nil, "far direct link dropped: no lock (12-13 23:53 live)")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: nil, soloTest: false, lostLink: "wifi") == nil, "nearby Wi-Fi link dropped: lock as before")
+        check(WalkAwayHold.reason(otherPhoneNearAgo: nil, soloTest: false, lostLink: "usb") == nil, "cable link dropped with no phone plugged in: lock as before")
     }
 }

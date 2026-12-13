@@ -53,6 +53,9 @@ final class FileStore: LegacyPairStore {
     func remove(phoneId: String) {
         lock.withLock { _pairs[phoneId] = nil; write() }
         vault?.forget(SecretVault.pairPrefix + phoneId, queue: Self.keychainQueue)
+        // 12-13: a removed test phone stayed "the phone to wake": the realme's link dropped, the wake went to the removed
+        // phone, the realme didn't come back in 30 s and the Mac locked. A removed phone is never the wake or main phone.
+        for k in ["beaconPhoneId", "primaryPhone"] where UserDefaults.standard.string(forKey: k) == phoneId { UserDefaults.standard.removeObject(forKey: k) }
     }
 
     /// The launch entries for SecretVault.load (file contents only).
@@ -1368,7 +1371,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self.dropPartialDownloads()
             TransferBoard.shared.endAll(prefix: "in:", ok: false)
             self.rebuildMenu()
-            self.armLock()
+            self.armLock(lost: ended?.transportKind)
             self.directFallBack(ended)              // P3.5: a direct path that ended goes back to the parked relay session
         } }
         rebuildMenu()
@@ -2947,14 +2950,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
     }
 
-    func armLock() {
+    func armLock(lost: String? = nil) {
         guard lockWhenAway, !sleeping else { return }
         lockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
             guard self?.session == nil else { return }
             if self?.ble.isNear() == true { linkLog("link lost but the phone is near over Bluetooth: not locking"); return }
             // 12-13: a solo test turned the owner's realme away, the test phone left, and the Mac locked with the realme on
             // the desk. Same with two phones in real use: the one holding the link leaves, the other one is still here.
-            if let self, let why = WalkAwayHold.reason(otherPhoneNearAgo: Date().timeIntervalSince(self.otherPhoneNearAt), soloTest: self.soloActive, phoneOnCable: UsbAoa.phoneOnCable()) {
+            if let self, let why = WalkAwayHold.reason(otherPhoneNearAgo: Date().timeIntervalSince(self.otherPhoneNearAt), soloTest: self.soloActive, phoneOnCable: UsbAoa.phoneOnCable(), lostLink: lost) {
                 linkLog("link lost but \(why): not locking"); return
             }
             linkLog("phone gone 30 s: locking")
@@ -3676,25 +3679,23 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.addItem(wi)
         m.addItem(.separator())
         let f = NSMenuItem(title: "Browse Phone Files (USB)…", action: #selector(openFiles), keyEquivalent: ""); f.target = self; m.addItem(f)
+        let rp = NSMenuItem(title: "Recent Photos from Phone…", action: on ? #selector(openRecentPhotos) : nil, keyEquivalent: ""); rp.target = self
+        rp.toolTip = "Shows the phone's newest photos. Click one to bring it to this Mac."
+        m.addItem(rp)
         let p = NSMenuItem(title: "Pair New Phone…", action: #selector(pair), keyEquivalent: ""); p.target = self; m.addItem(p)
         m.addItem(family.menuItem())
+        // 12-13 UX pass: actions above, on/off settings below under a heading, so neither hides in the other.
+        m.addItem(.separator())
+        let sh = NSMenuItem(title: "Settings", action: nil, keyEquivalent: ""); sh.isEnabled = false; m.addItem(sh)
         let li = NSMenuItem(title: "Open Ferry at Login", action: #selector(toggleLoginItem), keyEquivalent: ""); li.target = self
         li.state = SMAppService.mainApp.status == .enabled ? .on : .off
         li.toolTip = "Ferry starts quietly in the menu bar when you log in, so your phone stays linked after a restart."
         m.addItem(li)
-        let ri = NSMenuItem(title: "Far-Apart Relay…", action: #selector(askRelay), keyEquivalent: ""); ri.target = self
-        ri.state = relayBase == nil ? .off : .on
-        ri.toolTip = "Copies, notifications and texts when the phone is away from this Mac's Wi-Fi (through a relay you choose)."
-        m.addItem(ri)
-        if relayBase != nil { farMenuItems().forEach(m.addItem) }         // P3.4 / P3.5 opt-in, with its data cost
         let l = NSMenuItem(title: "Lock Mac When Phone Leaves", action: #selector(toggleLock), keyEquivalent: ""); l.target = self
         l.state = lockWhenAway ? .on : .off; m.addItem(l)
         let q = NSMenuItem(title: "Receive with Quick Share", action: #selector(toggleQuickShare), keyEquivalent: ""); q.target = self
         q.state = quickShareOn ? .on : .off; q.toolTip = "Android phones on this Wi-Fi can send files to this Mac from their Quick Share sheet. You accept each one."
         m.addItem(q)
-        let rp = NSMenuItem(title: "Recent Photos from Phone…", action: on ? #selector(openRecentPhotos) : nil, keyEquivalent: ""); rp.target = self
-        rp.toolTip = "Shows the phone's newest photos. Click one to bring it to this Mac."
-        m.addItem(rp)
         let dnd = NSMenuItem(title: "Phone Do Not Disturb", action: on ? #selector(togglePhoneFocus) : nil, keyEquivalent: ""); dnd.target = self
         dnd.state = phoneFocus ? .on : .off
         dnd.toolTip = "Turns Do Not Disturb on the phone on or off. To follow this Mac's Focus, add a Focus automation in Shortcuts that opens ferry://focus/on (and ferry://focus/off)."
@@ -3703,6 +3704,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         u.state = UniversalControl.enabled ? .on : .off
         u.toolTip = "Universal Control: push the pointer past the right edge of the screen to use the phone with this mouse and keyboard. Move back past the phone's left edge to return."
         m.addItem(u)
+        let ri = NSMenuItem(title: "Far-Apart Relay…", action: #selector(askRelay), keyEquivalent: ""); ri.target = self
+        ri.state = relayBase == nil ? .off : .on
+        ri.toolTip = "Copies, notifications and texts when the phone is away from this Mac's Wi-Fi (through a relay you choose)."
+        m.addItem(ri)
+        if relayBase != nil { farMenuItems().forEach(m.addItem) }         // P3.4 / P3.5 opt-in, with its data cost
         m.addItem(.separator())
         let lg = NSMenuItem(title: "Save Log for a Bug Report…", action: #selector(saveLogForBugReport), keyEquivalent: ""); lg.target = self
         lg.toolTip = "Saves what Ferry did recently, with names, addresses, numbers and anything in quotes removed. Nothing is sent: you choose where it goes."
