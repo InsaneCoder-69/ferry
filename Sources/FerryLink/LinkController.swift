@@ -241,7 +241,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// While true the cable stays in the phone's file mode (set by the fast lane).
     /// The person switched the phone to File transfer themselves. P1.14 A (owner, 12-13): Ferry's copies use it, and it
     /// holds until the phone is unplugged or leaves file mode itself; Ferry never switches it back (CablePick).
-    public private(set) var userChoseFiles = false
+    /// Kept across launches (12-13: a Mac update relaunched Ferry and it switched the held pick back 6 s later). A pick
+    /// saved while the phone was unplugged meanwhile is cleared by the first look (phone gone) or the phone's hello.
+    public private(set) var userChoseFiles = UserDefaults.standard.bool(forKey: "usbUserPick") {
+        didSet { if oldValue != userChoseFiles { UserDefaults.standard.set(userChoseFiles, forKey: "usbUserPick") } }
+    }
     /// When the cable link last ended, and since when the phone has been gone from the Mac's USB (CablePick).
     private var cableEndedAt: Date?
     private var usbAbsentSince: Date?, lastUsbGap: TimeInterval = 0
