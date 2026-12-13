@@ -820,6 +820,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
     /// The Mac's open room, waiting for the phone (only while there is no link at all).
     private var relayWait: RelayTransport?
+    /// The phone id relayWait's room is for.
+    private var relayWaitFor: String?
     /// P3.5: the direct-path draft's state (DirectWiring.swift); does nothing unless "directPath" is on.
     var direct = DirectWiring()
     /// P3.4: Phone Screen and big files held while far apart (FarGuardWiring.swift).
@@ -828,11 +830,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// tries the relay only after its nearby tries fail, and a nearby link replaces a relay session at once.
     func relayTick() {
         directRetryTick()                   // P3.5
-        guard let base = relayBase, session == nil, !sleeping, !soloActive,
-              let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = store.secret(for: id) else {
-            if session != nil || relayBase == nil, let w = relayWait { w.cancel(); relayWait = nil }
+        // 12-13: also while another phone holds the Mac, a room stays open for the main phone (the last one plugged in).
+        // Before, the CMF at home on Wi-Fi held the Mac and the owner's realme on mobile data had no way back at all.
+        let primary = UserDefaults.standard.string(forKey: "primaryPhone")
+        let wantId: String? = session == nil ? (primary ?? UserDefaults.standard.string(forKey: "beaconPhoneId"))
+            : (primary != nil && session?.peerId != primary ? primary : nil)
+        guard let base = relayBase, let id = wantId, !sleeping, !soloActive, let lt = store.secret(for: id) else {
+            if let w = relayWait { w.cancel(); relayWait = nil }
             return
         }
+        if let w = relayWait, !w.isDead, relayWaitFor != id { w.cancel(); relayWait = nil }
         if let w = relayWait, !w.isDead { return }
         // 12-12 live: a room whose handshake had started was replaced by the next tick's room (8 s lost): let it finish.
         if let h = relayShaking, !h.isDead, Date().timeIntervalSince(relayShakingAt) < 15 { return }
@@ -843,8 +850,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // P3.3: also ask the relay to wake the phone (a push), at most every 10 min while the phone stays away.
         if Date().timeIntervalSince(relayWokeAt) > 600 { relayWokeAt = Date(); relayWake(lt) }
         let t = RelayTransport(base: base, secret: lt)
-        relayWait = t
-        linkLog("relay: room open, waiting for the phone")
+        relayWait = t; relayWaitFor = id
+        linkLog(session == nil ? "relay: room open, waiting for the phone" : "relay: room open for the main phone while \(session?.peerName ?? "another phone") holds the Mac")
         t.open(onFirstData: { [weak self] in
             guard let self else { return }
             self.server.accept(t)
