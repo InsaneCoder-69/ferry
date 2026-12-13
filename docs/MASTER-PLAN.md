@@ -599,6 +599,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
   `android/test/*Test.java` for phone rules), then the same Phase 1 test again on the same device.
 - **P2.2** One phone update for all phone fixes (rule 0.2.3), cable tests first.
 - **P2.3** Tally update in ECOSYSTEM-PLAN with R-rows; push after localci.
+  - 12-14: ✅ R24–R28 added (no-Google wake, force stop, Mac restart, false locks, 2.0.0 design); localci passed at b4fbd08.
 - Exit: every Phase 1 bar met on the realme, the second phone and the emulators, or a named wall.
 
 ### Phase 3 — Relay: no shared Wi-Fi without leaving it, and far apart (needs D1; ~45 h with P3.5 required)
@@ -935,6 +936,13 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
   Mac window ≤ 900×560 pt. Left: device walk at 360 dp with large fonts, VoiceOver pass by a person.
 - How: VoiceOver labels on every Mac control, TalkBack labels on the phone, dark mode, 13-inch Mac and small phone.
 - Test: `ferry-shots` renders all; VoiceOver reads every control.
+
+**P5.8 Design pass for 2.0.0** — 🟡 12-14: owner: "improve the dark mode… improve both of them… aesthetically beautiful".
+- Phone: one palette for light and dark set by Ferry (no theme alphas), drawn Material icons in tinted badges, status card
+  that cross-fades and pulses while linked, numbered pairing card with one filled Pair button, step rows with check circles,
+  Forget in red; motion off when the phone's animations are off. Checked on the Android 14 emulator in both modes.
+- Mac: Liquid Glass tiles (NSGlassEffectView, interactive on macOS 27; plain cards before 26), colour washes behind,
+  even rows of four. Checked in both modes. Left: the owner's look on the realme (2.0.0 deployed) and Android 13/16 emulators.
 
 **P5.7 Owner walkthrough**
 - 12-13 night: ✅ owner tried everything in the current Mac app and is satisfied ("everything works"). Log: Phone Screen over mobile data (direct path), two 1.4 MB sends to the phone in 0.8 s each, 0 failures.
