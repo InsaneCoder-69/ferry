@@ -167,7 +167,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     lazy var ble = BlePresence(log: { linkLog("ble: " + $0) })
     lazy var macBeacon = MacBeacon(log: { linkLog("mac beacon: " + $0) })
     private var beaconHeldOff = false       // test hook beacon:off (step 0 presence test); never persisted
-    private var farSince: Date?, lastBleLock = Date.distantPast
+    /// Walk-away lock: armed while the phone has been near since the last lock. 12-13 owner test: a fixed 5 min gap
+    /// after a lock left the Mac unlocked when the owner came back, unlocked and walked off again within 5 min.
+    private var farSince: Date?, bleLockArmed = true
     private var sleeping = false
     let hid = UsbHid()     // one controller for the whole app: two would fight over the same AOA HID ids
     let quickShare = QuickShareReceiver()
@@ -2441,11 +2443,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         switch Date() < testFarUntil ? false : ble.isNear() {
         case false?:
             if farSince == nil { farSince = Date(); linkLog("ble: phone seems far, watching") }
-            if Date().timeIntervalSince(farSince!) > 30, Date().timeIntervalSince(lastBleLock) > 300 {
+            if Date().timeIntervalSince(farSince!) > 30, bleLockArmed {
                 linkLog("ble: phone far for 30 s: locking")
-                lastBleLock = Date(); farSince = nil
+                bleLockArmed = false; farSince = nil
                 if !lockDryRun { LinkController.lockScreen() }
             }
+        case true?:
+            farSince = nil
+            if !bleLockArmed { bleLockArmed = true; linkLog("ble: phone near again: walk-away lock armed") }
         default: farSince = nil
         }
     }
