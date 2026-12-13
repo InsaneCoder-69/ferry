@@ -9,3 +9,4 @@ android/build/
 # relay tools (npm install in relay/)
 relay/node_modules/
 relay/.wrangler/
+/.build-native/

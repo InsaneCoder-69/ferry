@@ -7,9 +7,14 @@ NAME="Ferry"
 VERSION="${VERSION:-1.0.0}"
 APP="build/$NAME.app"
 
-swift build -c release --product "$NAME"
-swift build -c release --product ferry-netd
-BIN="$(swift build -c release --product "$NAME" --show-bin-path)/$NAME"
+# FERRY_QUICK=1 (the dev deploy only): SwiftPM's native build system in its own folder. 12-13: a no-change build there
+# takes ~1 s against ~30 s per call with the default one (and this script makes three calls), one changed file 20 s
+# against 44 s. Releases and CI keep the default.
+SB=(swift build -c release)
+[ "${FERRY_QUICK:-}" = 1 ] && SB+=(--build-system native --scratch-path .build-native)
+"${SB[@]}" --product "$NAME" 2> >(grep -v "has been deprecated" >&2)
+"${SB[@]}" --product ferry-netd 2> >(grep -v "has been deprecated" >&2)
+BIN="$("${SB[@]}" --product "$NAME" --show-bin-path 2>/dev/null)/$NAME"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"

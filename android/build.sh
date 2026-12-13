@@ -29,8 +29,14 @@ if [ "$USE_FCM" = 1 ] && [ ! -d "$FCM" ]; then
   USE_FCM=0
 fi
 if [ "$USE_FCM" = 1 ]; then FLAVOR_SRC=src-fcm; else FLAVOR_SRC=src-fdroid; fi
+# FERRY_QUICK=1 (the dev deploy, kit/deploy.sh; never CI, localci or a release): nothing changed since the last APK
+# of this flavor, debug-signed, means done, and the slow DirectStreamTest runs only when its code changed. Everything
+# else (CI, localci, release.sh) builds and tests in full, as before.
+if [ "${FERRY_QUICK:-}" = 1 ] && [ -z "${FERRY_RELEASE_KS:-}" ] && [ -f "$OUT" ] && [ -z "$(find AndroidManifest.xml build.sh src "$FLAVOR_SRC" res test push libs -newer "$OUT" -type f 2>/dev/null | head -1)" ]; then
+  echo "$OUT is up to date (quick build)"; exit 0
+fi
 # Each build works in build/<flavor>/ and leaves the other build's APK in place.
-mkdir -p build && find build -mindepth 1 -maxdepth 1 ! -name 'Ferry*.apk' ! -name 'Ferry*.apk.idsig' ! -name github ! -name fdroid -exec rm -rf {} +
+mkdir -p build && find build -mindepth 1 -maxdepth 1 ! -name 'Ferry*.apk' ! -name 'Ferry*.apk.idsig' ! -name github ! -name fdroid ! -name .directstream-pass -exec rm -rf {} +
 W="build/$FLAVOR"; rm -rf "$W" "$OUT" "$OUT.idsig" && mkdir -p "$W/classes" "$W/dex" "$W/gen"
 
 # Manifest: AndroidManifest.xml is the shared base; the github build adds push/fcm-manifest-*.xml.
@@ -86,33 +92,20 @@ javac --release 17 -nowarn -Xlint:none -cp "$JAR$LIBCP" -d "$W/classes" $(find s
 # Host-side check, not packed: the Mac beacon token matches the Mac's derivation (same vector as ferry-harness).
 mkdir -p "$W/test" && javac --release 17 -nowarn -Xlint:none -cp "$W/classes" -d "$W/test" $(find test -name '*.java')
 T="$W/classes:$W/test"
-java -cp "$T" io.github.ferry_mtp.ferry.MacTokenTest
-java -cp "$T" io.github.ferry_mtp.ferry.BleWireTest
-java -cp "$T" io.github.ferry_mtp.ferry.PrivNetRulesTest
-# P3.4/P3.5: Phone Screen and big files far apart (same table as ferry-harness farGuardTests).
-java -cp "$T" io.github.ferry_mtp.ferry.FarGuardTest
-java -cp "$T" io.github.ferry_mtp.ferry.CableRouteTest     # link onto the tether (P1.14 C)
-java -cp "$T" io.github.ferry_mtp.ferry.PresenceStateTest  # walk-away lock reasons (P4.6)
-java -cp "$T" io.github.ferry_mtp.ferry.HeldLogTest        # held log lines kept until a session reaches the Mac
-java -cp "$T" io.github.ferry_mtp.ferry.NightCutTest       # night standby hint rule (P1.1)
-# Same for the device keyring: pair secrets, join numbers and list text match the Mac's (ferry-harness vectors).
-java -cp "$T" io.github.ferry_mtp.ferry.KeyringTest
-# The bug-report log export removes the same personal fields as the Mac's (LogRedact vectors).
-java -cp "$T" io.github.ferry_mtp.ferry.LogRedactTest
-# Relay room id and token (P3.2) match the Mac's (RelayToken vectors).
-java -cp "$T" io.github.ferry_mtp.ferry.RelayTokenTest
-java -cp "$T" io.github.ferry_mtp.ferry.RelaySocketTest
-java -cp "$T" io.github.ferry_mtp.ferry.WakeTagTest
-# P3.5: STUN codec, probes, candidates and a loopback punch match the Mac's (DirectPathTests vectors).
-java -cp "$T" io.github.ferry_mtp.ferry.DirectPathTest
-# P3.5 part 2: relay notes, DirectStream (loss, reordering, multi-MB) match the Mac's (DirectStreamTests vectors).
-java -cp "$T" io.github.ferry_mtp.ferry.DirectStreamTest
-# SECURITY fix 4: names sealed the same way as the Mac (NamesTests vector), Bonjour Macs told apart by TXT id.
-java -cp "$T" io.github.ferry_mtp.ferry.NamesTest
-# Relay leftovers before the Mac's reply are skipped (12-12 "short frame").
-java -cp "$T" io.github.ferry_mtp.ferry.LeftoverFrameTest
-# file_cancel: stop a link transfer from either device; the transfers view's list and speed (TransferCancelTests vectors).
-java -cp "$T" io.github.ferry_mtp.ferry.TransfersTest
+# Host tests in parallel (one JVM each, ~1-2 s of start-up apiece): output in this order, any failure fails the build.
+TESTS="MacTokenTest BleWireTest PrivNetRulesTest FarGuardTest CableRouteTest PresenceStateTest HeldLogTest NightCutTest KeyringTest LogRedactTest RelayTokenTest RelaySocketTest WakeTagTest DirectPathTest DirectStreamTest NamesTest LeftoverFrameTest TransfersTest"
+# DirectStreamTest simulates loss and multi-MB streams in real time (~48 s of the ~60 s build): it runs when the direct
+# path's code or its tests changed since it last passed (build/.directstream-pass), and only in a quick build.
+DS_STAMP=build/.directstream-pass
+if [ "${FERRY_QUICK:-}" = 1 ] && [ -f "$DS_STAMP" ] && [ -z "$(find src/io/github/ferry_mtp/ferry/Direct*.java src/io/github/ferry_mtp/ferry/Relay*.java src/io/github/ferry_mtp/ferry/Link.java test/io/github/ferry_mtp/ferry/Direct*.java -newer "$DS_STAMP" 2>/dev/null | head -1)" ]; then
+  TESTS="${TESTS/DirectStreamTest/}"; echo "DirectStreamTest: unchanged since it last passed; skipped"
+fi
+mkdir -p "$W/testout"; pids=""
+for t in $TESTS; do java -cp "$T" "io.github.ferry_mtp.ferry.$t" > "$W/testout/$t.txt" 2>&1 & pids="$pids $!"; done
+fail=0; for p in $pids; do wait "$p" || fail=1; done
+for t in $TESTS; do cat "$W/testout/$t.txt"; done
+[ "$fail" = 0 ] || { echo "phone host tests FAILED" >&2; exit 1; }
+case " $TESTS " in *" DirectStreamTest "*) touch "$DS_STAMP" ;; esac
 if [ "$USE_FCM" = 1 ]; then
   # R8 with the libraries' consumer rules (proguard.txt), as Gradle's minify would. Ferry's own code is kept whole and
   # unoptimized: R8 can't scope -dontoptimize to one package, so it is global (~+140 KB; quality over size).
