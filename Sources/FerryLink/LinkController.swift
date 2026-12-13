@@ -924,8 +924,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     func attach(_ s: Session) {
-        // P3.4: a relay session never replaces a nearby one (the phone may still be finishing a relay try).
-        if ["relay", "direct"].contains(s.transportKind), let cur = session, !["relay", "direct"].contains(cur.transportKind) {
+        // P3.4: a relay session never replaces the same phone's nearby one (it may still be finishing a relay try).
+        // Only the same phone: on 12-13 the CMF at home took the Mac first after a restart and this turned the owner's
+        // main phone away on the relay, so the update and Phone Screen went to the CMF. Another phone goes to the slot rules below.
+        if ["relay", "direct"].contains(s.transportKind), let cur = session, !["relay", "direct"].contains(cur.transportKind),
+           cur.peerId == s.peerId || cur.peerId.isEmpty || s.peerId.isEmpty {
             linkLog("relay: turned away a relay session; the phone is linked nearby (\(cur.transportKind))")
             s.close("nearby link is up"); return
         }
