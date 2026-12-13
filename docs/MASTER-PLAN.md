@@ -739,6 +739,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - Test: an emulator image without Play services + ntfy app: wake ≤ 15 s.
 
 **P3.7 Free-tier watch** (2 h) — 🟡 12-11 night: relay/src/policy.js (1-byte class prefix; shed mailbox at 70 %,
+- 12-13 night: ✅ live meter read from the owner's dashboard (last 24 h, a heavy test day): 271 requests (0.3 % of the 100,000/day free cap), 0 errors, CPU P50 2.05 ms / P99 4.76 ms (free cap 10 ms), memory 1.6 MB. Subrequests: 39 FCM sends, 37 Google token fetches (the token is fetched almost every wake: cache it, about 55 ms saved per wake), 1 ntfy. Durable Object usage not on that page.
   address exchange 85 %, wakes and connections 97 %; 2,000 frames per room a day; close 4429 "far apart is busy today;
   nearby works"); one Meter Durable Object, batched writes, ≈ 7 % overhead; `node relay/test/load.mjs` passes. Live check waits for D1.
 - How: the Worker counts requests per day; at 70 % of the free cap it rejects new non-essential frames (clipboard
