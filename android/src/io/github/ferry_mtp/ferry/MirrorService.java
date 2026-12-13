@@ -32,6 +32,7 @@ public class MirrorService extends Service {
     static final int MAX_SIDE = 1920;
     /** 12-12 (owner: "a low grade screen recording"): 6 Mbit/s blurred moving text. Nearby links get 16, the internet relay 4. */
     static int bitrateFor(String kind) { return far(kind) ? 4_000_000 : 16_000_000; }
+    static final int FAR_MAX_SIDE = 1280;
     static boolean far(String kind) { return "relay".equals(kind) || "direct".equals(kind); }
     /** Far apart Phone Screen starts here, not at the 4 Mbit/s ceiling: a mobile uplink often carries 1-2 Mbit/s, and
      *  starting high stalled the picture for seconds (12-13 16:42: 3.7 s behind, 3 fps). The quiet 10 s ramp (×1.25)
@@ -141,7 +142,12 @@ public class MirrorService extends Service {
         Point p = new Point();
         d.getRealSize(p);
         int r = d.getRotation();
-        float s = Math.min(1f, (float) MAX_SIDE / Math.max(p.x, p.y));
+        // Far apart (mobile data) a smaller picture: at 1920 tall the encoder took 28-52 ms a frame (20-35 fps at best)
+        // and each recovery keyframe filled a ~1.5 Mbit/s uplink for half a second (12-13 16:58). At 1280 it encodes
+        // ~2.3x fewer pixels, keyframes shrink with it, and the Mac scales it up.
+        LinkService lsz = LinkService.instance;
+        int side = far(lsz != null ? lsz.linkKind() : "wifi") ? FAR_MAX_SIDE : MAX_SIDE;
+        float s = Math.min(1f, (float) side / Math.max(p.x, p.y));
         int nw = Math.round(p.x * s / 8) * 8, nh = Math.round(p.y * s / 8) * 8;
         if (nw == w && nh == h && r == rot && codec != null) return;
         stopEncoder();
@@ -246,7 +252,12 @@ public class MirrorService extends Service {
                     }
                     gateEpisodes = ep;
                 }
-                if (!kind.equals(bitrateKind)) {
+                if (!kind.equals(bitrateKind) && far(kind) != far(bitrateKind)) {
+                    // Between local and far apart the picture size changes too: a new encoder at the new size.
+                    FerryInput.log("mirror: now over " + kind + ": new picture size");
+                    bitrateKind = kind;
+                    main.post(() -> { w = 0; reconfigureIfNeeded(); });
+                } else if (!kind.equals(bitrateKind)) {
                     int want = startRate(c, kind);
                     Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
                     try { c.setParameters(p); bitrate = want; FerryInput.log("mirror: now over " + kind + ": " + want / 1000 + " kbit/s"); } catch (Exception ignored) { }
