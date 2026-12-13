@@ -3,7 +3,7 @@ import Foundation
 /// Big copies on the cable (MASTER-PLAN P1.14, the owner's spec of 12-13). Pure rules; LinkController and FastLane wire them.
 ///
 /// A. The person picked File transfer: Ferry's copies use the phone's file mode (MTP); the rest runs on Wi-Fi; the
-///    cable link comes back once the copies are done (FilePickHold).
+///    pick holds until the phone is unplugged or leaves file mode itself (CablePick).
 /// B. Plugged in, no pick: everything on the cable link, files included (unchanged).
 /// C. Wired Internet on: the link runs over the tether (the phone moves its session there).
 /// D. Cable only (no Wi-Fi in common): files go over the cable link so the rest keeps working; the person may choose
@@ -22,7 +22,7 @@ public enum CableCopy {
 
     public static let fastLaneMinBytes: Int64 = 300_000_000
 
-    /// - pickedFiles: the person picked File transfer and Ferry holds it (FilePickHold).
+    /// - pickedFiles: the person picked File transfer and Ferry holds it (CablePick).
     /// - overUsb: the link runs on the cable accessory. sameWifi: the phone is on a Wi-Fi this Mac is on (nil: not asked).
     /// - laneOk: the fast lane may be tried (no mirror, nothing else on the cable, not failed recently, Mac unlocked).
     public static func route(size: Int64, pickedFiles: Bool, overUsb: Bool, sameWifi: Bool?, laneOk: Bool) -> Route {
@@ -39,29 +39,31 @@ public enum CableCopy {
     public static let pausedLine = "Faster lane: copying over the phone's file mode. Clipboard, notifications, Phone Screen and control pause until the copy ends."
 }
 
-/// A. How long Ferry keeps a person's File transfer pick before switching the phone back to the cable link.
+/// A. The person's File transfer pick (owner, 12-13: "Why can't I just select and use whatever I want?").
 ///
-/// - Ferry copied something during the pick: back once nothing has been copied for `idleAfterCopy` (5 s).
-/// - Ferry copied nothing (the person picked it for Finder, Android File Transfer, Image Capture…): held for `grace`
-///   (2 min) from the pick, and for as long as another app holds the phone's file mode; then back after 5 s quiet.
-/// - Unplugging ends it as before; the phone leaving file mode itself ends it at once.
-public struct FilePickHold: Equatable {
-    public static let idleAfterCopy: TimeInterval = 5, grace: TimeInterval = 120
-    public let pickedAt: Date
-    public private(set) var lastBusy: Date?
-    public private(set) var copied = false
+/// - It holds until the phone is unplugged or the phone leaves file mode itself (Charging, No data transfer…). Ferry
+///   never switches the phone back on its own, and Ferry's copies use the file mode while it lasts.
+/// - The Mac reads the pick from the cable itself, not only from the phone's message: picking File transfer ends the
+///   cable link, so that message often has no link to travel on (12-13 live: no shared Wi-Fi, the relay slow, and the
+///   Mac switched the phone back 6 s later, three times in a row).
+/// - Changing the USB mode makes the phone leave the Mac's USB briefly (every Android re-enumerates its gadget; seen
+///   0-1 s). Only a longer absence is an unplug (0.4.195 took the gap for an unplug and undid every pick).
+public enum CablePick {
+    /// Gaps shorter than this are a USB mode change, not an unplug.
+    public static let modeChangeGap: TimeInterval = 3
+    /// How soon after the cable link ended the phone must turn up in file mode for that to be the person's pick.
+    public static let pickWindow: TimeInterval = 10
 
-    public init(pickedAt: Date) { self.pickedAt = pickedAt }
-
-    /// One look (every tick while held). copying: Ferry's own file-mode copies run; outside: another app holds the phone.
-    /// True: switch back to the cable link now.
-    public mutating func shouldReturn(now: Date, copying: Bool, outside: Bool) -> Bool {
-        if copying { copied = true }
-        if copying || outside { lastBusy = now; return false }
-        if let b = lastBusy, now.timeIntervalSince(b) < Self.idleAfterCopy { return false }
-        if !copied && now.timeIntervalSince(pickedAt) < Self.grace { return false }
-        return true
+    /// The phone left the cable link and came back in file mode without an unplug, and Ferry didn't make it: a pick.
+    /// - cableEndedAgo: seconds since the cable session ended (nil: it didn't, lately). gap: how long the phone was
+    ///   absent from USB in between (0 if never seen absent). fileMode: it is on the USB now with an MTP/PTP interface.
+    public static func inferred(cableEndedAgo: TimeInterval?, gap: TimeInterval, fileMode: Bool, ferryCaused: Bool) -> Bool {
+        guard fileMode, !ferryCaused, let e = cableEndedAgo, e >= 0, e < pickWindow else { return false }
+        return gap < modeChangeGap
     }
+
+    /// A pick ends when the phone has been gone from USB this long.
+    public static func unplugged(absentFor: TimeInterval) -> Bool { absentFor >= modeChangeGap }
 }
 
 /// E. Where the Mac's internet comes from, for the menu: the phone's tether only when it is the primary route.

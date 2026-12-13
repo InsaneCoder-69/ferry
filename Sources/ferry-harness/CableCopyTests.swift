@@ -14,20 +14,17 @@ func cableCopyTests() {
         check(CableCopy.slowerLine.contains("about 14 MB/s") && CableCopy.slowerLine.contains("3× faster"), "D's line says both speeds")
     }
 
-    test("File transfer pick: back to the cable 5 s after Ferry's copies; 2 min grace when unused; held while another app has it") {
-        let t0 = Date(); func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
-        var h = FilePickHold(pickedAt: t0)
-        check(!h.shouldReturn(now: at(1), copying: true, outside: false), "copying: hold")
-        check(!h.shouldReturn(now: at(40), copying: true, outside: false), "still copying")
-        check(!h.shouldReturn(now: at(44), copying: false, outside: false), "4 s after the copy: hold")
-        check(h.shouldReturn(now: at(46), copying: false, outside: false), "5 s quiet after Ferry's copy: back (no 2 min wait)")
-        var g = FilePickHold(pickedAt: t0)
-        check(!g.shouldReturn(now: at(60), copying: false, outside: false), "unused 1 min: hold (the person may be using Finder)")
-        check(g.shouldReturn(now: at(121), copying: false, outside: false), "unused 2 min: back")
-        var o = FilePickHold(pickedAt: t0)
-        check(!o.shouldReturn(now: at(300), copying: false, outside: true), "another app holds the phone: hold past 2 min")
-        check(!o.shouldReturn(now: at(303), copying: false, outside: false), "it just let go: 5 s quiet first")
-        check(o.shouldReturn(now: at(306), copying: false, outside: false), "then back")
+    test("File transfer pick: read from the cable, held until unplug (owner 12-13)") {
+        check(CablePick.inferred(cableEndedAgo: 0.2, gap: 0.6, fileMode: true, ferryCaused: false), "12-13 06:26:12: link ended, back in file mode 1 s later: a pick")
+        check(CablePick.inferred(cableEndedAgo: 1, gap: 0, fileMode: true, ferryCaused: false), "never seen absent: a pick")
+        check(!CablePick.inferred(cableEndedAgo: 1, gap: 0.5, fileMode: true, ferryCaused: true), "Ferry left the link (fast lane, Phone Files, re-plug, update): not a pick")
+        check(!CablePick.inferred(cableEndedAgo: 1, gap: 0.5, fileMode: false, ferryCaused: false), "back as tethering or charging: not a pick")
+        check(!CablePick.inferred(cableEndedAgo: 8, gap: 6, fileMode: true, ferryCaused: false), "unplugged for 6 s, then the phone's own file mode: a plug-in, not a pick")
+        check(!CablePick.inferred(cableEndedAgo: nil, gap: 0, fileMode: true, ferryCaused: false), "no cable link before (plain plug-in): not a pick")
+        check(!CablePick.inferred(cableEndedAgo: 30, gap: 0, fileMode: true, ferryCaused: false), "long after: not a pick")
+        check(!CablePick.unplugged(absentFor: 0), "12-13 06:28:42: gone for an instant while switching modes: still plugged in")
+        check(!CablePick.unplugged(absentFor: 1.2), "a slow mode change: still plugged in")
+        check(CablePick.unplugged(absentFor: 3), "gone 3 s: unplugged")
     }
 
     test("Wired Internet: the link moves onto the tether; the menu says where the internet comes from") {

@@ -1,5 +1,6 @@
 import AppKit
 import FerryCore
+import LinkCore
 import MTPKit
 import UniformTypeIdentifiers
 
@@ -1084,7 +1085,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if s.active { updateBar(s) } else { transfersChanged() }
     }
 
+    /// The speed shown: the last 3 s, not the average since the start (12-13: read 500, then sank for minutes).
+    private var meter = RateMeter()
+
     private func updateBar(_ s: TransferSummary) {
+        meter.add(now: s.elapsed, moved: Int64(s.bytesDone))
+        let speed = meter.rate ?? 0, left = meter.secondsLeft(remaining: Int64(s.bytesTotal) - Int64(s.bytesDone))
         let toPhone = (s.current ?? controller.transfers.first)?.direction != .toMac
         bar.icon.image = symbol(toPhone ? "arrow.up.circle" : "arrow.down.circle", size: 22)
         let dest = toPhone ? "phone" : "Mac"
@@ -1094,16 +1100,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             bar.line1.stringValue = "Preparing to copy to \(dest)…"
         }
         var parts = ["\(bytes(s.bytesDone)) of \(bytes(s.bytesTotal))"]
-        if s.bytesPerSecond > 0 { parts.append("\(bytes(UInt64(s.bytesPerSecond)))/s") }
-        if let left = s.secondsLeft { parts.append("about \(duration(left)) left") }
+        if speed > 0 { parts.append("\(bytes(UInt64(speed)))/s") }
+        if let left { parts.append("about \(duration(left)) left") }
         if s.filesTotal > 1 { parts.append("file \(min(s.filesDone + 1, s.filesTotal)) of \(s.filesTotal)") }
         bar.line2.stringValue = parts.joined(separator: " · ")
         let fraction = s.bytesTotal > 0 ? Double(s.bytesDone) / Double(s.bytesTotal) : 0
         bar.progress.doubleValue = fraction
         // The island is narrower: the file count goes with the name, and the rest stays short.
         var short = ["\(bytes(s.bytesDone)) of \(bytes(s.bytesTotal))"]
-        if s.bytesPerSecond > 0 { short.append("\(bytes(UInt64(s.bytesPerSecond)))/s") }
-        if let left = s.secondsLeft { short.append("\(duration(left)) left") }
+        if speed > 0 { short.append("\(bytes(UInt64(speed)))/s") }
+        if let left { short.append("\(duration(left)) left") }
         let count = s.filesTotal > 1 ? "  \(min(s.filesDone + 1, s.filesTotal))/\(s.filesTotal)" : ""
         island.update(fraction: fraction, title: (s.current?.name ?? "Preparing…") + count,
                       detail: short.joined(separator: " · "), toPhone: toPhone)

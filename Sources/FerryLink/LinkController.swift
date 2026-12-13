@@ -109,7 +109,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Device keyring (step 3): the devices that trust each other; wraps `store` (DeviceFamily.swift).
     lazy var family = DeviceFamily(link: self)
     var server: LinkServer!
-    var session: Session?
+    var session: Session? { didSet { TransferBoard.shared.setRoute(session?.transportKind) } }
     var phoneName = ""
     var battery = ""
     var lastChange = NSPasteboard.general.changeCount
@@ -233,10 +233,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     public var fastLaneSend: ((URL) -> Bool)?
     public static let fastLaneMinBytes: Int64 = 300_000_000
     /// While true the cable stays in the phone's file mode (set by the fast lane).
-    /// The person switched the phone to File transfer themselves. P1.14 A: Ferry's copies use it while it lasts, and
-    /// the cable link comes back once they are done (FilePickHold), not only at the unplug.
-    public private(set) var userChoseFiles = false { didSet { if !userChoseFiles { filePick = nil } } }
-    private var filePick: FilePickHold?
+    /// The person switched the phone to File transfer themselves. P1.14 A (owner, 12-13): Ferry's copies use it, and it
+    /// holds until the phone is unplugged or leaves file mode itself; Ferry never switches it back (CablePick).
+    public private(set) var userChoseFiles = false
+    /// When the cable link last ended, and since when the phone has been gone from the Mac's USB (CablePick).
+    private var cableEndedAt: Date?
+    private var usbAbsentSince: Date?, lastUsbGap: TimeInterval = 0
+    /// A pick read from the cable: the phone's hello can lag behind its own USB broadcast and still say "no pick".
+    private var pickSeenOnCableAt = Date.distantPast
     /// Set by the app: Ferry's own file-mode copies are running; another app (Photos, Image Capture…) holds the phone.
     public var fileModeCopying: () -> Bool = { false }
     public var fileModeOutside: () -> Bool = { false }
@@ -383,19 +387,30 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if Date().timeIntervalSince(p.since) < 12 { return }
             usbPending = nil; usbFailed(); linkLog("usb: the phone did not answer on the cable"); return
         }
-        // The person picked File transfer on the phone: leave it so (the rest stays on Wi-Fi) until it's unplugged.
+        // How long the phone is gone from the Mac's USB: a mode change makes it vanish for an instant, an unplug longer.
+        let absent = UsbAoa.candidates().isEmpty && UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) != true
+        if absent { if usbAbsentSince == nil { usbAbsentSince = Date() } }
+        else if let a = usbAbsentSince { lastUsbGap = Date().timeIntervalSince(a); usbAbsentSince = nil }
+        // The person picked File transfer: the cable link ended and the phone came straight back in file mode. Read it
+        // here too, since the phone's own message often has no link to travel on (no shared Wi-Fi).
+        if !userChoseFiles, !absent, !overUsb, let ended = cableEndedAt {
+            let fileMode = UsbAoa.describeAll().contains { d in d.contains("06/01") && (usbSerial.map { d.contains(" \($0) ") } ?? true) }
+            let ferryCaused = fastLane || Date().timeIntervalSince(weLeftCableAt) < 10 || updateOverUsbAt != nil
+            if CablePick.inferred(cableEndedAgo: Date().timeIntervalSince(ended), gap: lastUsbGap, fileMode: fileMode, ferryCaused: ferryCaused) {
+                cableEndedAt = nil; userChoseFiles = true; pickSeenOnCableAt = Date()
+                linkLog(String(format: "usb: File transfer was picked on the phone (seen on the cable: back in file mode %.1f s after the link ended); keeping it until the phone is unplugged or leaves file mode", Date().timeIntervalSince(ended)))
+            } else if Date().timeIntervalSince(ended) >= CablePick.pickWindow || fileMode || ferryCaused { cableEndedAt = nil }
+        }
+        // The person picked File transfer on the phone: leave it so (Ferry's copies use it, the rest stays on Wi-Fi)
+        // until it's unplugged or the phone leaves file mode. A mode change's brief gap is not an unplug.
         if userChoseFiles {
-            if UsbAoa.candidates().isEmpty, UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) != true {
-                userChoseFiles = false; linkLog("usb: phone unplugged; the cable link is used again next time")
-                return
+            if let a = usbAbsentSince {
+                let gone = Date().timeIntervalSince(a)
+                if CablePick.unplugged(absentFor: gone) {
+                    userChoseFiles = false; linkLog("usb: phone unplugged; the cable link is used again next time")
+                } else { usbTickAt(CablePick.modeChangeGap - gone + 0.1) }
             }
-            if filePick == nil { filePick = FilePickHold(pickedAt: Date()) }
-            let copied = filePick!.copied
-            guard filePick!.shouldReturn(now: Date(), copying: fileModeCopying(), outside: fileModeOutside()) else { return }
-            linkLog("usb: " + (copied ? "copies over File transfer are done" : "File transfer unused by Ferry for 2 min and no other app holds it")
-                    + "; back to the cable link")
-            userChoseFiles = false
-            usbSettle.leftFileMode(now: Date())
+            return
         }
         let wantMtp = filesNeedMtp() || fastLane
         if overUsb {
@@ -1169,6 +1184,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 self.cableAfterUpdateCheck(after: wait, waitedOnce: false)
             }
             if let k = ended?.transportKind { self.lastEnded = (k, Date()) }
+            if ended?.transportKind == "usb" { self.cableEndedAt = Date() }
             self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
             self.macBeacon.setLinkUp(false)
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
@@ -1219,7 +1235,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             fs.phoneHasParts = ((m["ver"] as? NSNumber)?.intValue ?? 0) >= 121
             if !phoneInput, m["inputSwitched"] as? Bool == true { restartStuckControl() }
             // Newer phones say whether a person's File transfer pick still holds; a pick it no longer holds ends here.
-            if m["userFiles"] as? Bool == false, userChoseFiles {
+            if m["userFiles"] as? Bool == false, userChoseFiles, Date().timeIntervalSince(pickSeenOnCableAt) > 10 {
                 userChoseFiles = false; linkLog("usb: the phone no longer holds a File transfer pick; the cable link is used again")
                 usbSettle.leftFileMode(now: Date()); usbTickAt(0.1)
             }
@@ -1269,8 +1285,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "usb_user_files":
             // Ferry's own switches (fast lane, Phone Files) don't count; a person's tap does.
             if !fastLane, Date().timeIntervalSince(weLeftCableAt) > 10 {
-                userChoseFiles = true
-                linkLog("usb: File transfer was picked on the phone; Ferry's copies use it (the rest runs over Wi-Fi), then the cable link comes back")
+                if !userChoseFiles { linkLog("usb: File transfer was picked on the phone; keeping it (Ferry's copies use it, the rest runs over Wi-Fi) until the phone is unplugged or leaves file mode") }
+                userChoseFiles = true; cableEndedAt = nil
             } else if !fastLane {
                 // Ferry's own re-plug left the phone in its default mode: tell the phone, or it repeats this as a pick
                 // to every later session.

@@ -1,4 +1,5 @@
 import Foundation
+import LinkCore
 
 /// Every transfer between this Mac and a phone (Ferry link files both ways, Quick Share both ways), combined into
 /// one progress: Ferry's window shows it, and so does the notch island when Ferry is not in front.
@@ -14,20 +15,29 @@ public final class TransferBoard {
     var hubChange: ((Double, String, String, Bool) -> Void)?
     var hubFinish: ((Bool, String) -> Void)?
 
-    private struct Item { var name: String; var size: Int64; var done: Int64; let toPhone: Bool }
+    private struct Item { var name: String; var size: Int64; var done: Int64; let toPhone: Bool; var counted = false }
     private let q = DispatchQueue(label: "ferry.transfers")
     private var items: [String: Item] = [:]
     private var order: [String] = []
     private var batchStart = Date(), batchBytes: Int64 = 0, finishedBytes: Int64 = 0
     private var okFiles = 0, failed = 0, batchToPhone = true, batchQuiet = true
     private var lastPush = Date.distantPast, pending = false
+    /// Bytes really moved in this batch (a resumed file's first jump is its earlier part, not counted) and the speed
+    /// over the last 3 s (RateMeter; 12-13: the average since the start read 500, then sank).
+    private var moved: Int64 = 0, meter = RateMeter()
+    private var routeNow: String?
+    /// The path the link runs on now ("the cable link", "Wi-Fi", "far apart"…), shown with the speed. Any thread.
+    func setRoute(_ kind: String?) {
+        let name: String? = kind.map { ["usb": "the cable link", "wifi": "Wi-Fi", "relay": "far apart (relay)", "direct": "far apart (direct)", "ble": "Bluetooth"][$0] ?? $0 }
+        q.async { self.routeNow = name }
+    }
 
     public var isBusy: Bool { q.sync { !items.isEmpty } }
 
     /// quiet: Ferry's own file (the phone app update): progress shows, but no "Sent 1 file" line when it ends.
     func start(_ id: String, name: String, size: Int64, toPhone: Bool, quiet: Bool = false) {
         q.async {
-            if self.items.isEmpty { self.batchStart = Date(); self.okFiles = 0; self.failed = 0; self.finishedBytes = 0; self.batchToPhone = toPhone; self.batchQuiet = true }
+            if self.items.isEmpty { self.batchStart = Date(); self.okFiles = 0; self.failed = 0; self.finishedBytes = 0; self.batchToPhone = toPhone; self.batchQuiet = true; self.moved = 0; self.meter.reset() }
             if !quiet { self.batchQuiet = false }
             self.items[id] = Item(name: name, size: max(size, 0), done: 0, toPhone: toPhone)
             self.order.append(id)
@@ -37,7 +47,9 @@ public final class TransferBoard {
 
     func progress(_ id: String, done: Int64) {
         q.async {
-            guard self.items[id] != nil else { return }
+            guard let it = self.items[id] else { return }
+            // The first report of a resumed file is where it resumes: no bytes moved for it.
+            if it.counted { self.moved += max(0, done - it.done) } else { self.items[id]!.counted = true; if done < 4_000_000 { self.moved += done } }
             self.items[id]!.done = done
             self.push(force: false)
         }
@@ -46,7 +58,9 @@ public final class TransferBoard {
     func add(_ id: String, bytes: Int64) {
         q.async {
             guard self.items[id] != nil else { return }
-            self.items[id]!.done += bytes
+            // The first add of a resumed file is where it resumes (LinkController adds `from`): not moved now.
+            if self.items[id]!.counted || bytes < 4_000_000 { self.moved += max(0, bytes) }
+            self.items[id]!.done += bytes; self.items[id]!.counted = true
             self.push(force: false)
         }
     }
@@ -107,15 +121,14 @@ public final class TransferBoard {
         let cur = order.first.flatMap { items[$0] }
         let more = items.count > 1 ? "  +\(items.count - 1) more" : ""
         let title = (cur?.name ?? "Preparing…") + more
-        let secs = max(now.timeIntervalSince(batchStart), 0.001)
-        let speed = Double(done) / secs
+        meter.add(now: now.timeIntervalSince(batchStart), moved: moved)
         var detail = Self.mb(done) + " of " + Self.mb(total)
-        if secs > 0.7 && speed > 0 {
+        if let speed = meter.rate, speed > 0 {
             detail += String(format: " · %@/s", Self.mb(Int64(speed)))
-            let left = Double(total - done) / speed
-            if left > 2 { detail += left < 60 ? " · \(Int(left)) s left" : " · \(Int(left / 60)) min left" }
+            if let left = meter.secondsLeft(remaining: total - done), left > 2 { detail += left < 60 ? " · \(Int(left)) s left" : " · \(Int(left / 60)) min left" }
         }
         detail += (cur?.toPhone ?? batchToPhone) ? " · to phone" : " · from phone"
+        if let r = routeNow { detail += " · over " + r }
         let toPhone = cur?.toPhone ?? batchToPhone
         DispatchQueue.main.async {
             self.onChange?(frac, title, detail, toPhone)
@@ -125,6 +138,9 @@ public final class TransferBoard {
 
     private func finishBatch() {
         let n = okFiles, f = failed, toPhone = batchToPhone
+        let secs = Date().timeIntervalSince(batchStart)
+        linkLog(String(format: "transfers: %d ok, %d failed, %@ moved %@ in %.1f s (%.1f MB/s)%@", n, f, Self.mb(moved), toPhone ? "to the phone" : "from the phone",
+                       secs, secs > 0 ? Double(moved) / secs / 1e6 : 0, routeNow.map { " over " + $0 } ?? ""))
         let quiet = batchQuiet && f == 0       // the phone app update: end the progress, but no "Sent 1 file" line
         let what = n == 1 ? "1 file" : "\(n) files"
         let title = f > 0 ? (n > 0 ? "\(what) done, \(f) didn't copy: send those again" : (f == 1 ? "The file didn't copy: send it again" : "\(f) files didn't copy: send them again"))
