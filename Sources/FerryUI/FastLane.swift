@@ -18,6 +18,15 @@ final class FastLane {
     private var later: [URL] = []
     private var partials: [String] = []
     private var lastNudge = Date.distantPast, lockedSince: Date?
+    private var names: [String] = []
+
+    /// "a.mkv" → "a (2).mkv", "a (3).mkv"… the first one not in `taken` (lowercased names).
+    static func freeName(_ name: String, taken: Set<String>) -> String {
+        guard taken.contains(name.lowercased()) else { return name }
+        let ext = (name as NSString).pathExtension, base = (name as NSString).deletingPathExtension
+        for i in 2... { let n = ext.isEmpty ? "\(base) (\(i))" : "\(base) (\(i)).\(ext)"; if !taken.contains(n.lowercased()) { return n } }
+        return name
+    }
 
     init(link: LinkController, controller: PhoneController, combined: CombinedProvider) {
         self.link = link; self.controller = controller; self.combined = combined
@@ -139,23 +148,25 @@ final class FastLane {
                     linkLog("fast lane: couldn't read the phone's Download folder (it left file mode?); sending over the link instead")
                     return self.finish(fallBack: true)
                 }
-                // A name already in Download goes over the link, which picks a free name: the lane never touches
-                // a file that was there before, so a partial it leaves behind is always its own.
-                let taken = Set(have.map { $0.name.lowercased() })
-                let clash = self.queue.filter { taken.contains($0.lastPathComponent.lowercased()) }
-                self.queue.removeAll { taken.contains($0.lastPathComponent.lowercased()) }
-                self.later += clash
-                if self.queue.isEmpty { return self.finish(fallBack: true) }
+                // A name already in Download gets a free one ("name (2).ext"), like the link does: the lane never
+                // touches a file that was there before, so a partial it leaves behind is always its own. (12-13: a
+                // clash used to send the whole file over the cable link at a third of the speed, silently.)
+                var taken = Set(have.map { $0.name.lowercased() })
+                self.names = self.queue.map { u in
+                    let n = FastLane.freeName(u.lastPathComponent, taken: taken); taken.insert(n.lowercased())
+                    if n != u.lastPathComponent { linkLog("fast lane: \(u.lastPathComponent) is already in Download; copying it as \(n)") }
+                    return n
+                }
                 self.copy(into: folder)
             }
         }
     }
 
     private func copy(into folder: FolderRef) {
-        let urls = queue; queue = []
+        let urls = queue, names = self.names; queue = []; self.names = []
         let t0 = Date()
         let size = urls.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
-        let items = controller.upload(urls, to: folder)
+        let items = controller.upload(urls, to: folder, names: names.count == urls.count ? names : nil)
         func poll() {
             // Progress shows through the controller's own transfer bar and island.
             guard items.allSatisfy({ $0.isFinished }) else {
@@ -167,7 +178,7 @@ final class FastLane {
                            Double(size) / 1e6, dt, Double(size) / 1e6 / max(dt, 0.001)))
             for (u, t) in zip(urls, items) { if case .done = t.status { linkLog("file sent: \(u.lastPathComponent) over the fast lane") } }
             if failed.isEmpty { Self.failedBefore = false }
-            partials = failed.map { "/Download/" + $0.lastPathComponent }
+            partials = zip(urls, items).filter { f in failed.contains(f.0) }.map { "/Download/" + $0.1.name }
             queue = failed + queue
             finish(fallBack: !queue.isEmpty)
         }
