@@ -241,6 +241,10 @@ public final class DirectTransport: LinkTransport {
         q.async { [self] in
             guard deadWhy == nil, closingUntil == nil else { return }
             if peer != nil, !inflight.isEmpty || unsent.count > 0 || !pendingSends.isEmpty {
+                // The owner (a Session) lets go of this transport right after cancel(), and the timer holds it weakly:
+                // without this hold the stream was freed mid-linger, its close never went out and its socket shut
+                // (12-13 13:10:31 live: a close during a file send; the phone noticed only 31 s later). Released in endPath.
+                lingerHold = self
                 closingUntil = Self.now() + Self.linger
                 busyTick = true; timer?.schedule(deadline: .now() + 0.01, repeating: 0.01)
             } else { fail("cancelled", tellPeer: true) }
@@ -249,6 +253,8 @@ public final class DirectTransport: LinkTransport {
     /// How long a close waits for unacknowledged bytes.
     public static let linger: TimeInterval = 1.5
     private var closingUntil: TimeInterval?
+    /// Keeps this stream alive from a lingering cancel() until its path ends.
+    private var lingerHold: DirectTransport?
 
     public var isDead: Bool { q.sync { deadWhy != nil } }
 
@@ -688,6 +694,8 @@ public final class DirectTransport: LinkTransport {
         guard !pathClosed else { return }
         pathClosed = true
         let p = path
+        let hold = lingerHold; lingerHold = nil
+        q.asyncAfter(deadline: .now() + 0.1) { _ = hold }       // freed after the socket closes below
         q.asyncAfter(deadline: .now() + 0.05) { p.close() }       // let delayed test datagrams go first
     }
 

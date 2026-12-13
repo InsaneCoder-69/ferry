@@ -288,6 +288,31 @@ func directStreamTests() {
         check(accepted.value == .some(nil) && late.value == .some("cancelled"), "the send before the close is accepted, one after it refused")
     }
 
+    test("direct stream: a close mid-transfer whose owner lets go at once is still heard within 3 s (10 % loss)") {
+        // 12-13 13:10:31 live: Session.close cancels its DirectTransport and drops it; with bytes in flight the linger
+        // ran on a weak timer, the stream was freed, and the phone never heard the close (ended 31 s later).
+        var heard = 0
+        for i in 0..<5 {
+            let endP = Box<String?>(nil)
+            let p: DirectTransport
+            do {
+                let (m, pp) = try pair(DirectTransport.Shim(drop: 0.1, delay: 0, maxDelay: 0, seed: UInt64(4400 + i), latency: 0.02))
+                p = pp
+                let q = DispatchQueue(label: "direct-drop-\(i)")
+                m.start(queue: q) { _ in }; p.start(queue: q) { endP.value = $0 }
+                func read() { p.receive(exactly: 65536) { b, _ in if b != nil { read() } } }
+                read()
+                m.send(Data(count: 4 << 20)) { _ in }
+                _ = wait(0.3) { false }                                   // a full window in flight
+                m.cancel()
+            }                                                             // m: no strong reference left here
+            let t0 = Date()
+            if wait(3, { endP.value != nil }) { heard += 1 } else { print("     close not heard in 3 s (run \(i)), after \(Date().timeIntervalSince(t0))") }
+            p.cancel()
+        }
+        check(heard == 5, "the close is heard within 3 s every time (\(heard) of 5)")
+    }
+
     test("direct stream: the close is acknowledged: 300 closes at 10 % loss, every one heard, no hang") {
         var hangs = 0, acked = 0
         for i in 0..<300 {

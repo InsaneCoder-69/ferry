@@ -133,6 +133,21 @@ public class DirectStreamTest {
         check(hangs == 0, "every close heard by the other side (" + hangs + " hangs of 300)");
         System.out.println("     DirectStreamTest: closes heard, slowest " + slowest + " ms, " + slow + " over 3 s (load)");
         check(acked >= 297, "the closer saw the ack " + acked + " times of 300");
+        // Twin of the Mac's: a close while a full window is in flight at 10 % loss is heard within 3 s.
+        int midHeard = 0;
+        for (int i = 0; i < 5; i++) {
+            DirectStream[] c = pair(new DirectStream.Shim(0.1, 0, 0, 4400 + i, 20));
+            final DirectStream cm = c[0], cp = c[1];
+            Thread w = new Thread(() -> { try { byte[] b = new byte[64 << 10]; for (int kk = 0; kk < 64; kk++) cm.socket().getOutputStream().write(b); } catch (Exception e) { } });
+            w.setDaemon(true); w.start();
+            Thread r = new Thread(() -> { try { byte[] b = new byte[65536]; java.io.InputStream in = cp.socket().getInputStream(); while (in.read(b) >= 0) { } } catch (Exception e) { } });
+            r.setDaemon(true); r.start();
+            Thread.sleep(300);
+            cm.close();
+            if (waitFor(3000, cp::isDead)) midHeard++;
+            cp.close();
+        }
+        check(midHeard == 5, "a close mid-transfer at 10 % loss heard within 3 s (" + midHeard + " of 5)");
         // An older peer that never acks: the closer gives up quietly after about 1.5 s.
         DirectStream[] old = pair(null);
         old[1].setShim(new DirectStream.Shim(1, 0, 0, 5));
