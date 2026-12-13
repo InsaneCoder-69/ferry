@@ -33,6 +33,31 @@ public enum CableCopy {
         return .fastLane
     }
 
+    // MARK: the person chooses the lane (owner 12-13: "let them choose it")
+
+    /// From this size a copy over the cable asks: fast lane or cable link. Smaller ones take the cable link without a
+    /// question: switching the phone's USB mode and back takes longer than such a copy does.
+    public static let askMinBytes: Int64 = 50_000_000
+    /// Speeds measured on the realme over USB 2.0 (12-13): file mode ~41 MB/s, the cable link ~15 MB/s.
+    public static let fastRate = 40e6, linkRate = 15e6
+    public static let fastButton = "Fast lane", linkButton = "Cable link"
+
+    /// The question's title and text. sameWifi: the phone is on a Wi-Fi this Mac is on (false: nothing else to move to).
+    public static func laneQuestion(size: Int64, files: Int, phone: String, sameWifi: Bool) -> (title: String, text: String) {
+        func secs(_ r: Double) -> String {
+            let s = Int((Double(size) / r).rounded(.up))
+            return s < 90 ? "about \(max(s, 1)) s" : "about \(Int((Double(s) / 60).rounded())) min"
+        }
+        let what = files == 1 ? String(format: "%.1f GB", Double(size) / 1e9) : String(format: "%d files, %.1f GB", files, Double(size) / 1e9)
+        let title = "Send \(what) to \(phone.isEmpty ? "the phone" : phone) over the cable?"
+        let rest = sameWifi
+            ? "everything else (clipboard, notifications, Phone Screen, control) moves to Wi-Fi and keeps working, then comes back to the cable"
+            : "everything else (clipboard, notifications, Phone Screen, control) pauses, because the phone and this Mac share no Wi-Fi; it comes back on the cable when the copy ends"
+        let text = "\(fastButton): about 40 MB/s, \(secs(fastRate)). While it copies, \(rest).\n\n"
+            + "\(linkButton): about 15 MB/s, \(secs(linkRate)). Everything stays on the cable and keeps working."
+        return (title, text)
+    }
+
     /// The line shown with a big copy on the cable link when there is no Wi-Fi in common (D).
     public static let slowerLine = "Copying over the cable link (about 14 MB/s) so everything else keeps working. Faster lane: about 3× faster, but other features pause until the copy ends."
     public static let fasterButton = "Use the faster lane"

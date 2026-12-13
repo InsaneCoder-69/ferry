@@ -425,7 +425,10 @@ public class FerryInput extends AccessibilityService {
     }
 
     /** Opens the phone's USB choice for the fast lane. False: nothing to open yet (try again shortly) or not now. */
-    static boolean pickUsbFiles(android.content.Context c, long size) {
+    static boolean pickUsbFiles(android.content.Context c, long size) { return pickUsbFiles(c, size, false); }
+    /** person: the person taps (Ferry's own tap failed or can't work here): Ferry opens the choice and says what to tap,
+     *  and leaves it open for 2 min. */
+    static boolean pickUsbFiles(android.content.Context c, long size, boolean person) {
         String why = usbFilesBlocker(c);
         if (!why.isEmpty()) { log("fast lane: can't switch the phone to file mode (" + why + ")"); return false; }
         usbFilesLabel = settingsText(c, "usb_use_file_transfers", "File transfer").trim();
@@ -448,16 +451,22 @@ public class FerryInput extends AccessibilityService {
             log("fast lane: opened USB Preferences");
         }
         if (!opened) return false;
-        expectUsbFilesUntil = SystemClock.uptimeMillis() + 20_000;
+        expectUsbFilesUntil = SystemClock.uptimeMillis() + (person ? 120_000 : 20_000);
         usbShadeTapped = false;
+        personTaps = person;
         usbChoiceOpenedAt = SystemClock.elapsedRealtime(); usbSettleNoted = false;
         if (instance != null) { instance.usbLooks = 0; instance.h.postDelayed(instance.usbFilesTick, 300); }
-        if (instance != null) { instance.h.removeCallbacks(instance.closeUsbChoice); instance.h.postDelayed(instance.closeUsbChoice, 21_000); }
-        if (!canTapUsbFiles()) {
-            // The person taps: say exactly what, and why, over the pop-up.
-            String mb = size > 0 ? String.format(java.util.Locale.ROOT, "%.1f GB", size / 1e9) : "this file";
-            android.widget.Toast.makeText(c, "Ferry: tap \u201c" + usbFilesLabel + "\u201d to send " + mb + " to your Mac 2\u00d7 faster",
-                    android.widget.Toast.LENGTH_LONG).show();
+        if (instance != null) { instance.h.removeCallbacks(instance.closeUsbChoice); instance.h.postDelayed(instance.closeUsbChoice, person ? 121_000 : 21_000); }
+        if (person || !canTapUsbFiles()) {
+            // The person taps: say exactly what, and why, over the pop-up (twice: one toast lasts only ~3.5 s).
+            String mb = size > 0 ? String.format(java.util.Locale.ROOT, "%.1f GB", size / 1e9) : "your file";
+            String say = "Ferry fast lane: tap \u201c" + usbFilesLabel + "\u201d. If the phone asks for your fingerprint or PIN, give it. "
+                    + mb + " then goes to your Mac about 3\u00d7 faster.";
+            android.widget.Toast.makeText(c, say, android.widget.Toast.LENGTH_LONG).show();
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                LinkService ls = LinkService.instance;
+                if (ls == null || !ls.inFileMode()) android.widget.Toast.makeText(c, say, android.widget.Toast.LENGTH_LONG).show();
+            }, 4000);
             log("fast lane: waiting for the person to tap " + usbFilesLabel);
         }
         return true;
@@ -465,7 +474,7 @@ public class FerryInput extends AccessibilityService {
 
     private static String usbFilesLabel = "File transfer";
     private static String usbNoteTitle = "";
-    private static boolean usbShadeTapped, usbSettleNoted;
+    private static boolean usbShadeTapped, usbSettleNoted, personTaps;
     private static long usbChoiceOpenedAt;
     /** Letters and digits only, lower case: "File transfer / Android Auto" with any slash or space Android uses. */
     private static String norm(CharSequence x) {
@@ -569,6 +578,7 @@ public class FerryInput extends AccessibilityService {
         // still coming up from the cable link, Android applies "data unlocked" without restarting its file service,
         // which then serves no storage at all (own runs 12-13: 4 of 4 early picks gave the Mac an empty phone for 15+ s;
         // 5 of 5 picks after the default mode came up showed storage in ~1 s). After 6 s, pick anyway.
+        if (personTaps) return;          // the person taps it; Ferry only opened the choice
         long settled = LinkService.usbSettledAt, nowR = SystemClock.elapsedRealtime();
         long waited = nowR - usbChoiceOpenedAt;
         if ((settled == 0 || nowR - settled < 1000) && waited < 6000) {

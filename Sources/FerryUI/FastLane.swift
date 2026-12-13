@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import FerryCore
 import FerryLink
 import LinkCore
@@ -19,6 +19,58 @@ final class FastLane {
     private var partials: [String] = []
     private var lastNudge = Date.distantPast, lockedSince: Date?
     private var names: [String] = [], retried = false
+
+    // MARK: the person taps File transfer (owner 12-13)
+
+    static let personWait: TimeInterval = 120
+    private var personAsked = false, personSince: Date?
+    private var personAlert: NSAlert?
+    private var personTarget: PersonTarget?
+    private final class PersonTarget: NSObject {
+        let onLink: () -> Void, onCancel: () -> Void
+        init(link: @escaping () -> Void, cancel: @escaping () -> Void) { onLink = link; onCancel = cancel }
+        @objc func useLink() { onLink() }
+        @objc func cancel() { onCancel() }
+    }
+
+    /// Opens the phone's USB choice for the person (no tap by Ferry) and says on the Mac exactly what to do. Once per
+    /// copy. False when it was asked already.
+    private func askPerson(_ why: String) -> Bool {
+        guard !personAsked else { return false }
+        personAsked = true; personSince = Date(); lockedSince = nil
+        let size = queue.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
+        let reached = link.phoneReachable
+        link.askPhoneForFileMode(size: size, person: true)
+        linkLog("fast lane: asking the person to tap File transfer on the phone (\(why))" + (reached ? "" : "; the phone can't be reached to open its USB options"))
+        let a = NSAlert()
+        a.messageText = "Tap “File transfer” on your phone"
+        a.informativeText = "\(why)\n\n"
+            + (reached ? "On your phone, Ferry has opened the USB options (“Use USB for”). "
+                       : "On your phone, pull down the notifications and tap the USB one (“Charging this device via USB” or similar) to see the USB options. ")
+            + "Tap “File transfer” (on some phones it’s called “File transfer / Android Auto” or “Transfer files”). "
+            + "If the phone asks you to unlock it or for your fingerprint, PIN or pattern, do that too.\n\n"
+            + "The copy starts on the fast lane as soon as the phone opens its files to this Mac. This window closes by itself."
+        let t = PersonTarget(link: { [weak self] in
+            guard let self, self.running else { return }
+            linkLog("fast lane: the person chose the cable link instead")
+            self.finish(fallBack: true)
+        }, cancel: { [weak self] in
+            guard let self, self.running else { return }
+            linkLog("fast lane: the person cancelled the copy")
+            self.queue = []; self.later = []
+            self.finish(fallBack: false)
+        })
+        let l = a.addButton(withTitle: "Use the cable link instead"); l.target = t; l.action = #selector(PersonTarget.useLink)
+        let c = a.addButton(withTitle: "Cancel this copy"); c.target = t; c.action = #selector(PersonTarget.cancel)
+        a.layout(); a.window.level = .floating; a.window.center()
+        personAlert = a; personTarget = t
+        NSApp.activate(ignoringOtherApps: true)
+        a.window.makeKeyAndOrderFront(nil)
+        return true
+    }
+    private func closePersonAsk() {
+        personAlert?.window.orderOut(nil); personAlert = nil; personTarget = nil
+    }
 
     /// "a.mkv" → "a (2).mkv", "a (3).mkv"… the first one not in `taken` (lowercased names).
     static func freeName(_ name: String, taken: Set<String>) -> String {
@@ -44,7 +96,9 @@ final class FastLane {
     /// Main queue. True: the fast lane took the file (it may still hand it to the link later).
     func send(_ url: URL) -> Bool {
         if running { queue.append(url); return true }
-        guard !controller.hasActiveTransfers, !Self.failedBefore else { return false }
+        // The person chose the fast lane (LaneAsk): a phone where Ferry's own tap failed before still gets it, with
+        // the person tapping (askPerson below).
+        guard !controller.hasActiveTransfers else { return false }
         running = true; queue = [url]
         link.phoneOnSameWifi { [weak self] ok in
             guard let self else { return }
@@ -56,10 +110,12 @@ final class FastLane {
                 return self.fallBack()
             }
             let size = self.queue.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
-            self.link.askPhoneForFileMode(size: size)
             self.link.fastLane = true
-            if !self.link.phoneTapsFileMode {        // the person has to tap: say so here too, not only on the phone
-                self.link.fastLaneAsk = String(format: "On the phone, tap “File transfer” in the USB pop-up: %.1f GB goes 2× faster. Nothing else stops; if you don't, it goes the normal way in 35 s.", Double(size) / 1e9)
+            if Self.failedBefore || !self.link.phoneTapsFileMode {
+                // Ferry can't switch this phone by itself: open the phone's USB choice and ask the person right away.
+                _ = self.askPerson(Self.failedBefore ? "Ferry couldn’t switch this phone’s USB mode by itself last time." : "Ferry can’t switch this phone’s USB mode by itself.")
+            } else {
+                self.link.askPhoneForFileMode(size: size)
             }
             self.waitForFileMode(since: Date())
         }
@@ -83,9 +139,13 @@ final class FastLane {
         guard !running, !urls.isEmpty else { return }
         running = true; queue = urls
         let size = urls.reduce(Int64(0)) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
-        link.askPhoneForFileMode(size: size)
         link.fastLane = true
-        link.fastLaneAsk = CableCopy.pausedLine + (link.phoneTapsFileMode ? "" : " On the phone, tap “File transfer” in the USB pop-up.")
+        link.fastLaneAsk = CableCopy.pausedLine
+        if Self.failedBefore || !link.phoneTapsFileMode {
+            _ = askPerson(Self.failedBefore ? "Ferry couldn’t switch this phone’s USB mode by itself last time." : "Ferry can’t switch this phone’s USB mode by itself.")
+        } else {
+            link.askPhoneForFileMode(size: size)
+        }
         waitForFileMode(since: Date())
     }
 
@@ -93,8 +153,11 @@ final class FastLane {
         // Ready on the USB file-mode phone itself, not the same phone over the link (that copy would go over Wi-Fi).
         if let id = combined.usbPhoneID, controller.phoneID == id, case .ready = controller.state, !controller.storages.isEmpty {
             if link.fastLaneAsk != nil && !link.fastLanePausesAll { link.fastLaneAsk = nil }
+            if personSince != nil { linkLog(String(format: "fast lane: the phone's files are open after the person's tap (%.0f s)", Date().timeIntervalSince(personSince!))) }
+            closePersonAsk()
             return findDownload()
         }
+        guard running else { return }       // cancelled from the question
         // The phone leaves the cable link within a second or two; file mode, when it comes, follows in ~4 s more.
         // Ferry's own tap takes a few seconds; a person reading the hint gets longer.
         // The phone's USB notification can take ~8 s to appear after the link ends; a person reading the hint, longer.
@@ -106,9 +169,14 @@ final class FastLane {
             linkLog("fast lane: the phone's file mode is on the USB; moving Phone Files onto it")
             controller.devicesChanged()
         }
-        let auto = link.phoneTapsFileMode, limit: TimeInterval = auto ? 30 : 35
-        if Date().timeIntervalSince(since) > limit {
-            if auto {
+        let auto = link.phoneTapsFileMode, limit: TimeInterval = personSince != nil ? Self.personWait : (auto ? 30 : 35)
+        if Date().timeIntervalSince(personSince ?? since) > limit {
+            // Owner 12-13: the person chose the fast lane, so it doesn't quietly go the slow way. First the person is
+            // asked to tap File transfer; only after that (2 min) does it go over the cable link.
+            if askPerson("Ferry couldn’t switch the phone’s USB mode by itself.") { return waitForFileMode(since: Date()) }
+            if personSince != nil {
+                linkLog("fast lane: File transfer wasn't tapped within \(Int(Self.personWait)) s; sending over the cable link instead")
+            } else if auto {
                 linkLog("fast lane: the phone didn't come up in file mode within \(Int(limit)) s; not trying again on this phone; sending over the link instead")
                 Self.failedBefore = true
             } else {
@@ -121,8 +189,9 @@ final class FastLane {
         // A phone that is really locked stays so: give up after 15 s of it.
         if case .locked = controller.state {
             if lockedSince == nil { lockedSince = Date(); linkLog("fast lane: file mode is up but shows no storage yet; waiting") }
-            if Date().timeIntervalSince(lockedSince!) > 15 {
+            if Date().timeIntervalSince(lockedSince!) > (personSince != nil ? Self.personWait : 15) {
                 lockedSince = nil
+                if askPerson("The phone is in File transfer, but it isn’t sharing its files with this Mac yet (it may be locked).") { return waitForFileMode(since: Date()) }
                 linkLog("fast lane: the phone shows no files over USB for 15 s (locked?); sending over the link instead")
                 return finish(fallBack: true)
             }
@@ -198,6 +267,7 @@ final class FastLane {
     /// Ends the fast lane: the cable goes back to the link; leftovers go over the link.
     private func finish(fallBack: Bool) {
         retried = false
+        closePersonAsk(); personAsked = false; personSince = nil
         if link.fastLaneAsk != nil { link.fastLaneAsk = nil }
         link.fastLane = false
         if fallBack || !later.isEmpty { self.fallBack() } else { running = false; queue = [] }

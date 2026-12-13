@@ -263,7 +263,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // Never while another send runs on the cable (leaving the link would cut it) or after the person chose File transfer.
         overUsb && !Self.macLocked && !fastLane && mirror == nil && !TransferBoard.shared.isBusy && !userChoseFiles
     }
-    public func askPhoneForFileMode(size: Int64) { session?.send(["t": "usb_files", "size": size]) }
+    /// person: Ferry doesn't tap; the phone opens its USB choice and tells the person what to tap (FastLane.askPerson).
+    /// A session is up (any route): the phone can be asked things.
+    public var phoneReachable: Bool { session.map { !$0.isClosed } ?? false }
+    public func askPhoneForFileMode(size: Int64, person: Bool = false) { session?.send(["t": "usb_files", "size": size, "person": person]) }
     /// From the last fast-lane check: Ferry on the phone taps File transfer itself (else the person does).
     public private(set) var phoneTapsFileMode = false
     private var wifiAnswer: ((Bool) -> Void)?
@@ -557,6 +560,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// What only the person can do right now, for the hub's "Needs you" box (owner's rule: a manual step must be obvious).
     /// Each: what to do and why, and an optional button that starts it.
     public var fastLaneAsk: String? { didSet { rebuildMenu() } }
+    lazy var laneAsk = LaneAsk(link: self)
     /// The status line is the faster lane's "other features pause" (D), kept until the copy ends.
     public var fastLanePausesAll: Bool { fastLaneAsk?.hasPrefix(CableCopy.pausedLine) == true }
 
@@ -2017,9 +2021,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
            privnet.take(.file(bytes: sz), run: { [weak self] in self?.send(file: url, clip: false, lane: false) }) { return }
         // P1.14 A: File transfer is up by the person's pick: any file goes over it, not over Wi-Fi.
         if !clip, useLane, userChoseFiles, !overUsb, let fm = fileModeSend, fm(url) { return }
-        if !clip, useLane, let lane = fastLaneSend, canUseFastLane,
+        // Owner 12-13: over the cable, the person chooses fast lane or cable link (LaneAsk), from 50 MB.
+        if !clip, useLane, overUsb, !userChoseFiles, fastLaneSend != nil,
            let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value,
-           sz >= Self.fastLaneMinBytes, lane(url) { return }
+           sz >= CableCopy.askMinBytes, url != Bundle.main.resourceURL?.appendingPathComponent("Ferry.apk") {
+            return laneAsk.ask(url)
+        }
         guard let s = session, let h = try? FileHandle(forReadingFrom: url) else { return }
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? -1
         // P4.4: a re-send first asks how much already arrived.
@@ -2847,6 +2854,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             else if c.hasPrefix("relay:") { let v = String(c.dropFirst(6)); setRelay(v == "off" ? nil : v) }
             else if c == "battsetup" { linkLog("test: asking the phone for background run"); askPhoneBattery() }
+            else if c.hasPrefix("laneanswer:") {     // test: answer the lane question (fast | slow); "ask" shows it again
+                let a = String(c.dropFirst(11))
+                if a == "ask" { UserDefaults.standard.removeObject(forKey: "laneTestAnswer") } else { UserDefaults.standard.set(a, forKey: "laneTestAnswer") }
+                linkLog("lane: test answer \(a)")
+            }
+            else if c == "fastlane:person" { UserDefaults.standard.set(Date(), forKey: "fastLaneFailed"); linkLog("fast lane: test: the person taps next time") }
             else if c == "fastlane:reset" { UserDefaults.standard.removeObject(forKey: "fastLaneFailed"); linkLog("fast lane: test reset") }
             else if c.hasPrefix("sendfile:") { send(file: URL(fileURLWithPath: String(c.dropFirst(9)))) }
             else if c.hasPrefix("reply:") {           // reply:<key>##<text>, as the notification's Reply button does

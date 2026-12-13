@@ -3,6 +3,18 @@ import LinkCore
 
 /// P1.14: big copies on the cable, File transfer picks, Wired Internet's route and status.
 func cableCopyTests() {
+    test("cable copy: the person chooses the lane (owner 12-13)") {
+        check(CableCopy.askMinBytes == 50_000_000, "asks from 50 MB; smaller copies take the cable link")
+        let a = CableCopy.laneQuestion(size: 1_073_741_824, files: 1, phone: "realme RMX3853", sameWifi: true)
+        check(a.title == "Send 1.1 GB to realme RMX3853 over the cable?", "title names size and phone: \(a.title)")
+        check(a.text.contains("Fast lane: about 40 MB/s, about 27 s"), "fast lane time from 40 MB/s: \(a.text)")
+        check(a.text.contains("Cable link: about 15 MB/s, about 72 s"), "cable link time from 15 MB/s")
+        check(a.text.contains("moves to Wi-Fi and keeps working"), "shared Wi-Fi: the rest moves there")
+        let b = CableCopy.laneQuestion(size: 3_000_000_000, files: 3, phone: "", sameWifi: false)
+        check(b.title == "Send 3 files, 3.0 GB to the phone over the cable?", "several files, no name: \(b.title)")
+        check(b.text.contains("pauses, because the phone and this Mac share no Wi-Fi"), "no shared Wi-Fi: the rest pauses, and says why")
+        check(b.text.contains("about 3 min"), "long copies in minutes: \(b.text)")
+    }
     test("cable copy: where a file goes (A picked, B cable, D no shared Wi-Fi)") {
         let big: Int64 = 500_000_000, small: Int64 = 5_000_000
         check(CableCopy.route(size: small, pickedFiles: true, overUsb: false, sameWifi: nil, laneOk: false) == .fileMode, "A: picked File transfer: any file over it")

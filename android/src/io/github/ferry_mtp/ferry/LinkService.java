@@ -1413,10 +1413,11 @@ public class LinkService extends Service implements Link.Listener {
             case "usb_files":                     // fast lane: the Mac leaves the cable link; the phone picks File transfer
             {
                 long size = m.optLong("size");
+                boolean person = m.optBoolean("person");
                 // The system posts its USB notification a moment after the data mode ends: look for it a few times.
                 final int[] tries = {0};
                 Runnable open = new Runnable() { @Override public void run() {
-                    if (usbMtp || FerryInput.pickUsbFiles(LinkService.this, size)) return;
+                    if (usbMtp || FerryInput.pickUsbFiles(LinkService.this, size, person)) return;
                     if (++tries[0] < 6) main.postDelayed(this, 800);
                     else FerryInput.log("fast lane: the phone's USB choice never showed up");
                 }};
