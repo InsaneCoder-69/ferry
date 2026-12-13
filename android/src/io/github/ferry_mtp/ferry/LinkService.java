@@ -918,6 +918,7 @@ public class LinkService extends Service implements Link.Listener {
     /** Runs an open session on the worker thread until it ends. */
     private void session(Link l) {
         link = l;
+        FerryInput.flushHeld(l);                // first, so every line logged in this session start is kept too (HeldLog)
         PrivNet.linkStarted(l.peer());          // step 4
         failingSince = 0;            // also for a cable session, which doesn't go through connectLoop
         failedTries = 0; alarmTries = 0; downAtElapsed = 0; cancelRetryAlarm(); releaseTryWake();
@@ -944,7 +945,8 @@ public class LinkService extends Service implements Link.Listener {
         sendLock();
         if (!l.overUsb) send(json("usb").put2("connected", usbPlugged));
         main.post(this::startCalls);
-        FerryInput.flushHeld();
+        // The lines count as delivered once the Mac answers or the session has lasted 10 s (HeldLog).
+        main.postDelayed(() -> { if (!l.closed) FerryInput.held.confirm(l); }, 10_000);
         if (Build.VERSION.SDK_INT >= 30 && !staApLogged) { staApLogged = true; try {
             FerryInput.log("wifi: hotspot alongside Wi-Fi " + (getSystemService(android.net.wifi.WifiManager.class).isStaApConcurrencySupported() ? "supported" : "NOT supported (hotspot on = Wi-Fi off)"));
         } catch (Throwable ignored) { } }
@@ -952,6 +954,7 @@ public class LinkService extends Service implements Link.Listener {
         pendingWifiResult = null;
         try { l.run(this); } catch (Exception e) { FerryInput.log("session ended (" + l.kind() + "): " + e, true); }
         l.close();
+        FerryInput.held.died(l);                // never confirmed (e.g. the Mac turned it away): its lines go back
         PrivNet.linkEnded(l.peer());            // step 4
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
         if (l.viaDirect) {                  // P3.5: the direct path ended: back to the relay link that waited
@@ -1124,6 +1127,8 @@ public class LinkService extends Service implements Link.Listener {
 
     @Override public void onMessage(JSONObject m) {
         String t = m.optString("t");
+        // The Mac's first real message (not a refusal such as {"err": "unknown phone"}): the held lines arrived.
+        if (!t.isEmpty() && !m.has("err")) { Link cur = link; if (cur != null) FerryInput.held.confirm(cur); }
         if (t.startsWith("fs_")) {
             if (t.equals("fs_allow")) main.post(this::askFileAccess);
             else fs.message(m);

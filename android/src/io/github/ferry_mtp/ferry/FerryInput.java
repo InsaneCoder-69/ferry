@@ -1549,17 +1549,24 @@ public class FerryInput extends AccessibilityService {
     /** Logs here and on the Mac (Ferry's log), so it can be read without a cable. */
     /** Lines logged while no link was up (or as one died): the Mac hears them at the next session, so a cable
      *  session's last words are not lost. */
-    private static final java.util.ArrayDeque<String> held = new java.util.ArrayDeque<>();
+    /** Kept until a session is known to have reached the Mac (HeldLog): a session the Mac turns away loses nothing. */
+    static final HeldLog held = new HeldLog();
+    private static String timed(String m) { return new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + m; }
     static void log(String m) { log(m, false); }
     static void log(String m, boolean dying) {
         Log.i(TAG, m);
         LinkService s = LinkService.instance;
-        if (s != null && !dying && s.linkUp()) { s.send(LinkService.json("log").put2("m", m)); return; }
-        synchronized (held) { if (held.size() >= 60) held.poll(); held.add(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + m); }
+        Object l = s == null ? null : s.currentLink();
+        if (s != null && !dying && l != null && s.linkUp()) {
+            if (held.unconfirmed(l)) held.sentLive(l, timed(m));     // not surely at the Mac yet: kept too
+            s.send(LinkService.json("log").put2("m", m)); return;
+        }
+        held.hold(timed(m));
     }
-    static void flushHeld() {
+    /** At a session: every held line goes into it, and stays held until the session is confirmed (or comes back). */
+    static void flushHeld(Object session) {
         LinkService s = LinkService.instance;
         if (s == null) return;
-        synchronized (held) { while (!held.isEmpty()) s.send(LinkService.json("log").put2("m", "earlier (" + held.poll() + ")")); }
+        for (String t : held.flush(session)) s.send(LinkService.json("log").put2("m", "earlier (" + t + ")"));
     }
 }
