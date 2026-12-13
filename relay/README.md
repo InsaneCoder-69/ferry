@@ -84,14 +84,17 @@ Anyone can run their own relay on their own free Cloudflare account, for example
 
 1. Make a free Cloudflare account at dash.cloudflare.com. No card is needed for the free plan (suspected; check at sign-up).
 2. Get the code: `git clone` this repository and `cd ferry/relay`. You need Node.js.
-3. Run `npx wrangler login`, then `npx wrangler deploy`. Wrangler is downloaded on first use. Keep your account id out of the repo: Wrangler asks for it, or you can set `CLOUDFLARE_ACCOUNT_ID` in your shell.
-4. Copy the URL Wrangler prints, for example `https://ferry-relay.<your-subdomain>.workers.dev`.
-5. Paste it into Ferry's Mac setting **Relay address**. The setting comes with P3.4 and is not in the app yet. The phone receives the address from the Mac over the link.
+3. In the Cloudflare dashboard open **Workers & Pages** once and pick your workers.dev subdomain. A new account has none, and `wrangler deploy` then stops with "You need to register a workers.dev subdomain".
+4. Run `npx wrangler login`, then `npx wrangler deploy`. Wrangler is downloaded on first use. Keep your account id out of the repo: Wrangler asks for it, or you can set `CLOUDFLARE_ACCOUNT_ID` in your shell.
+5. Copy the URL Wrangler prints, for example `https://ferry-relay.<your-subdomain>.workers.dev`, and change `https://` to `wss://`.
+6. On the Mac: Ferry window → **Far-Apart Relay…**, paste the `wss://` address. The phone gets it from the Mac over the link. Sessions on the old relay end on both sides, and the phone joins the new one the next time it is far away.
 
-Only the data part moves to your relay. Waking a sleeping phone still goes through the project's Worker, because that Worker holds the Firebase key and the key can't be shared. Your relay sees only the room id, sizes, timing and IP addresses, as above.
+Only the data part moves to your relay. Waking a sleeping phone still goes through the project's Worker, because that Worker holds the Firebase key and the key can't be shared. The Mac keeps that wake relay apart from the room relay; a relay without the key answers wakes with nothing, so the Mac never sends them there. (UnifiedPush wakes, for phones without Google, need no key, but still go through the project's Worker for now.) Your relay sees only the room id, sizes, timing and IP addresses, as above.
 
 Before you publish, you can run `npm install` and then `npm run check` (TypeScript), and `node test/load.mjs` (no install needed).
 
 TODO (P3.8): add a "Deploy to Cloudflare" button once its current URL format is confirmed from Cloudflare's docs.
 
-Confirm at deploy: SQLite-backed Durable Objects on the free plan; that no Cloudflare log keeps the request path (the room id) unless someone turns it on; that a frame sent on the accepted socket before the 101 response reaches the client (`flush` in `src/index.ts`); and that the logs show only sizes.
+Tested 12-13 on a brand-new free account: deploy works with SQLite-backed Durable Objects on the free plan, and a phone on mobile data linked through it, then moved to the direct path.
+
+Still to confirm: SQLite-backed Durable Objects on the free plan; that no Cloudflare log keeps the request path (the room id) unless someone turns it on; that a frame sent on the accepted socket before the 101 response reaches the client (`flush` in `src/index.ts`); and that the logs show only sizes.
