@@ -1,93 +1,110 @@
-# Ferry: Android File Transfer for Apple Silicon Macs
+# Ferry: your Android phone, built into your Mac
 
-**Move files between your Android phone and your Mac, and use the phone from the Mac: notifications, messages, calls, clipboard, its screen and more. Free, open source, about 2.5 MB, native to Apple silicon.**
+**Notifications, messages, calls, clipboard, files, photos, the phone's screen and its internet, on your Mac. Near or far apart. Free, open source, no account, native to Apple silicon.**
 
 [![CI](https://github.com/InsaneCoder-69/ferry/actions/workflows/ci.yml/badge.svg)](https://github.com/InsaneCoder-69/ferry/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/InsaneCoder-69/ferry)](https://github.com/InsaneCoder-69/ferry/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![Ferry showing an Android phone's folders like a Finder window](docs/browser.png)
+![Ferry's window on the Mac: every feature is one click](docs/link-window.png)
 
-Google's [Android File Transfer](https://www.android.com/filetransfer/) is Intel-only, no longer maintained, and runs on Apple silicon only through Rosetta 2, which Apple is phasing out. The usual replacements are either paid or heavy apps that bundle a whole web browser to show a file list. Ferry does the one job, properly:
+iPhone owners get Continuity: copy on one device, paste on the other; texts and calls on the Mac; AirDrop; the Mac unlocked and locked by the phone nearby. Android owners on a Mac get none of it. Ferry builds that ecosystem for any Android phone, with its own encrypted link between your phone and your Mac, and nothing in between that can read it.
 
 | | Ferry |
 |---|---|
 | Price | Free, MIT licensed, no account, no ads, no telemetry |
-| Download | about 1 MB (the app is about 2.5 MB installed; the phone app is about 115 KB) |
-| Memory | about 28 MB open, 28–38 MB while copying, even for multi-GB files |
-| Speed | as fast as the cable: ~40–44 MB/s on a USB 2.0 phone (1 GB in ~25 s) |
-| Runs on | Apple silicon Macs (M1 and later), macOS 13 Ventura or later |
-| Needs | nothing else for file transfer: no drivers, no kernel extensions, no admin password, no Rosetta |
+| Size | the Mac app is under 5 MB; the phone app is about 1 MB |
+| Runs on | Apple silicon Macs (M1 and later), macOS 13 Ventura or later; Android 13 or later, any maker |
+| Links | USB cable, the same Wi-Fi, Bluetooth, the phone's own private Wi-Fi, and far apart over mobile data |
+| Needs | no drivers, no kernel extensions, no Developer options on the phone, no Apple or Google account |
 
-It works with any Android phone that offers **File transfer** (MTP) over USB: Samsung, Pixel, OnePlus, Xiaomi, realme, Oppo, Vivo, Motorola, Nothing and the rest.
+## What it does
 
-## Ferry link: your Android phone, built into your Mac
+Pair once. After that the phone and the Mac find each other by themselves, over whatever link is best at the moment, and every feature is one click in Ferry's window (above), its menu-bar icon or ⌃⌥F.
 
-Pair once, and the phone and the Mac work together over Wi-Fi, and over the USB cable when it's plugged in (the cable is faster and keeps working without Wi-Fi). Open Ferry on either device: every feature is one tap or click on its main screen. On the Mac, Ferry is also in the menu bar (⌃⌥F).
+**See and control**
 
 | Feature | How |
 |---|---|
-| Notifications | Phone notifications show on the Mac; reply and dismiss from the banner. Do Not Disturb follows the Mac |
-| Clipboard | Copy on one, paste on the other; or send it with one tap |
-| Files | Both ways: the Files tile, drop files on the menu-bar icon, Finder → Services → Send to Phone, or the phone's share sheet. Over the cable, big files use the faster USB file-transfer lane when the phone allows it |
-| Phone files | Browse, open, copy and delete the phone's files from a Mac window, over the cable or Wi-Fi |
+| Phone Screen | The phone's screen in a Mac window, driven with the Mac's mouse and keyboard. Over the cable, Wi-Fi, or far apart over mobile data |
+| Pointer past the right edge | Push the Mac's pointer off the right edge of the screen and it carries on onto the phone; push back to return |
+| Phone Files | Browse, open, copy and delete the phone's files from a Mac window, over the cable or Wi-Fi |
 | Photos | The phone's newest photos in a Mac window; drag them out |
+
+**Send**
+
+| Feature | How |
+|---|---|
+| Files | Both ways: the Files tile, drop files on the menu-bar icon, Finder → Services → Send to Phone, or the phone's share sheet. A transfer cut off by a link change resumes where it stopped |
+| Clipboard | Copy on one, paste on the other, text and pictures |
+| Quick Share | Any Android phone nearby can send files, text and links to the Mac from its Quick Share sheet; the Mac can send to phones in Quick Share receive mode |
 | Messages | Read and send the phone's text messages from the Mac; one-time codes appear with a Copy button |
-| Contacts and calls | Search the phone's contacts and call or text them from the Mac; incoming-call banner with Answer / Decline |
-| Phone screen | See the phone on the Mac and control it with mouse and keyboard, over the cable or Wi-Fi |
-| Pointer past the right edge | Push the Mac's pointer past the right edge of the screen and it carries on onto the phone; push back to return. Over the cable the phone shows Android's own pointer at the same height, with real clicks, drags and the scroll wheel; over Wi-Fi Ferry draws the pointer |
-| Quick Share | Any Android phone can send files, text and links to the Mac from its Quick Share sheet; the Mac can send to phones in Quick Share receive mode |
-| Hotspot | One click: the phone turns its hotspot on and the Mac joins it, nothing typed |
-| Wired Internet | Turn on USB tethering on the phone and the Mac uses the phone's internet over the cable (asks the Mac password once) |
+
+**Phone**
+
+| Feature | How |
+|---|---|
+| Notifications | The phone's notifications as Mac banners; reply and dismiss from the banner. Do Not Disturb follows both ways |
+| Calls and contacts | Incoming-call banner with Answer and Decline; search the phone's contacts and call or text them from the Mac |
+| Ring | Find your phone |
 | Phone's page | Open on the Mac the web page the phone has open |
-| Ring and battery | Find your phone; its battery level is in the menu |
-| Walk-away lock | The Mac locks when the phone leaves (Bluetooth distance, or the link dropping) |
+| Your Devices | See and remove paired phones and Macs; a lost Mac can be forgotten from the phone |
 
-Ferry never pretends to be an iPhone and uses no Apple account: each feature goes through Ferry's own link or a standard door macOS opens to any device. The phone needs no Developer options.
+**Internet**
 
-**Install (no App Store, no Google Play):** download from [the release page](https://github.com/InsaneCoder-69/ferry/releases/tag/link-preview-1).
-- **Android:** open `Ferry.apk` on the phone and allow installing from your browser. Android 13 or newer.
-- **Mac:** unzip `Ferry-mac.zip`, move Ferry to Applications, then open it. The first time, macOS says it can't check the app: go to System Settings → Privacy & Security → Open Anyway. (Ferry isn't notarized; it's signed with a stable self-signed certificate so your permission choices survive updates.)
+| Feature | How |
+|---|---|
+| Hotspot | One click: the phone turns its hotspot on and the Mac joins it, nothing typed |
+| Wired Internet | The phone's internet over the USB cable |
 
-**Pair:** on the Mac, Open Ferry → Pair a Phone. On the phone, open Ferry, tap your Mac and type the 6-digit code.
+**Automatic**
 
-**Permissions:** the phone asks for one switch, Accessibility → "Ferry: use from Mac" (plus Android's own notification access, if you want notifications); with it Ferry answers its own prompts. The Mac asks for Local Network and Notifications when it first opens, and for Bluetooth, Location or Accessibility only when you first use a feature that needs them.
+| Feature | How |
+|---|---|
+| Walk-away lock | The Mac locks when the phone leaves (Bluetooth distance, or the link dropping). It never locks while a phone is plugged in |
+| Far apart | Phone at home, Mac at work: they still reach each other. They try a direct path first, then a small relay; the Mac can wake a sleeping phone |
+| Starts by itself | Ferry opens at login and the phone reconnects on its own: about a minute after the Mac powers on, everything works |
+| Setup in one list | Both apps list what's left to set up, why, and one button each. Nothing is asked before it's needed |
 
-**For the cable:** plug the phone in and leave its USB mode as it is (Ferry switches it), or pick USB tethering for Wired Internet. If macOS asks whether to allow the accessory, allow it.
+Ferry never pretends to be an iPhone and uses no Apple account: each feature goes through Ferry's own link, or a standard door macOS opens to any device.
 
-**What it can't do (platform limits):** call audio stays on the phone (macOS gives call audio only to iPhones); Quick Share to a phone needs that phone's Quick Share screen open; Android's own pointer needs the cable (over Wi-Fi Ferry draws one).
+**What it can't do (Android or macOS doesn't allow it):** call audio stays on the phone (macOS gives call audio only to iPhones); a locked phone's screen can't be mirrored (type its PIN on the Mac instead); Ferry can lock the Mac but not unlock it; banking and UPI apps refuse to work while any app may control the phone, so Ferry steps aside while one is open.
 
-### Privacy
+## Get it
 
-- **What never leaves your two devices.** Notifications, messages, contacts, calls, clipboard, files, photos and the phone's screen travel only between your phone and your Mac. They go over the cable, your Wi-Fi, Bluetooth or the phone's own private network. Everything is encrypted end to end with keys made when you pair (see [docs/LINK-PROTOCOL.md](docs/LINK-PROTOCOL.md)). Today the two device names are still visible on your Wi-Fi while the devices connect; that fix is listed in [docs/SECURITY.md](docs/SECURITY.md).
-- **No telemetry, no account, no servers.** Ferry sends nothing to us or anyone else: no analytics, no crash reports and no ads.
-- **Bug reports are yours to send.** "Save Log for a Bug Report…" (Mac) and "Share a log for a bug report" (phone) only run when you start them. The log they produce has names, addresses, phone numbers, Wi-Fi names and app names removed. You choose where it goes.
-- **Far apart (coming, not in this build).** When your phone and Mac aren't near each other, they will be able to reach each other through a small relay, and the Mac will be able to wake a sleeping phone through Firebase Cloud Messaging. Neither can read what you send.
-  - **The relay sees:** a random room id, message sizes, timing and both IP addresses. It holds a message for at most 60 seconds. The code is in [relay/](relay/), so you can run your own.
-  - **Firebase sees:** the phone's push token and a wake with no content.
-- **Who can get in.** The security review and its open findings are in [docs/SECURITY.md](docs/SECURITY.md).
+**Mac:** one line in Terminal (details in [Install](#install)):
 
-### Supported devices
+```bash
+curl -fsSL https://raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.sh | bash
+```
+
+**Phone: coming to Google Play.** Ferry uses permissions that Android rightly guards: notification access, Accessibility (to control the phone from the Mac) and SMS (texts from the Mac). In several countries, including India, Google Play Protect blocks apps with these permissions when they are installed from a file. We won't ask anyone to switch off Play Protect or to tap past a warning, so the phone app will be installed from Google Play, where Google reviews it first. Until then, the Mac app works on its own for file transfer over the cable, with any Android phone in **File transfer** mode.
+
+**Pair:** on the Mac, Ferry → Pair a Phone. On the phone, open Ferry, tap your Mac and type the 6-digit code.
+
+## Privacy
+
+- **What never leaves your two devices.** Notifications, messages, contacts, calls, clipboard, files, photos and the phone's screen travel only between your phone and your Mac, encrypted end to end with keys made when you pair ([docs/LINK-PROTOCOL.md](docs/LINK-PROTOCOL.md)). Between up-to-date devices, names travel only inside that encryption; on your Wi-Fi the Mac shows up as `Ferry-` and four random characters.
+- **No telemetry, no account.** Ferry sends nothing to us or anyone else: no analytics, no crash reports, no ads.
+- **Far apart.** When your phone and Mac aren't near each other, they meet through a small relay ([relay/](relay/)), on Cloudflare's free plan. The relay sees a random room id, message sizes, timing and both IP addresses, and can't read anything. It holds a message for at most 60 seconds. To wake a sleeping phone, the relay sends it an empty "wake" through Firebase Cloud Messaging, or through [UnifiedPush](https://unifiedpush.org/) on phones without Google services.
+- **Run your own relay.** Five minutes on your own free Cloudflare account: [relay/README.md](relay/README.md#deploy-your-own-p38).
+- **Bug reports are yours to send.** "Save Log for a Bug Report…" (Mac) and "Share a log for a bug report" (phone) only run when you start them, with names, addresses, phone numbers, Wi-Fi names and app names removed.
+- **Security.** The threat model and every finding, with its fix, are in [docs/SECURITY.md](docs/SECURITY.md).
+
+## Supported devices
 
 | | Supported | Tested on |
 |---|---|---|
-| Phone | Android 13 or newer (any maker) | realme GT 6T (RMX3853, Android 16) and Nothing CMF Phone 1 (A015, Android 16); Android 13, 14 and 16 emulators |
-| Mac | macOS 13 Ventura or newer, Apple silicon | a MacBook Air with Apple silicon, macOS 27.2 (27.2.1) |
+| Phone | Android 13 or newer, any maker | realme GT 6T (Android 16), Nothing CMF Phone 1 (Android 16), Android 13 and 14 emulators, and an Android 14 emulator without Google services |
+| Mac | macOS 13 Ventura or newer, Apple silicon | MacBook Air (Apple silicon), macOS 27.2 |
 
-Other makers and real Android 13–15 phones aren't tested yet; [compatibility reports](https://github.com/InsaneCoder-69/ferry/issues) are welcome.
+Other makers are welcome to report how it went in [issues](https://github.com/InsaneCoder-69/ferry/issues).
 
-Known walls (Android or macOS doesn't allow it, so Ferry does something else):
-- No direct Wi-Fi while both stay on their home network (Apple's AWDL): an Android app can't send raw Wi-Fi frames. Ferry uses the same Wi-Fi, Bluetooth LE for small things, the phone's own private network for big jobs, and its relay when apart.
+Known walls, and what Ferry does instead:
+- Apple's AWDL (AirDrop's direct Wi-Fi) is closed to Android: Ferry uses the same Wi-Fi, Bluetooth LE for small things, the phone's own private Wi-Fi for big jobs, and its relay when apart.
 - Universal Control, Sidecar and Handoff need the same Apple Account, so Ferry builds its own versions over its link.
-- The phone's camera can't be offered to other Mac apps (that needs a paid Apple developer team).
-- Call audio stays on the phone.
-- A locked phone's screen can't be mirrored. You type its PIN on the Mac instead.
-- The phone's clipboard reaches the Mac only when you send it: by the tile, the share sheet or the notification action.
-- Ferry can't unlock the Mac. It locks it when the phone leaves.
-- On Android 15+, one-time codes in other apps' notifications are hidden. They still show for SMS once you allow Messages.
-- On Android 13+, the control switch needs "Allow restricted settings" in App info first, because Ferry is installed from a file.
-- Play Protect may warn about an app installed from a file, at install and on updates. Tap "Install anyway"; Ferry only talks to your own Mac.
-- UPI and banking apps refuse to pay while any app's control (Accessibility) switch is on. Ferry turns its own switch off when one opens, and a notification brings it back with one tap afterwards (Android lets an app turn it off, never on).
+- The phone's clipboard reaches the Mac when you send it (the tile, the share sheet or the notification action): Android doesn't let background apps read the clipboard.
+- On Android 15 and newer, one-time codes in other apps' notifications are hidden by Android. SMS codes still show.
 
 ## Install
 
