@@ -1994,6 +1994,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.usbHidAllowed = { [weak self] in guard let self else { return false }; return self.usbLinkOn && !self.phoneInput && !self.far.mirrorHeld }
         m.viaCable = { [weak self] in self?.overUsb ?? false }
         m.viaKind = { [weak self] in self?.session?.transportKind ?? "" }
+        m.directSummary = { [weak self] in (self?.session?.transport as? DirectTransport)?.summary }
         m.airControl = phoneInput
         m.phoneAppOld = phoneAppOld
         if let l = phoneLock { m.lockState(l) }

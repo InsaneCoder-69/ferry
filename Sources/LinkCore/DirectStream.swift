@@ -112,6 +112,7 @@ public final class DirectTransport: LinkTransport {
 
     // Sender
     private final class Seg { let data: Data; var lastTx: TimeInterval; var order: UInt64; var sends = 1; let firstTx: TimeInterval; let firstOrder: UInt64
+        var deliveredAtSend: UInt64 = 0                    // segments delivered when this one was sent (delivery rate)
         init(_ d: Data, _ t: TimeInterval, _ o: UInt64) { data = d; lastTx = t; order = o; firstTx = t; firstOrder = o } }
     private var pendingSends: [(Data, (String?) -> Void)] = []
     private var unsent = Bytes()
@@ -143,6 +144,23 @@ public final class DirectTransport: LinkTransport {
     // three-later-acks rule stops counting (on a reordering path it resent segments that were only late, and each one
     // halved the window).
     private var minRtt: Double?, reoWnd: Double = 0, reorderSeen = false, reoDecayAt: TimeInterval = 0
+    // The delay cap (12-13 live: Phone Screen over mobile data had a ~0.4 Mbit/s uplink with a deep buffer, and the
+    // loss-based window kept that buffer ~1 s full: the screen ran 1–5 s behind). Once srtt passes twice the minimum,
+    // in flight is held to about twice what the path delivers in a minimum round trip (BBR's inflight cap), until srtt
+    // is back under 1.5 times. The queue then waits here, where the screen's gate drops frames, not in the network.
+    // The minimum expires: with no sample within 1.25 times it for 10 s, a probe holds in flight at 4 for an srtt and
+    // a minimum (at most 2 s) and takes the least sample (BBR's PROBE_RTT), so a longer path isn't capped by an old one.
+    private var delivered: UInt64 = 0, rateMax: Double = 0, rateMaxAt: TimeInterval = 0, delayCapped = false
+    private var minRttAt: TimeInterval = 0, probeUntil: TimeInterval?, probeMin = Double.infinity
+    static let rateLife: TimeInterval = 3, minRttLife: TimeInterval = 10, probeWindow = 4, capQueue: TimeInterval = 0.03, capMinRtt: TimeInterval = 0.02
+    private func delayCap() -> Int? {
+        if probeUntil != nil { return Self.probeWindow }
+        guard let s = srtt, let m = minRtt, rateMax > 0 else { return nil }
+        // A queue: twice the minimum and at least 30 ms over it. Jitter alone (reordering, a late Wi-Fi datagram) on a
+        // sub-millisecond path read as a queue and held a loopback stream to 4 segments.
+        if s > 2 * m, s - m > Self.capQueue { delayCapped = true } else if s < 1.5 * m || s - m < Self.capQueue / 2 { delayCapped = false }
+        return delayCapped ? max(Int(Self.minWindow), Int((2 * rateMax * max(m, Self.capMinRtt)).rounded(.up))) : nil
+    }
     static let maxReorder: Double = 0.25, reorderHalfLife: TimeInterval = 10
 
     // Receiver
@@ -179,7 +197,8 @@ public final class DirectTransport: LinkTransport {
         lastBackoffAt = lastHeard; lastProgressAt = lastHeard; lastDataTx = lastHeard; paceAt = lastHeard
         path.onOther = { [weak self] d, from in
             guard let self, d.first == DirectDatagram.magic else { return }
-            self.q.async { self.handle(d, from: from) }
+            let at = Self.now()
+            self.q.async { self.diagWait = max(self.diagWait, Self.now() - at); self.handle(d, from: from) }
         }
         q.async { self.arm(busy: false) }
     }
@@ -233,6 +252,28 @@ public final class DirectTransport: LinkTransport {
 
     /// How long the oldest byte handed to `send` has waited to go out (0 when all of it has gone): the queue signal a
     /// real-time sender acts on (the phone's Phone Screen drops frames on its twin), since `send` returns at once.
+    // Diagnostics for the 10 s log (12-13 live: Phone Screen over mobile data read srtt ~1 s while a file just after
+    // read 90 ms). "most in 20 ms": the most segments one 20 ms stretch of acks covered. A slow bottleneck before the
+    // peer spaces the acks out at its rate (1–2 per 20 ms at 0.5 Mbit/s) however bursty the sends; acks held late
+    // (the path back, or a busy end) still come a frame's burst at a time. "wait": a datagram's longest wait for this
+    // stream's queue; "send": the longest socket send.
+    private var diagAll: [Double] = [], diagWait: Double = 0, diagSend: Double = 0
+    private var diagAcked = 0, diagSince = DirectTransport.now(), diagBurstAt: TimeInterval = 0, diagBurst = 0, diagBurstMax = 0
+    /// One line for the 10 s log, then the diagnostics start over.
+    public var summary: String {
+        q.sync {
+            func med(_ v: [Double]) -> String { v.isEmpty ? "-" : String(format: "%.0f ms", v.sorted()[v.count / 2] * 1000) }
+            let now = Self.now(), span = max(now - diagSince, 0.001)
+            let line = String(format: "rtt %.0f ms (min %.0f), window %.0f, resent %d of %d, send errors %d, queue %.0f ms; ",
+                              (srtt ?? 0) * 1000, (minRtt ?? 0) * 1000, cwnd, statsV.retransmits, statsV.sent, statsV.sendErrors,
+                              (markHead < marks.count ? now - marks[markHead].at : 0) * 1000)
+                + "rtt samples \(med(diagAll)) median (\(diagAll.count)), "
+                + String(format: "acked %.0f/s, most in 20 ms %d, wait max %.0f ms, send max %.0f ms", Double(diagAcked) / span, diagBurstMax,
+                         diagWait * 1000, diagSend * 1000)
+            diagAll.removeAll(); diagWait = 0; diagSend = 0; diagAcked = 0; diagBurstMax = 0; diagSince = now
+            return line
+        }
+    }
     public var queueDelay: TimeInterval { q.sync { pruneMarks(); return markHead < marks.count ? Self.now() - marks[markHead].at : 0 } }
     private var handedIn = 0, takenOut = 0                      // bytes handed to send; bytes cut into segments
     private var marks: [(end: Int, at: TimeInterval)] = [], markHead = 0
@@ -261,7 +302,9 @@ public final class DirectTransport: LinkTransport {
                 return
             }
         }
+        let t0 = Self.now()
         if !path.send(d, to: to) { statsV.sendErrors += 1 }
+        diagSend = max(diagSend, Self.now() - t0)
     }
 
     private func fill() {
@@ -270,7 +313,8 @@ public final class DirectTransport: LinkTransport {
             let (d, done) = pendingSends.removeFirst()
             unsent.append(d); deliver { done(nil) }
         }
-        let limit = min(Int(cwnd), Self.maxInflight)
+        var limit = min(Int(cwnd), Self.maxInflight)
+        if let cap = delayCap() { limit = min(limit, cap) }
         // Paced only with more waiting than a window: a bulk transfer's bursts overflow a queue; a screen frame (a
         // window validated to what the screen uses) waited for the bucket, 20 ms more at the p95 at 1 % loss.
         let rate = unsent.count > Int(cwnd) * DirectDatagram.maxPayload ? paceRate : nil, now = Self.now()
@@ -298,7 +342,9 @@ public final class DirectTransport: LinkTransport {
             let payload = unsent.take(DirectDatagram.maxPayload)
             takenOut += payload.count
             order += 1
-            inflight[nextSeg] = Seg(payload, Self.now(), order)
+            let seg = Seg(payload, Self.now(), order)
+            seg.deliveredAtSend = delivered
+            inflight[nextSeg] = seg
             lastDataTx = Self.now()
             transmit(.data, segment: nextSeg, payload: payload)
             nextSeg &+= 1
@@ -388,6 +434,7 @@ public final class DirectTransport: LinkTransport {
         for s in acked {
             guard let seg = inflight.removeValue(forKey: s) else { continue }
             lost.remove(s)
+            delivered += 1
             // Only a segment the last ack could have reported (within its 64 SACK bits) gives a round trip: one further
             // on may have arrived long ago and only now be released by a filled hole, and its "round trip" carried the
             // repair time (srtt 850 ms on a 140 ms path, and the stretched timeouts then left holes waiting).
@@ -397,6 +444,10 @@ public final class DirectTransport: LinkTransport {
                 let r = now - seg.lastTx
                 if inReach {
                     sample(r); sampled = true
+                    // Delivery rate (BBR's): segments delivered while this one was out, over its round trip.
+                    let rs = Double(delivered - seg.deliveredAtSend) / max(r, 0.001)
+                    if rs >= rateMax || now - rateMaxAt > Self.rateLife { rateMax = rs; rateMaxAt = now }
+                    if diagAll.count < 5000 { diagAll.append(r) }   // kept small when no one logs
                     if cwnd < ssthresh { hsCurMin = min(hsCurMin, r); hsSamples += 1 }
                 }
                 // Acked after a later send: reordered. Only if the last ack could have reported it: one further on was
@@ -428,6 +479,9 @@ public final class DirectTransport: LinkTransport {
             if windowUsed { cwnd += cwnd >= ssthresh ? 1 / cwnd : cwnd <= 100 ? 1 : 1 / Double(Int(cwnd / 50)) }
             cwnd = min(cwnd, Double(Self.maxInflight))
         }
+        diagAcked += acked.count
+        if now - diagBurstAt > 0.02 { diagBurstAt = now; diagBurst = 0 }
+        diagBurst += acked.count; diagBurstMax = max(diagBurstMax, diagBurst)
         if !acked.isEmpty {
             if sampled || acked1 { backoff = 0 }    // only for a segment sent once or a valid round trip (RFC 6298 5.7: Karn), not on any ack
             probes = 0; lastProgressAt = now
@@ -462,7 +516,10 @@ public final class DirectTransport: LinkTransport {
     private var probeTimeout: Double { min(max(2 * (srtt ?? rto), 0.01), rtoNow) }
 
     private func sample(_ r: Double) {
-        minRtt = min(minRtt ?? r, r)
+        let now = Self.now()
+        if probeUntil != nil { probeMin = min(probeMin, r) }
+        if minRtt == nil || r <= minRtt! { minRtt = r; minRttAt = now }
+        else if r <= minRtt! * 1.25 { minRttAt = now }           // the minimum still holds
         if let s = srtt { rttvar = 0.75 * rttvar + 0.25 * abs(s - r); srtt = 0.875 * s + 0.125 * r } else { srtt = r; rttvar = r / 2 }
         rto = min(max(srtt! + 4 * rttvar, 0.2), 3)
     }
@@ -528,6 +585,11 @@ public final class DirectTransport: LinkTransport {
         if reorderSeen, now - reoDecayAt > Self.reorderHalfLife {
             reoDecayAt = now; reoWnd /= 2
             if reoWnd < 0.001 { reoWnd = 0; reorderSeen = false }
+        }
+        if let until = probeUntil {
+            if now >= until { if probeMin.isFinite { minRtt = probeMin }; minRttAt = now; probeUntil = nil; probeMin = .infinity }
+        } else if let m = minRtt, now - minRttAt > Self.minRttLife, !inflight.isEmpty {
+            probeUntil = now + min(max(0.2, (srtt ?? m) + m), 2); probeMin = .infinity
         }
         detectLosses(now)
         // The retransmit timeout: a segment past it marks everything outstanding lost (resent as the window allows, in

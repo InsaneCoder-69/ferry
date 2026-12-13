@@ -100,6 +100,7 @@ final class DirectStream {
 
     private static final class Seg {
         final byte[] data; long lastTx, order; int sends = 1; final long firstTx, firstOrder;
+        long deliveredAtSend;                           // segments delivered when this one was sent (delivery rate)
         Seg(byte[] d, long t, long o) { data = d; lastTx = t; order = o; firstTx = t; firstOrder = o; }
     }
 
@@ -143,6 +144,26 @@ final class DirectStream {
     // rule waits the lateness seen (used up to srtt, kept up to 0.25 s, halved every 10 s) and the three-later-acks
     // rule stops counting.
     private double minRtt = -1, reoWnd;
+    // The delay cap, as the Mac's (12-13 live: Phone Screen over mobile data had a ~0.4 Mbit/s uplink with a deep
+    // buffer, and the loss-based window kept that buffer ~1 s full). Once srtt passes twice the minimum, in flight is
+    // held to about twice what the path delivers in a minimum round trip (BBR's inflight cap), until srtt is back under
+    // 1.5 times: the queue then waits here, where VideoGate drops frames. The minimum expires: with no sample within 1.25
+    // times it for 10 s, a probe holds in flight at 4 for an srtt and a minimum (at most 2 s) and takes the least sample.
+    private long delivered, rateMaxAt, minRttAt, probeUntil;
+    private double rateMax, probeMin = Double.MAX_VALUE;
+    private boolean delayCapped;
+    static final long RATE_LIFE_MS = 3000, MIN_RTT_LIFE_MS = 10_000;
+    static final int PROBE_WINDOW = 4;
+    static final double CAP_QUEUE = 0.03, CAP_MIN_RTT = 0.02;
+    /** The cap on segments in flight, or 0 for none. */
+    private int delayCap() {
+        if (probeUntil != 0) return PROBE_WINDOW;
+        if (srtt <= 0 || minRtt <= 0 || rateMax <= 0) return 0;
+        // A queue: twice the minimum and at least 30 ms over it (jitter alone on a sub-millisecond path read as one).
+        if (srtt > 2 * minRtt && srtt - minRtt > CAP_QUEUE) delayCapped = true;
+        else if (srtt < 1.5 * minRtt || srtt - minRtt < CAP_QUEUE / 2) delayCapped = false;
+        return delayCapped ? Math.max((int) MIN_WINDOW, (int) Math.ceil(2 * rateMax * Math.max(minRtt, CAP_MIN_RTT))) : 0;
+    }
     private boolean reorderSeen;
     private long reoDecayAt;
     static final double MAX_REORDER = 0.25;
@@ -161,7 +182,7 @@ final class DirectStream {
         if (rttMs > 0) { srtt = rttMs / 1000.0; rttvar = srtt / 2; rto = Math.max(0.2, srtt * 3); }
         lastHeard = lastSent = now();
         lastBackoffAt = lastProgressAt = lastDataTx = paceAt = lastHeard;      // nanoTime's origin is arbitrary: never compare with 0
-        path.setOnOther((d, from) -> { if (d.length > 0 && d[0] == MAGIC) handle(d, from); });
+        path.setOnOther((d, from) -> { if (d.length > 0 && d[0] == MAGIC) { rxAt = now(); handle(d, from); } });
         ticker = new Thread(this::tickLoop, "ferry-direct-stream");
         ticker.setDaemon(true);
         ticker.start();
@@ -183,10 +204,32 @@ final class DirectStream {
     private final ArrayDeque<long[]> marks = new ArrayDeque<>();      // {handedIn after a write, when}
     private void pruneMarks() { while (!marks.isEmpty() && marks.peekFirst()[0] <= takenOut) marks.pollFirst(); }
 
-    /** One line for the phone's mirror log: "rtt 12 ms (min 4), window 40, resent 3 of 5120, send errors 0, queue 0 ms". */
+    // Diagnostics for the 10 s log, as the Mac's (12-13 live: Phone Screen over mobile data read srtt ~1 s while a file
+    // just after read 90 ms). "most in 20 ms": the most segments one 20 ms stretch of acks covered. A slow bottleneck
+    // before the peer spaces the acks out at its rate (1–2 per 20 ms at 0.5 Mbit/s) however bursty the sends; acks held
+    // late (the path back, or a busy end) still come a frame's burst at a time. "wait": a datagram's longest wait for
+    // this stream's lock; "send": the longest socket send.
+    private final List<Double> diagAll = new ArrayList<>();
+    private long diagWait, diagSend, diagSince = System.nanoTime(), rxAt, diagBurstAt;
+    private int diagAcked, diagBurst, diagBurstMax;
+
+    /** One line for the phone's mirror log, then the diagnostics start over: "rtt 12 ms (min 4), window 40, resent 3 of
+     *  5120, send errors 0, queue 0 ms; rtt samples 44 ms median (300), acked 30/s, most in 20 ms 13, wait max 1 ms,
+     *  send max 0 ms". */
     synchronized String summary() {
-        return String.format(java.util.Locale.US, "rtt %.0f ms (min %.0f), window %.0f, resent %d of %d, send errors %d, queue %d ms",
-                Math.max(srtt, 0) * 1000, Math.max(minRtt, 0) * 1000, cwnd, retransmits, sent, sendErrors, queueDelayMs());
+        long t = now();
+        double span = Math.max((t - diagSince) / 1e9, 0.001);
+        String line = String.format(java.util.Locale.US, "rtt %.0f ms (min %.0f), window %.0f, resent %d of %d, send errors %d, queue %d ms; "
+                        + "rtt samples %s median (%d), acked %.0f/s, most in 20 ms %d, wait max %d ms, send max %d ms",
+                Math.max(srtt, 0) * 1000, Math.max(minRtt, 0) * 1000, cwnd, retransmits, sent, sendErrors, queueDelayMs(),
+                median(diagAll), diagAll.size(), diagAcked / span, diagBurstMax, diagWait / 1_000_000, diagSend / 1_000_000);
+        diagAll.clear(); diagWait = 0; diagSend = 0; diagAcked = 0; diagBurstMax = 0; diagSince = t;
+        return line;
+    }
+    private static String median(List<Double> v) {
+        if (v.isEmpty()) return "-";
+        List<Double> c = new ArrayList<>(v); java.util.Collections.sort(c);
+        return String.format(java.util.Locale.US, "%.0f ms", c.get(c.size() / 2) * 1000);
     }
     synchronized String deadWhy() { return deadWhy; }
 
@@ -256,11 +299,15 @@ final class DirectStream {
                 return;
             }
         }
+        long t0 = now();
         if (!path.send(d, to)) sendErrors++;
+        diagSend = Math.max(diagSend, now() - t0);
     }
 
     private void fill() {
         int limit = Math.min((int) cwnd, MAX_INFLIGHT);
+        int cap = delayCap();
+        if (cap > 0) limit = Math.min(limit, cap);
         // Paced only with more waiting than a window: a file's bursts overflow a queue; a screen frame waited for the
         // bucket (as the Mac's).
         double rate = unsent.size() > (long) cwnd * MAX_PAYLOAD ? paceRate() : 0;
@@ -287,7 +334,9 @@ final class DirectStream {
             byte[] p = unsent.take(MAX_PAYLOAD);
             takenOut += p.length;
             order++;
-            inflight.put(nextSeg, new Seg(p, now(), order));
+            Seg ns = new Seg(p, now(), order);
+            ns.deliveredAtSend = delivered;
+            inflight.put(nextSeg, ns);
             lastDataTx = now();
             transmit(DATA, nextSeg, p);
             nextSeg++;
@@ -328,6 +377,7 @@ final class DirectStream {
 
     // ---- receiving
     private synchronized void handle(byte[] d, InetSocketAddress from) {
+        diagWait = Math.max(diagWait, now() - rxAt);
         if (deadWhy != null) { afterEnd(d, from); return; }
         Parsed p = open(d, d.length, rx);
         if (p == null) { rejected++; return; }
@@ -365,6 +415,7 @@ final class DirectStream {
             Seg seg = inflight.remove(s);
             if (seg == null) continue;
             lost.remove(s);
+            delivered++;
             // Only a segment the last ack could have reported (within its 64 SACK bits) gives a round trip: one further
             // on may only now be released by a filled hole, its "round trip" carrying the repair time (as the Mac's).
             boolean inReach = Integer.compareUnsigned(s - prevAckNext, 64) <= 0;
@@ -373,6 +424,10 @@ final class DirectStream {
                 double r = (t - seg.lastTx) / 1e9;
                 if (inReach) {
                     sample(r); sampled = true;
+                    // Delivery rate (BBR's): segments delivered while this one was out, over its round trip.
+                    double rs = (delivered - seg.deliveredAtSend) / Math.max(r, 0.001);
+                    if (rs >= rateMax || t - rateMaxAt > RATE_LIFE_MS * 1_000_000L) { rateMax = rs; rateMaxAt = t; }
+                    if (diagAll.size() < 5000) diagAll.add(r);    // kept small when no one logs
                     if (cwnd < ssthresh) { hsCurMin = Math.min(hsCurMin, r); hsSamples++; }
                 }
                 // Acked after a later send: reordered. Only if the last ack could have reported it: one further on was
@@ -398,6 +453,9 @@ final class DirectStream {
             if (windowUsed) cwnd += cwnd >= ssthresh ? 1 / cwnd : cwnd <= 100 ? 1 : 1.0 / (int) (cwnd / 50);
             cwnd = Math.min(cwnd, MAX_INFLIGHT);
         }
+        diagAcked += acked.size();
+        if (t - diagBurstAt > 20_000_000L) { diagBurstAt = t; diagBurst = 0; }
+        diagBurst += acked.size(); diagBurstMax = Math.max(diagBurstMax, diagBurst);
         if (!acked.isEmpty()) {
             if (sampled || acked1) backoff = 0;        // only for a segment sent once or a valid round trip (RFC 6298 5.7), as the Mac's
             probes = 0; lastProgressAt = t;
@@ -432,7 +490,10 @@ final class DirectStream {
     private double probeTimeout() { return Math.min(Math.max(2 * (srtt < 0 ? rto : srtt), 0.01), rtoNow()); }
 
     private void sample(double r) {
-        minRtt = minRtt < 0 ? r : Math.min(minRtt, r);
+        long t = now();
+        if (probeUntil != 0) probeMin = Math.min(probeMin, r);
+        if (minRtt < 0 || r <= minRtt) { minRtt = r; minRttAt = t; }
+        else if (r <= minRtt * 1.25) minRttAt = t;                // the minimum still holds
         if (srtt < 0) { srtt = r; rttvar = r / 2; } else { rttvar = 0.75 * rttvar + 0.25 * Math.abs(srtt - r); srtt = 0.875 * srtt + 0.125 * r; }
         rto = Math.min(Math.max(srtt + 4 * rttvar, 0.2), 3);
     }
@@ -480,6 +541,12 @@ final class DirectStream {
         if (reorderSeen && t - reoDecayAt > REORDER_HALF_LIFE_MS * 1_000_000L) {
             reoDecayAt = t; reoWnd /= 2;
             if (reoWnd < 0.001) { reoWnd = 0; reorderSeen = false; }
+        }
+        if (probeUntil != 0) {
+            if (t - probeUntil >= 0) { if (probeMin < Double.MAX_VALUE) minRtt = probeMin; minRttAt = t; probeUntil = 0; probeMin = Double.MAX_VALUE; }
+        } else if (minRtt > 0 && t - minRttAt > MIN_RTT_LIFE_MS * 1_000_000L && !inflight.isEmpty()) {
+            probeUntil = t + (long) (Math.min(Math.max(0.2, (srtt > 0 ? srtt : minRtt) + minRtt), 2) * 1e9); probeMin = Double.MAX_VALUE;
+            if (probeUntil == 0) probeUntil = 1;
         }
         detectLosses(t);
         // The retransmit timeout: a segment past it marks everything outstanding lost (resent as the window allows, in

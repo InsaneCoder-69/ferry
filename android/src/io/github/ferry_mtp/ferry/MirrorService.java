@@ -253,11 +253,11 @@ public class MirrorService extends Service {
     }
 
     /** Over a direct path the lowest bitrate VideoGate's drops take the encoder to. */
-    static final int MIN_DIRECT_BITRATE = 1_000_000;
+    static final int MIN_DIRECT_BITRATE = 300_000;   // 12-13 live: a mobile uplink gave Phone Screen ~0.4 Mbit/s
     private long slowedAt;
 
     /** VideoGate: frames queued on the direct path for {@code queuedMs}: × 0.7 the bitrate (at most once a second, not
-     *  under 1 Mbit/s). Runs on the drain thread (sendVideo's caller). The 10 s log raises it again while no drops come. */
+     *  under 0.3 Mbit/s). Runs on the drain thread (sendVideo's caller). The 10 s log raises it again while no drops come. */
     void slowDown(long queuedMs) {
         MediaCodec c = codec;
         long t = android.os.SystemClock.elapsedRealtime();

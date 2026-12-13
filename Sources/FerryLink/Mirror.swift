@@ -495,6 +495,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     // Mac (phone capture, encode, link), and how long it then waits for the Mac's main thread. Logged every 10 s.
     var viaCable: (() -> Bool)?
     var viaKind: (() -> String)?
+    /// The direct stream's 10 s diagnostics (nil off direct), logged beside the frame ages.
+    var directSummary: (() -> String?)?
     private var ages: [Double] = [], bigAges: [Double] = [], odd = 0, waits: [Double] = [], statT0 = CACurrentMediaTime(), statFrames = 0
     private func noteDelay(age: Double?, arrived: CFTimeInterval, size: Int) {
         let now = CACurrentMediaTime()
@@ -513,6 +515,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
                        Double(statFrames) / (now - statT0), { switch viaKind?() ?? "" { case "usb": return "the cable"; case "direct": return "a direct path"; case "relay": return "the relay"
                          default: return (viaCable?() ?? false) ? "the cable" : "Wi-Fi" } }(), agePart,
                        pct(waits, 0.5), Int(waits.max() ?? 0)))
+        if let d = directSummary?() { linkLog("mirror: direct (Mac side): " + d) }
         ages.removeAll(keepingCapacity: true); bigAges.removeAll(keepingCapacity: true); odd = 0
         waits.removeAll(keepingCapacity: true); statFrames = 0; statT0 = now
     }
