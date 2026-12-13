@@ -1837,7 +1837,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("phone app: sending the update over \(now.transportKind)")
             if now.transportKind == "usb" { self.updateOverUsbAt = Date() }
             self.hub.note("Updating Ferry on \(self.phoneName)")
-            self.send(file: apk)
+            // Always over the link: the phone installs what arrives there. File transfer or the fast lane would only
+            // drop Ferry.apk into Download (12-13 14:02: a held File transfer pick took the update and it never came).
+            self.send(file: apk, clip: false, lane: false)
         }
     }
 
@@ -1988,7 +1990,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // The person picked File transfer while this file went over the cable link (that pick is what cut it): it goes
         // on over File transfer, not over Wi-Fi (12-13 13:46:39: resumed over Wi-Fi at 5.5 MB/s). It starts over
         // there (file mode can't resume), so the phone drops its half file first.
-        if !clip, userChoseFiles, !overUsb, let fm = fileModeSend {
+        if !clip, userChoseFiles, !overUsb, url != Bundle.main.resourceURL?.appendingPathComponent("Ferry.apk"), let fm = fileModeSend {
             if let rid { session?.send(TransferCancel.one(dir: .toPhone, id: nil, rid: rid).message); waitingResends.remove(rid) }
             if fm(url) { return linkLog("file send: File transfer is up; \(url.lastPathComponent) goes on over it (from the start)") }
         }
