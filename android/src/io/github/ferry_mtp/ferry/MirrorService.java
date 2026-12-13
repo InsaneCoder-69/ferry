@@ -47,6 +47,15 @@ public class MirrorService extends Service {
     }
     /** The Mac's screen refresh (it says so in mirror_start): 60 on most Macs, 120 on ProMotion ones. */
     static volatile int macFps = 60;
+    /** 12-13: the codecs the Mac decodes in hardware (mirror_start "codecs"; set on every mirror_start, so an old Mac
+     *  without the field gets H.264 only, never a list left from a newer one). */
+    static volatile java.util.List<String> macCodecs = java.util.Collections.singletonList("avc");
+    static java.util.List<String> codecsFrom(org.json.JSONArray a) {
+        java.util.List<String> l = new java.util.ArrayList<>();
+        if (a != null) for (int i = 0; i < a.length(); i++) l.add(a.optString(i));
+        if (!l.contains("avc")) l.add("avc");
+        return l;
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
@@ -56,6 +65,12 @@ public class MirrorService extends Service {
     private volatile boolean draining;
     private volatile byte[] config;          // SPS+PPS of the current stream, resent when the Mac asks for a keyframe
     private int w, h, rot = -1;
+    /** The picture wanted at the display's size (the encoded w x h can be smaller if the encoder can't run it fast). */
+    private int ww, wh;
+    /** Mime of the running encoder (H.264 or H.265): its capability tables are read for that type. */
+    private volatile String mime = MediaFormat.MIMETYPE_VIDEO_AVC;
+    /** 12-13: the HEVC encoder fell behind once in this share: H.264 from then on (lighter on every phone). */
+    private boolean hevcBehind;
     private boolean stopping, paused;
     /** Sharing a live picture right now (not paused or stopping). */
     static boolean streaming() { MirrorService m = instance; return m != null && !m.paused && !m.stopping && m.projection != null; }
@@ -115,11 +130,16 @@ public class MirrorService extends Service {
     private String bitrateKind = "";
     private int gateEpisodes;             // VideoGate episodes seen at the last 10 s log
 
-    /** Frames per second to aim for: the Mac's screen, the phone's own screen and the encoder at this size, whichever is lowest. */
-    private int targetFps(Display d, MediaCodec c) {
+    /** The Mac's screen and the phone's own screen, whichever is lower (30 to 120). */
+    private static int screensFps(Display d) {
         float phone = d.getRefreshRate();
         for (Display.Mode m : d.getSupportedModes()) phone = Math.max(phone, m.getRefreshRate());
-        int t = Math.max(30, Math.min(Math.min(macFps, 120), Math.round(phone)));
+        return Math.max(30, Math.min(Math.min(macFps, 120), Math.round(phone)));
+    }
+
+    /** Frames per second to aim for: the Mac's screen, the phone's own screen and the encoder at this size, whichever is lowest. */
+    private int targetFps(Display d, MediaCodec c) {
+        int t = screensFps(d);
         // Above 60 only if the encoder says it can at this size (its tables are often too modest, so never below 60:
         // 60 ran well on every phone tried; the drain loop lowers it if frames queue).
         if (t > 60) try {
@@ -132,7 +152,7 @@ public class MirrorService extends Service {
 
     private int clampBitrate(MediaCodec c, int want) {
         try {
-            return c.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).getVideoCapabilities().getBitrateRange().clamp(want);
+            return c.getCodecInfo().getCapabilitiesForType(mime).getVideoCapabilities().getBitrateRange().clamp(want);
         } catch (Exception e) { return want; }
     }
 
@@ -149,38 +169,47 @@ public class MirrorService extends Service {
         int side = far(lsz != null ? lsz.linkKind() : "wifi") ? FAR_MAX_SIDE : MAX_SIDE;
         float s = Math.min(1f, (float) side / Math.max(p.x, p.y));
         int nw = Math.round(p.x * s / 8) * 8, nh = Math.round(p.y * s / 8) * 8;
-        if (nw == w && nh == h && r == rot && codec != null) return;
+        if (nw == ww && nh == wh && r == rot && codec != null) return;
         stopEncoder();
-        w = nw; h = nh; rot = r;
+        ww = nw; wh = nh; rot = r;
         try {
-            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            int fps = targetFps(d, codec);
-            if (fpsCap > fps) fpsCap = fps;
             LinkService ls = LinkService.instance;
             bitrateKind = ls != null ? ls.linkKind() : "wifi";
-            bitrate = startRate(codec, bitrateKind);
-            MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
-            f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-            // Far apart, constant bitrate where the encoder has it (12-13: at a 0.3-1 Mbit/s target the VBR encoder made
-            // 2.0-2.3 Mbit/s, over what the mobile uplink carried).
-            try {
-                MediaCodecInfo.EncoderCapabilities ec = codec.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).getEncoderCapabilities();
-                if (far(bitrateKind) && ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
-                    f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
-            } catch (Exception ignored) { }
-            f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
-            f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000);   // a still screen still refreshes the Mac
-            f.setInteger(MediaFormat.KEY_PRIORITY, 0);                         // realtime
-            f.setInteger(MediaFormat.KEY_LATENCY, 1);
-            // Measured 2026-12-10: nearly all of a frame's delay is spent waiting inside the encoder (send ≈ 0 ms), because
-            // the screen (up to 120 Hz) feeds it faster than it encodes. Frames past this cap are dropped before encoding,
-            // so the picture stays current instead of queueing; the cap drops further if the encoder still falls behind.
-            f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fpsCap);
-            codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            Surface in = codec.createInputSurface();
-            codec.start();
+            // 12-13: the encoder picked from what this phone's encoders say they can do (EncoderPick); one that
+            // won't configure or start moves on to the next, and the last resort is H.264 by type, as before.
+            java.util.List<String> mac = new java.util.ArrayList<>(macCodecs);
+            if (hevcBehind) mac.remove("hevc");
+            java.util.List<EncoderPick.Choice> tries;
+            try { tries = EncoderPick.rank(encoders(), mac, nw, nh, screensFps(d), far(bitrateKind)); }
+            catch (Exception e) { tries = java.util.Collections.emptyList(); FerryInput.log("mirror: couldn't read the encoder list: " + e); }
+            Surface in = null;
+            int fps = 0;
+            String picked = null;
+            for (EncoderPick.Choice ch : tries) {
+                MediaCodec c = null;
+                try {
+                    c = MediaCodec.createByCodecName(ch.enc.name);
+                    w = ch.w; h = ch.h; mime = ch.enc.mime; fps = ch.fps;
+                    in = startCodec(c, ch.fps, ch.mode, ch.lowLatency);
+                    codec = c;
+                    picked = ch.toString();
+                    break;
+                } catch (Exception e) {
+                    FerryInput.log("mirror: " + ch.enc.name + " (" + ch.codec() + ") didn't start (" + e + "), trying the next encoder");
+                    if (c != null) try { c.release(); } catch (Exception ignored) { }
+                    in = null;
+                }
+            }
+            if (codec == null) {
+                // Last resort, exactly as before 12-13: H.264 by type at the wanted size, Android's default mode.
+                w = nw; h = nh; mime = MediaFormat.MIMETYPE_VIDEO_AVC;
+                codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                fps = targetFps(d, codec);
+                in = startCodec(codec, fps, null, false);
+                picked = codec.getName() + " (avc, by type) " + w + "x" + h + " @" + fps + " fps: "
+                        + (tries.isEmpty() ? "no encoder listed" : "none of " + tries.size() + " picked encoders started");
+            }
+            FerryInput.log("mirror: encoder " + picked);
             int dpi = getResources().getDisplayMetrics().densityDpi;
             if (vd == null) vd = projection.createVirtualDisplay("Ferry mirror", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, in, null, null);
             else { vd.resize(w, h, dpi); vd.setSurface(in); }
@@ -191,13 +220,79 @@ public class MirrorService extends Service {
             FerryInput.log("mirror: encoding " + w + "x" + h + " rotation " + rot + ", up to " + fps + " fps (Mac screen " + macFps
                     + " Hz), " + bitrate / 1_000_000 + " Mbit/s over " + bitrateKind);
             FerryInput.recheckCover();      // the Mac clears its "panel open" note on a new picture: say it again if still open
+            // 12-13 "codec"/"enc": for the Mac's log only; it reads the codec from the stream header (this message can
+            // arrive after the first frames, and an old phone never sends it).
             send(LinkService.json("mirror_state").put2("state", "on").put2("w", w).put2("h", h).put2("rot", rot)
-                    .put2("ctl", FerryInput.on()));
+                    .put2("ctl", FerryInput.on()).put2("codec", MediaFormat.MIMETYPE_VIDEO_HEVC.equals(mime) ? "hevc" : "avc")
+                    .put2("enc", codec.getName()));
         } catch (Exception e) {
             Log.w(TAG, "mirror: encoder failed", e);
             stopReason = "the phone's video stopped; try again";
             stopSelf();
         }
+    }
+
+    /**
+     * Configures and starts {@code c} at w x h (the encoder's mime in {@link #mime}) and returns its input surface. With
+     * mode null and no low latency the format is exactly the one used before 12-13. Releases nothing: the caller does.
+     */
+    private Surface startCodec(MediaCodec c, int fps, String mode, boolean lowLatency) throws java.io.IOException {
+        if (fpsCap > fps) fpsCap = fps;
+        bitrate = startRate(c, bitrateKind);
+        MediaFormat f = MediaFormat.createVideoFormat(mime, w, h);
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
+        f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000);   // a still screen still refreshes the Mac
+        f.setInteger(MediaFormat.KEY_PRIORITY, 0);                         // realtime
+        f.setInteger(MediaFormat.KEY_LATENCY, 1);
+        // 12-13: far apart CBR (an even rate a 1-2 Mbit/s uplink can carry, no bursts that queue); nearby VBR (still
+        // screens cost almost nothing, moving ones get the bits). Only where the encoder says it has the mode.
+        if ("CBR".equals(mode)) f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+        else if ("VBR".equals(mode)) f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
+        if (lowLatency) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);       // FEATURE_LowLatency: no frame held back
+        // Measured 2026-12-10: nearly all of a frame's delay is spent waiting inside the encoder (send ≈ 0 ms), because
+        // the screen (up to 120 Hz) feeds it faster than it encodes. Frames past this cap are dropped before encoding,
+        // so the picture stays current instead of queueing; the cap drops further if the encoder still falls behind.
+        f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fpsCap);
+        c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        Surface in = c.createInputSurface();
+        try { c.start(); } catch (RuntimeException e) { in.release(); throw e; }
+        return in;
+    }
+
+    /** 12-13: this phone's H.264 / H.265 encoders as EncoderPick reads them (surface input only, no aliases). */
+    static java.util.List<EncoderPick.Enc> encoders() {
+        java.util.List<EncoderPick.Enc> out = new java.util.ArrayList<>();
+        for (MediaCodecInfo info : new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if (!info.isEncoder() || info.isAlias()) continue;
+            for (String type : info.getSupportedTypes()) {
+                String t = type.toLowerCase(java.util.Locale.ROOT);
+                if (!t.equals(EncoderPick.AVC) && !t.equals(EncoderPick.HEVC)) continue;
+                try {
+                    MediaCodecInfo.CodecCapabilities cc = info.getCapabilitiesForType(type);
+                    boolean surface = false;
+                    for (int cf : cc.colorFormats) surface |= cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface;
+                    MediaCodecInfo.VideoCapabilities vc = cc.getVideoCapabilities();
+                    MediaCodecInfo.EncoderCapabilities ec = cc.getEncoderCapabilities();
+                    if (!surface || vc == null || ec == null) continue;
+                    out.add(new EncoderPick.Enc(info.getName(), t, info.isHardwareAccelerated() && !info.isSoftwareOnly())
+                            .modes(ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR),
+                                   ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR),
+                                   cc.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency))
+                            .caps(new EncoderPick.Caps() {
+                                public boolean ok(int w, int h, double fps) {
+                                    return fps <= 0 ? vc.isSizeSupported(w, h) : vc.areSizeAndRateSupported(w, h, fps);
+                                }
+                                public double maxFps(int w, int h) {
+                                    try { return vc.getSupportedFrameRatesFor(w, h).getUpper(); } catch (Exception e) { return 0; }
+                                }
+                            }));
+                } catch (Exception ignored) { }      // one odd encoder doesn't stop the others being read
+            }
+        }
+        return out;
     }
 
     private void drainLoop(MediaCodec c) {
@@ -241,10 +336,15 @@ public class MirrorService extends Service {
                 if (!warmup && n > 20 && fpsCap > 15 && mbit >= 1.5) {
                     long[] v = java.util.Arrays.copyOf(enc, n); java.util.Arrays.sort(v);
                     long med = v[n / 2] / 1000, p95 = v[n * 95 / 100] / 1000;
-                    if (med > 80 && p95 > 150) {
+                    if (med > 80 && p95 > 150 && MediaFormat.MIMETYPE_VIDEO_HEVC.equals(mime)) {
+                        // 12-13: H.265 costs the encoder more than H.264; its tables don't say how fast it really is.
+                        // First step down is to H.264 at the same feed, for the rest of this share.
+                        FerryInput.log("mirror: the HEVC encoder fell behind (" + med + " ms median, " + p95 + " ms p95): H.264 from now on");
+                        main.post(() -> { hevcBehind = true; ww = 0; reconfigureIfNeeded(); });
+                    } else if (med > 80 && p95 > 150) {
                         fpsCap = Math.max(15, Math.round(Math.min(fpsCap, fps) * 0.8f));
                         FerryInput.log("mirror: the encoder fell behind (" + med + " ms median, " + p95 + " ms p95): feeding it " + Math.round(fpsCap) + " fps");
-                        main.post(() -> { w = 0; reconfigureIfNeeded(); });
+                        main.post(() -> { ww = 0; reconfigureIfNeeded(); });
                     }
                 }
                 LinkService ls = LinkService.instance;
@@ -268,7 +368,7 @@ public class MirrorService extends Service {
                     // Between local and far apart the picture size changes too: a new encoder at the new size.
                     FerryInput.log("mirror: now over " + kind + ": new picture size");
                     bitrateKind = kind;
-                    main.post(() -> { w = 0; reconfigureIfNeeded(); });
+                    main.post(() -> { ww = 0; reconfigureIfNeeded(); });
                 } else if (!kind.equals(bitrateKind)) {
                     int want = startRate(c, kind);
                     Bundle p = new Bundle(); p.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, want);
@@ -407,7 +507,8 @@ public class MirrorService extends Service {
         paused = false;
         main.removeCallbacks(idleStop);
         userHere = false;
-        w = h = 0;
+        ww = wh = 0;
+        hevcBehind = false;           // a new viewing tries the best encoder again
         fpsCap = 120;                 // each viewing starts at full speed (capped to the target in reconfigure); a slow start earlier doesn't stick
         notifyState("Showing your screen on your Mac");
         reconfigureIfNeeded();

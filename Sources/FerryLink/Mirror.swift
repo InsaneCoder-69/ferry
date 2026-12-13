@@ -3,61 +3,39 @@ import AVFoundation
 import CoreMedia
 import LinkCore
 
-/// H.264 Annex B (what Android's MediaCodec emits) → CMSampleBuffers for AVSampleBufferDisplayLayer, which decodes in hardware.
+/// H.264 or H.265 Annex B (what Android's MediaCodec emits) → CMSampleBuffers for AVSampleBufferDisplayLayer, which decodes
+/// in hardware. 12-13: the codec comes from the stream header (VideoNal.codec), so an old phone (H.264 only) needs nothing.
 final class H264Feed {
     private(set) var format: CMVideoFormatDescription?
+    /// The codec of the current stream, from its last header; NAL types are read with it until the next header.
+    private(set) var codec: VideoCodec = .avc
     var size: CGSize {
         guard let f = format else { return .zero }
         let d = CMVideoFormatDescriptionGetDimensions(f); return CGSize(width: Int(d.width), height: Int(d.height))
     }
 
-    static func nals(_ d: Data) -> [Data] {
-        var out: [Data] = []
-        let b = [UInt8](d)
-        var i = 0, start = -1
-        while i + 2 < b.count {
-            if b[i] == 0, b[i + 1] == 0, b[i + 2] == 1 {
-                if start >= 0 { out.append(trim(b, start, i)) }
-                i += 3; start = i
-            } else { i += 1 }
-        }
-        if start >= 0, start < b.count { out.append(trim(b, start, b.count)) }
-        return out.filter { !$0.isEmpty }
-    }
+    static func nals(_ d: Data) -> [Data] { VideoNal.split(d) }
 
-    private static func trim(_ b: [UInt8], _ s: Int, _ e: Int) -> Data {
-        var e = e
-        while e > s, b[e - 1] == 0 { e -= 1 }      // the zero of a following 4-byte start code
-        return Data(b[s..<e])
-    }
+    /// True when a frame carries an in-band stream header for the current codec (its SPS).
+    func hasHeader(_ d: Data) -> Bool { Self.nals(d).contains { codec.type($0) == codec.spsType } }
 
-    /// Returns true when the frame carried a new stream header (SPS + PPS).
+    /// Returns true when the frame carried a new stream header (SPS + PPS; VPS + SPS + PPS for H.265).
     @discardableResult
     func header(_ d: Data) -> Bool {
         let units = Self.nals(d)
-        guard let sps = units.first(where: { ($0.first ?? 0) & 0x1F == 7 }),
-              let pps = units.first(where: { ($0.first ?? 0) & 0x1F == 8 }) else { return false }
-        var fmt: CMFormatDescription?
-        let st = sps.withUnsafeBytes { s in pps.withUnsafeBytes { p -> OSStatus in
-            let ptrs = [s.bindMemory(to: UInt8.self).baseAddress!, p.bindMemory(to: UInt8.self).baseAddress!]
-            let sizes = [sps.count, pps.count]
-            return CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: 2, parameterSetPointers: ptrs,
-                parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &fmt)
-        } }
-        guard st == noErr, let fmt else { linkLog("mirror: bad stream header (\(st))"); return false }
+        guard let c = VideoNal.codec(ofHeader: units) else { return false }
+        let (fmt, st) = VideoNal.format(c, units: units)
+        guard let fmt else { linkLog("mirror: bad stream header (\(st))"); return false }
+        if c != codec { linkLog("mirror: stream codec \(c == .hevc ? "H.265 (HEVC)" : "H.264 (AVC)")") }
+        codec = c
         format = fmt
         return true
     }
 
     func sample(_ d: Data) -> CMSampleBuffer? {
         guard let format else { return nil }
-        var avcc = Data()
-        for n in Self.nals(d) {
-            let t = (n.first ?? 0) & 0x1F
-            if t == 7 || t == 8 || t == 9 { continue }      // headers live in the format; AUDs are not needed
-            var len = UInt32(n.count).bigEndian
-            avcc.append(Data(bytes: &len, count: 4)); avcc.append(n)
-        }
+        // Headers live in the format; AUDs are not needed (H.264 7/8/9, H.265 32/33/34/35).
+        let avcc = VideoNal.lengthPrefixed(codec, units: Self.nals(d))
         guard !avcc.isEmpty else { return nil }
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: avcc.count, blockAllocator: nil,
@@ -82,7 +60,9 @@ final class H264Feed {
 final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     /// The phone aims its frame rate at the Mac's screen (60 Hz on most Macs, 120 on ProMotion ones): no point sending more.
     static func startMessage() -> [String: Any] {
-        ["t": "mirror_start", "fps": NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60]
+        // 12-13: "codecs": what this Mac decodes in hardware, best first; the phone picks its encoder from it (an old
+        // phone ignores it and sends H.264; an old Mac without it gets H.264).
+        ["t": "mirror_start", "fps": NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 60, "codecs": VideoCodec.macDecodes()]
     }
     let view = MirrorView()
     let feed = H264Feed()
@@ -431,6 +411,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             if phoneLocked { phoneLocked = false; showLockPanel(false) }
             if let r = m["rot"] as? Int { rotation = r }
             if let c = m["ctl"] as? Bool { airControl = c }
+            if let c = m["codec"] as? String { linkLog("mirror: phone encodes \(c)" + ((m["enc"] as? String).map { " with \($0)" } ?? "")) }     // 12-13: for the log; the header decides
         case "off":
             phoneState = m["reason"] as? String == "phone locked" ? "Phone locked: the picture comes back when it's unlocked"
                        : "Not sharing" + ((m["reason"] as? String).map { " (\($0))" } ?? "")
@@ -537,7 +518,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
             }
             if flags & 1 != 0 { return }
         }
-        if H264Feed.nals(data).contains(where: { ($0.first ?? 0) & 0x1F == 7 }) { feed.header(data) }
+        if feed.hasHeader(data) { feed.header(data) }
         if needKey && flags & 2 == 0 { askKey(); framesDropped += 1; return }
         if view.display.status == .failed {
             linkLog("mirror: display layer failed (\(view.display.error.map { "\($0)" } ?? "?")), resyncing")

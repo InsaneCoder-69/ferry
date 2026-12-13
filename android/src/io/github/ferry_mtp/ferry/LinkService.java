@@ -1373,6 +1373,7 @@ public class LinkService extends Service implements Link.Listener {
                 break;
             }
             case "mirror_start": macWantsMirror = true; if (m.has("fps")) MirrorService.macFps = Math.max(30, Math.min(240, m.optInt("fps", 60)));
+                MirrorService.macCodecs = MirrorService.codecsFrom(m.optJSONArray("codecs"));      // 12-13: none (an old Mac) = H.264 only
                 main.post(this::askMirror); break;
             case "in_touch": FerryInput.touch(m.optInt("a"), m.optDouble("x"), m.optDouble("y"), m.optInt("probe")); break;
             case "in_key": FerryInput.key(m.optString("k")); break;
