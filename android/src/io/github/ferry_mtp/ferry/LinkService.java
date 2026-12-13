@@ -1514,7 +1514,11 @@ public class LinkService extends Service implements Link.Listener {
                     Link cur = link;
                     if (cur != null && cur.viaRelay) { FerryInput.log("relay: the Mac moved to another relay; linking again there"); cur.close(); }
                 }
-                prefs(this).edit().putString("relayURL", relayAllowed(u) ? u : "")
+                // P3.8 (12-13): "wake" is where the Mac's wake pushes and this phone's push target live (the project's
+                // relay; rooms can be the person's own). A Mac from before 12-13 sends none: the room relay, as before.
+                String wake = RelayWake.fromMessage(u, m.has("wake"), m.optString("wake", ""), LinkService::relayAllowed);
+                if (!wake.equals(prefs(this).getString("wakeURL", ""))) FerryInput.log("relay: wake pushes come through " + (wake.isEmpty() ? "no relay" : wake.equals(u) ? "the room relay" : "the project's relay (rooms elsewhere)"));
+                prefs(this).edit().putString("relayURL", relayAllowed(u) ? u : "").putString("wakeURL", wake)
                         .putBoolean(FarGuard.PREF, m.optBoolean("bigOverData", false)).apply();     // P3.4: the Mac's opt-in
                 { Link cur = link; if (cur != null && !cur.closed && status.startsWith("Connected")) setStatus(FarGuard.connectedLine(cur.macName, cur.kind(), m.optBoolean("bigOverData", false))); }
                 break;

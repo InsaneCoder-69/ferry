@@ -233,7 +233,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         heldBack.onLine = { [weak self] l in self?.heldBackLine = l }
         heldBack.wake = { [weak self] in
             // A high-priority push lets Android run Ferry's network for a moment even while it's held back.
-            guard let self, self.relayBase != nil, let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = self.store.secret(for: id) else { return }
+            guard let self, self.relayBase != nil, self.wakeBase != nil, let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = self.store.secret(for: id) else { return }
             linkLog("held back: asking the relay to wake the phone"); self.relayWake(lt)
         }
         universal.heldBack = heldBack
@@ -1068,6 +1068,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         guard let v = UserDefaults.standard.string(forKey: "relayURL"), let u = URL(string: v), RelayTransport.allowed(u) else { return nil }
         return u
     }
+    /// P3.8 (12-13): where wake pushes and the phone's push target go: the first relay ever set ("wakeURL"), kept when
+    /// the person points the rooms at their own relay later (only the project's Worker has the push key). A Mac from
+    /// before 12-13 has none kept yet: the room relay, as before, until a relay is next set.
+    var wakeBase: URL? {
+        guard let v = RelayWake.address(stored: UserDefaults.standard.string(forKey: RelayWake.defaultsKey),
+                                        relay: UserDefaults.standard.string(forKey: "relayURL")),
+              let u = URL(string: v), RelayTransport.allowed(u) else { return nil }
+        return u
+    }
     /// The Mac's open room, waiting for the phone (only while there is no link at all).
     private var relayWait: RelayTransport?
     /// The phone id relayWait's room is for.
@@ -1120,13 +1129,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var relayOpenGap: TimeInterval = 20
     private var relayNextOpen = Date.distantPast
     /// The relay's HTTP address for a path (wss → https, ws → http for tests).
+    /// Wakes and push registration only (P3.8): the rooms use relayBase in RelayTransport.
     private func relayHTTP(_ path: String) -> URL? {
-        guard let b = relayBase, var c = URLComponents(url: b, resolvingAgainstBaseURL: false) else { return nil }
-        c.scheme = c.scheme == "wss" ? "https" : "http"
-        return c.url?.appendingPathComponent(path)
+        guard let b = wakeBase, let v = RelayWake.http(base: b.absoluteString, path: path) else { return nil }
+        return URL(string: v)
     }
     private func relayPost(_ path: String, lt: Data, body: [String: Any]?, done: @escaping (Int) -> Void) {
-        guard let u = relayHTTP(path) else { return }
+        guard let u = relayHTTP(path) else { return done(-2) }
         var r = URLRequest(url: u); r.httpMethod = "POST"; r.timeoutInterval = 15
         r.setValue("Bearer " + RelayToken.authHeader(secret: lt), forHTTPHeaderField: "Authorization")
         r.setValue("mac", forHTTPHeaderField: "Ferry-Side")
@@ -1138,27 +1147,34 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
     /// P3.3: the phone's push target (FCM token or UnifiedPush endpoint) goes to the relay, which keeps it for wakes.
     private func relayRegisterPush(_ m: [String: Any], phoneId: String) {
-        guard relayBase != nil, let lt = store.secret(for: phoneId) else { return }
+        guard let wake = wakeBase, let lt = store.secret(for: phoneId) else { return }
         let fcm = m["fcm"] as? String ?? "", up = m["up"] as? String ?? ""
         let key = fcm.isEmpty ? up : fcm
         if key.isEmpty && UserDefaults.standard.string(forKey: "relayPushSent") == nil { return }
-        if UserDefaults.standard.string(forKey: "relayPushSent") == key.sha256Hex { return }      // unchanged
+        // 12-13: per wake relay too, so a new wake address gets the target even when the token didn't change.
+        let sent = (wake.absoluteString + "|" + key).sha256Hex
+        if UserDefaults.standard.string(forKey: "relayPushSent") == sent { return }      // unchanged
         relayPost("v1/push/\(RelayToken.roomId(secret: lt))", lt: lt, body: ["fcm": fcm, "up": up]) { code in
             linkLog("relay: phone's push target \(key.isEmpty ? "cleared" : fcm.isEmpty ? "(UnifiedPush) registered" : "(FCM) registered"): \(code)")
-            if code == 204 { UserDefaults.standard.set(key.sha256Hex, forKey: "relayPushSent") }
+            if code == 204 { UserDefaults.standard.set(sent, forKey: "relayPushSent") }
         }
     }
     private func relayWake(_ lt: Data) {
         relayPost("v1/wake/\(RelayToken.roomId(secret: lt))", lt: lt, body: nil) { code in
             let why = [202: "sent", 404: "no push target yet", 429: "far apart is busy today", 425: "too soon", 501: "push not set up on the relay",
                        502: "the push service refused"][code] ?? "answer \(code)"
-            linkLog("relay: wake the phone: \(why)")
+            linkLog("relay: wake the phone: \(why)" + (self.wakeBase?.host != self.relayBase?.host ? " (through the wake relay \(self.wakeBase?.host ?? "none"))" : ""))
         }
     }
     func setRelay(_ v: String?) {
         let d = UserDefaults.standard
         let was = d.string(forKey: "relayURL")
         if let v, let u = URL(string: v), RelayTransport.allowed(u) { d.set(u.absoluteString, forKey: "relayURL") } else { d.removeObject(forKey: "relayURL") }
+        // P3.8: the first relay ever set stays the wake relay; later ones change only where the rooms are.
+        let kept = d.string(forKey: RelayWake.defaultsKey)
+        if let w = RelayWake.keptAfterSet(stored: kept, newRelay: d.string(forKey: "relayURL")), w != kept {
+            d.set(w, forKey: RelayWake.defaultsKey); linkLog("relay: wake pushes go through this relay from now on")
+        }
         relayWait?.cancel(); relayWait = nil
         linkLog("relay: " + (relayBase == nil ? "off" : "set (\(relayBase!.scheme ?? "?"))"))
         session?.send(relayMessage())
@@ -2993,6 +3009,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 else { linkLog("test: no paired phone for a relay wake") }
             }
             else if c.hasPrefix("relay:") { let v = String(c.dropFirst(6)); setRelay(v == "off" ? nil : v) }
+            else if c.hasPrefix("wake:") {          // test / repair (P3.8): set the wake relay itself ("off" forgets it)
+                let v = String(c.dropFirst(5))
+                if v == "off" { UserDefaults.standard.removeObject(forKey: RelayWake.defaultsKey) }
+                else if let u = URL(string: v), RelayTransport.allowed(u) { UserDefaults.standard.set(u.absoluteString, forKey: RelayWake.defaultsKey) }
+                linkLog("relay: wake relay " + (wakeBase?.host ?? "none")); session?.send(relayMessage())
+            }
             else if c == "battsetup" { linkLog("test: asking the phone for background run"); askPhoneBattery() }
             else if c.hasPrefix("laneanswer:") {     // test: answer the lane question (fast | slow); "ask" shows it again
                 let a = String(c.dropFirst(11))

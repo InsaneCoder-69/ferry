@@ -93,7 +93,7 @@ javac --release 17 -nowarn -Xlint:none -cp "$JAR$LIBCP" -d "$W/classes" $(find s
 mkdir -p "$W/test" && javac --release 17 -nowarn -Xlint:none -cp "$W/classes" -d "$W/test" $(find test -name '*.java')
 T="$W/classes:$W/test"
 # Host tests in parallel (one JVM each, ~1-2 s of start-up apiece): output in this order, any failure fails the build.
-TESTS="MacTokenTest BleWireTest PrivNetRulesTest FarGuardTest CableRouteTest PresenceStateTest HeldLogTest NightCutTest KeyringTest LogRedactTest RelayTokenTest RelaySocketTest WakeTagTest DirectPathTest DirectStreamTest NamesTest LeftoverFrameTest TransfersTest EncoderPickTest PhoneLaneTest BatteryGapTest"   # PhoneLaneTest: 12-13 phone → Mac big files over the cable; BatteryGapTest: P1.6 flip gap (same timeline as heldBackTests)
+TESTS="MacTokenTest BleWireTest PrivNetRulesTest FarGuardTest CableRouteTest PresenceStateTest HeldLogTest NightCutTest KeyringTest LogRedactTest RelayTokenTest RelaySocketTest WakeTagTest DirectPathTest DirectStreamTest NamesTest LeftoverFrameTest TransfersTest EncoderPickTest PhoneLaneTest BatteryGapTest RelayWakeTest"   # PhoneLaneTest: 12-13 phone → Mac big files over the cable; BatteryGapTest: P1.6 flip gap (same timeline as heldBackTests); RelayWakeTest: P3.8 wake relay apart from the room relay
 # DirectStreamTest simulates loss and multi-MB streams in real time (~48 s of the ~60 s build): it runs when the direct
 # path's code or its tests changed since it last passed (build/.directstream-pass), and only in a quick build.
 DS_STAMP=build/.directstream-pass

@@ -17,7 +17,8 @@ extension LinkController {
 
     /// The `relay` message, with the opt-in the phone needs for its own big shares.
     func relayMessage() -> [String: Any] {
-        ["t": "relay", "url": relayBase?.absoluteString ?? "", "bigOverData": bigOverData]
+        // P3.8: "wake" is where pushes come from (the project's relay); an old phone ignores it.
+        ["t": "relay", "url": relayBase?.absoluteString ?? "", "wake": wakeBase?.absoluteString ?? "", "bigOverData": bigOverData]
     }
 
     func farScreen(_ s: Session) -> FarGuard.Decision { FarGuard.screen(kind: s.transportKind, overData: bigOverData) }
