@@ -405,7 +405,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // here too, since the phone's own message often has no link to travel on (no shared Wi-Fi).
         if !userChoseFiles, !absent, !overUsb, let ended = cableEndedAt {
             let fileMode = UsbAoa.describeAll().contains { d in d.contains("06/01") && (usbSerial.map { d.contains(" \($0) ") } ?? true) }
-            let ferryCaused = fastLane || Date().timeIntervalSince(weLeftCableAt) < 10 || updateOverUsbAt != nil
+            // Only when the phone can't say it itself (no link at all): some phones' Charging is file mode with its
+            // data locked, which looks the same from here (realme, 12-13). With a link up, the phone's word decides.
+            let phoneCanSay = session.map { !$0.isClosed } ?? false
+            let ferryCaused = fastLane || Date().timeIntervalSince(weLeftCableAt) < 10 || updateOverUsbAt != nil || phoneCanSay
             if CablePick.inferred(cableEndedAgo: Date().timeIntervalSince(ended), gap: lastUsbGap, fileMode: fileMode, ferryCaused: ferryCaused) {
                 cableEndedAt = nil; userChoseFiles = true; pickSeenOnCableAt = Date()
                 linkLog(String(format: "usb: File transfer was picked on the phone (seen on the cable: back in file mode %.1f s after the link ended); keeping it until the phone is unplugged or leaves file mode", Date().timeIntervalSince(ended)))
@@ -1982,6 +1985,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let gaveUp = { [weak self] (why: String) in if let rid { self?.waitingResends.remove(rid) }; linkLog(why) }
         guard tries <= 3 else { return gaveUp("file send gave up after 3 tries: \(url.lastPathComponent)") }
         guard moves <= 6 else { return gaveUp("file send gave up: the link changed 6 times: \(url.lastPathComponent)") }
+        // The person picked File transfer while this file went over the cable link (that pick is what cut it): it goes
+        // on over File transfer, not over Wi-Fi (12-13 13:46:39: resumed over Wi-Fi at 5.5 MB/s). It starts over
+        // there (file mode can't resume), so the phone drops its half file first.
+        if !clip, userChoseFiles, !overUsb, let fm = fileModeSend {
+            if let rid { session?.send(TransferCancel.one(dir: .toPhone, id: nil, rid: rid).message); waitingResends.remove(rid) }
+            if fm(url) { return linkLog("file send: File transfer is up; \(url.lastPathComponent) goes on over it (from the start)") }
+        }
         guard let s = session, !s.isClosed else {
             if Date().timeIntervalSince(since) > 120 { return gaveUp("file send gave up (phone not back in 2 min): \(url.lastPathComponent)") }
             return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.resend(url, clip: clip, tries: tries, moves: moves, since: since, rid: rid) }
@@ -2071,7 +2081,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     // different session here means the Mac moved the link itself rather than lost it.
                     let moved = self.session.map { $0 !== s && !$0.isClosed } ?? false
                     if moved { linkLog("file send: the link moved to \(self.session?.transportKind ?? "?"); this re-send is not counted as a try") }
-                    self.resend(url, clip: clip, tries: tries + (moved ? 0 : 1), moves: moves + (moved ? 1 : 0), rid: rid)
+                    // A cut on the cable is often the person picking File transfer; that word comes a moment later on
+                    // the new link. Wait for it, so the rest goes over File transfer instead of Wi-Fi.
+                    let wait: Double = s.transportKind == "usb" && !clip ? 2.5 : 0
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                        self.resend(url, clip: clip, tries: tries + (moved ? 0 : 1), moves: moves + (moved ? 1 : 0), rid: rid)
+                    }
                 }
             }
             s.send(["t": "file_end", "id": id])

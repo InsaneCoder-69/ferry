@@ -244,7 +244,7 @@ public class LinkService extends Service implements Link.Listener {
         Link u = usbLink;
         if (u != null && !u.closed) { usbRetries = 0; return; }
         // In File transfer the old accessory entry lingers but can't be opened; the next mode change brings it back.
-        if (usbMtp) { usbRetries = 0; return; }
+        if (usbMtpAny) { usbRetries = 0; return; }
         if (++usbRetries > 20) { usbRetries = 0; return; }
         android.hardware.usb.UsbAccessory[] list = getSystemService(android.hardware.usb.UsbManager.class).getAccessoryList();
         FerryInput.log("usb: retry " + usbRetries + ", accessory " + (list != null && list.length > 0 ? "attached" : "gone"));
@@ -334,6 +334,7 @@ public class LinkService extends Service implements Link.Listener {
         // USB as the phone sees it, sent to the Mac's log when it changes (to explain a cable that drops).
         registerReceiver(new android.content.BroadcastReceiver() {
             String last = "", logged = "";
+            long pickPendingUntil = 0;
             Runnable logState = () -> { };
             @Override public void onReceive(Context c, Intent i) {
                 android.os.Bundle b = i.getExtras(); if (b == null) return;
@@ -344,17 +345,30 @@ public class LinkService extends Service implements Link.Listener {
                 if (now.equals(last)) return;
                 // The person picked File transfer on the phone: straight from the cable link (accessory) to file mode,
                 // with no unplug between (Ferry leaving the link passes through "adb" only; a re-plug through unplugged).
-                if (last.contains("accessory") && b.getBoolean("mtp") && b.getBoolean("connected")) {
+                // File transfer counts only with its data unlocked (UsbManager.USB_DATA_UNLOCKED). Some phones keep the
+                // MTP function with data locked as their "Charging" / default mode (realme, 12-13: picking Charging
+                // left "mtp" without "unlocked", so the pick never ended and the link stayed on Wi-Fi).
+                boolean files = b.getBoolean("mtp") && b.getBoolean("unlocked") && b.getBoolean("connected");
+                if (last.contains("accessory") && files) {
                     FerryInput.log("usb: File transfer picked on the phone");
                     userPickedFiles = true;
                     send(json("usb_user_files"));
                 }
-                // And left file mode again without an unplug (picked "Charging only" etc.): done with files.
-                else if (last.contains("mtp") && !b.getBoolean("mtp") && !b.getBoolean("accessory") && b.getBoolean("connected")) {
-                    if (userPickedFiles) send(json("usb_user_files_off"));
+                // A pick made while the phone still showed locked file mode (data unlocks a moment later).
+                else if (!userPickedFiles && files && last.contains("mtp") && !last.contains("unlocked") && pickPendingUntil > SystemClock.elapsedRealtime()) {
+                    FerryInput.log("usb: File transfer picked on the phone (data unlocked)");
+                    userPickedFiles = true;
+                    send(json("usb_user_files"));
                 }
-                if (!b.getBoolean("mtp") || !b.getBoolean("connected")) userPickedFiles = false;
-                last = now; usbMtp = b.getBoolean("mtp");
+                // And left file mode again without an unplug (Charging, No data transfer…): done with files.
+                else if (userPickedFiles && !files && !b.getBoolean("accessory") && b.getBoolean("connected")) {
+                    FerryInput.log("usb: File transfer ended on the phone");
+                    send(json("usb_user_files_off"));
+                }
+                // Straight from the cable link to locked file mode: a pick may still unlock in a moment.
+                if (last.contains("accessory") && b.getBoolean("mtp") && !files) pickPendingUntil = SystemClock.elapsedRealtime() + 8000;
+                if (!files) userPickedFiles = false;
+                last = now; usbMtp = files; usbMtpAny = b.getBoolean("mtp");
                 // Android sends a burst (connected, then configured, then the function) within a second: one line for
                 // where it settles, 600 ms after the last change.
                 String line = "usb state: " + (now.isEmpty() ? "unplugged" : now);
@@ -441,7 +455,8 @@ public class LinkService extends Service implements Link.Listener {
             }
         }, new IntentFilter("android.hardware.usb.action.USB_STATE"), RECEIVER_EXPORTED);
     }
-    private volatile boolean usbPlugged, usbStateOn, usbMtp, userPickedFiles;
+    /** usbMtp: File transfer with its data unlocked (a pick or Ferry's fast lane); usbMtpAny: the MTP function at all. */
+    private volatile boolean usbPlugged, usbStateOn, usbMtp, usbMtpAny, userPickedFiles;
     boolean inFileMode() { return usbMtp; }
     /** The phone's Wi-Fi IPv4 address, or "" when it has none (the Mac checks it shares that network before the fast lane). */
     private String wifiIp() {

@@ -17,7 +17,7 @@ final class FastLane {
     /// Files that skip the lane (their name is already on the phone) and partial copies to remove before resending.
     private var later: [URL] = []
     private var partials: [String] = []
-    private var lastNudge = Date.distantPast
+    private var lastNudge = Date.distantPast, lockedSince: Date?
 
     init(link: LinkController, controller: PhoneController, combined: CombinedProvider) {
         self.link = link; self.controller = controller; self.combined = combined
@@ -107,11 +107,17 @@ final class FastLane {
             }
             return finish(fallBack: true)
         }
-        if case .locked = controller.state, Date().timeIntervalSince(since) > 5 {
-            // Android shows no files over USB until the phone is unlocked.
-            linkLog("fast lane: the phone is locked (no files over USB until it's unlocked); sending over the link instead")
-            return finish(fallBack: true)
-        }
+        // File mode with no storage yet. realme shows it like this for ~4 s after every switch into File transfer
+        // (12-13 13:46:15 → 13:46:19); 0.4.197 gave up after 5 s from the start and sent 870 MB at cable-link speed.
+        // A phone that is really locked stays so: give up after 15 s of it.
+        if case .locked = controller.state {
+            if lockedSince == nil { lockedSince = Date(); linkLog("fast lane: file mode is up but shows no storage yet; waiting") }
+            if Date().timeIntervalSince(lockedSince!) > 15 {
+                lockedSince = nil
+                linkLog("fast lane: the phone shows no files over USB for 15 s (locked?); sending over the link instead")
+                return finish(fallBack: true)
+            }
+        } else { lockedSince = nil }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.waitForFileMode(since: since) }
     }
 
