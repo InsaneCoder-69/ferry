@@ -321,7 +321,8 @@ public class LinkService extends Service implements Link.Listener {
         fs.start();
         // USB as the phone sees it, sent to the Mac's log when it changes (to explain a cable that drops).
         registerReceiver(new android.content.BroadcastReceiver() {
-            String last = "";
+            String last = "", logged = "";
+            Runnable logState = () -> { };
             @Override public void onReceive(Context c, Intent i) {
                 android.os.Bundle b = i.getExtras(); if (b == null) return;
                 StringBuilder t = new StringBuilder();
@@ -342,7 +343,12 @@ public class LinkService extends Service implements Link.Listener {
                 }
                 if (!b.getBoolean("mtp") || !b.getBoolean("connected")) userPickedFiles = false;
                 last = now; usbMtp = b.getBoolean("mtp");
-                FerryInput.log("usb state: " + (now.isEmpty() ? "unplugged" : now));
+                // Android sends a burst (connected, then configured, then the function) within a second: one line for
+                // where it settles, 600 ms after the last change.
+                String line = "usb state: " + (now.isEmpty() ? "unplugged" : now);
+                main.removeCallbacks(logState);
+                logState = () -> { if (!line.equals(logged)) { logged = line; FerryInput.log(line); } };
+                main.postDelayed(logState, 600);
             }
         }, new IntentFilter("android.hardware.usb.action.USB_STATE"));
         nightLoad();

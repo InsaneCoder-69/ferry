@@ -297,8 +297,47 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     func startUsbWatch() {
         usbTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.usbTick(); self?.checkAccessoryGate() }
+        // P1.14: a plug, a mode change or the accessory appearing is acted on at once; the 2 s tick stays as the backstop.
+        usbNotify = UsbNotify { [weak self] in self?.usbChanged() }
+        if !(usbNotify?.start() ?? false) { linkLog("usb: no plug notifications; polling only") }
         usbTick()
     }
+    private var usbNotify: UsbNotify?
+    /// What the Mac sees on USB, logged only when it changes (at once on a plug notification, else every 5 s).
+    func logUsbSeen() {
+        DispatchQueue.global(qos: .utility).async {
+            let phones = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }.sorted().joined(separator: "; ")
+            DispatchQueue.main.async { [weak self] in
+                guard let self, phones != self.usbSeen else { return }
+                self.usbSeen = phones
+                linkLog("usb seen: " + (phones.isEmpty ? "nothing" : phones))
+            }
+        }
+    }
+    /// USB changed: log what is there and tick shortly (a burst of interfaces arrives with one device: one tick).
+    private func usbChanged() {
+        guard !usbChangeQueued else { return }
+        usbChangeQueued = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self else { return }
+            self.usbChangeQueued = false
+            self.logUsbSeen()
+            self.usbTick()
+        }
+    }
+    private var usbChangeQueued = false
+    /// A tick at a set moment (the end of a settle wait, a quick retry), instead of the next 2 s tick.
+    private func usbTickAt(_ delay: TimeInterval) {
+        usbTickTimer?.invalidate()
+        usbTickTimer = Timer.scheduledTimer(withTimeInterval: max(0.05, delay), repeats: false) { [weak self] _ in self?.usbTick() }
+    }
+    private var usbTickTimer: Timer?
+    /// P1.14: how long a freshly plugged phone must sit still (UsbSettle); what it learned is kept across launches.
+    private var usbSettle = UsbSettle(finalPlugs: UserDefaults.standard.integer(forKey: "usbSettleFinalPlugs")) {
+        didSet { if oldValue.finalPlugs != usbSettle.finalPlugs { UserDefaults.standard.set(usbSettle.finalPlugs, forKey: "usbSettleFinalPlugs")
+            linkLog("usb: settle wait " + (usbSettle.trusted ? "short (\(UsbSettle.short) s) for a phone already in file mode" : "\(UsbSettle.long) s") + " from now (\(usbSettle.finalPlugs) plugs seen final)") } }
+    }
+    private var usbOpenRetries = 0
 
     /// The Mac's screen is locked. macOS (accessory security) then disables the USB port of any device that re-appears:
     /// a phone switched into or out of the cable link, or re-plugged in software, is cut off until it is unplugged.
@@ -351,16 +390,19 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // A phone that just appeared in its normal mode isn't settled: realme's System UI, for one, puts it back in file
         // mode about 4 s after every plug-in, which would knock a fresh cable link straight off (and each extra
         // re-connection is another chance for macOS to block the port). Switch only once it has sat still for 6 s.
+        // P1.14: the wait is UsbSettle's (6 s, or 1 s once this phone's file mode proved final); the tick comes exactly
+        // when it ends rather than on the 2 s grid.
+        var settledNow = false
         if !locked, !wantMtp, !overUsb, UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) != true {
             let sig = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }.sorted().joined(separator: ";")
-            if UsbAoa.candidates().isEmpty { normalModeSince = nil }
+            if UsbAoa.candidates().isEmpty { usbSettle.gone() }
             else {
-                // Restart the wait whenever the phone shows up as a different USB device (a mode change).
-                if normalModeSince == nil || sig != normalModeSig { normalModeSince = Date(); normalModeSig = sig }
-                if Date().timeIntervalSince(normalModeSince!) < 6 { return }
-                normalModeSince = nil
+                // Restarts whenever the phone shows up as a different USB device (a mode change).
+                let left = usbSettle.wait(sig: sig, now: Date())
+                if left > 0 { usbTickAt(left + 0.05); return }
+                settledNow = true
             }
-        }
+        } else { usbSettle.gone() }
         usbBusy = true
         let known = usbSerial, hint = phoneSaysUsb
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -385,6 +427,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 guard let self else { return }
                 self.usbBusy = false
                 if !note.isEmpty { linkLog("usb: \(note)") }
+                if note.hasPrefix("switched") {
+                    if settledNow { self.usbSettle.switched(now: Date()) }
+                    // The accessory's arrival is notified; these ticks are the backstop for a missed notification.
+                    for d in [0.6, 1.2, 2.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.usbTick() } }
+                }
+                // P1.14: "Failed to create IOUSBHostInterface" right after the accessory appears (macOS still setting
+                // it up): try again in 0.4 s, up to 3 times, not after the next tick.
+                if note.hasPrefix("open failed") {
+                    if self.usbOpenRetries < 3 { self.usbOpenRetries += 1; self.usbTickAt(0.4) }
+                } else if opened != nil { self.usbOpenRetries = 0 }
                 guard let u = opened else { return }
                 if known != nil, !u.serial.isEmpty, u.serial != known {      // some other phone in Ferry's accessory mode
                     linkLog("usb: accessory is not the paired phone"); u.close(); self.usbNextTry = Date().addingTimeInterval(30); return
@@ -411,8 +463,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
     private var gateNoted = false
     private var smsCheck = false
-    private var normalModeSince: Date?
-    private var normalModeSig = ""
     private var dataLostSince: Date?
     /// The Mac's port dropped the phone's USB data with the cable still in (see UsbAoa.dataLostWithCableIn).
     /// Nothing in software brings it back; the person re-plugs.
@@ -707,16 +757,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         for d in [0.6, 1.5, 4.0, 8.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.wakePhone() } }
         wakeTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.wakePhone(); self?.relayTick() }
         // What the Mac sees on USB, logged only when it changes: the record to explain a cable that "drops".
-        usbWatch = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            DispatchQueue.global(qos: .utility).async {
-                let phones = UsbAoa.describeAll().filter { !$0.hasPrefix("05ac:") }.sorted().joined(separator: "; ")
-                DispatchQueue.main.async {
-                    guard let self, phones != self.usbSeen else { return }
-                    self.usbSeen = phones
-                    linkLog("usb seen: " + (phones.isEmpty ? "nothing" : phones))
-                }
-            }
-        }
+        usbWatch = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.logUsbSeen() }
         quickShare.onAsk = { [weak self] id, from, summary, pin in self?.askQuickShare(id, from, summary, pin) }
         quickShare.onDone = { [weak self] id, files, text, error in self?.quickShareDone(id, files, text, error) }
         if quickShareOn { quickShare.start() }
@@ -1123,6 +1164,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             // Newer phones say whether a person's File transfer pick still holds; a pick it no longer holds ends here.
             if m["userFiles"] as? Bool == false, userChoseFiles {
                 userChoseFiles = false; linkLog("usb: the phone no longer holds a File transfer pick; the cable link is used again")
+                usbSettle.leftFileMode(now: Date()); usbTickAt(0.1)
             }
             mirror?.airControl = phoneInput
             mirror?.phoneAppOld = phoneAppOld
@@ -1163,7 +1205,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             mirror?.airControl = phoneInput
             rebuildMenu()
         case "usb_user_files_off":
-            if userChoseFiles { userChoseFiles = false; linkLog("usb: file mode ended on the phone; back to the cable link") }
+            if userChoseFiles {
+                userChoseFiles = false; linkLog("usb: file mode ended on the phone; back to the cable link")
+                usbSettle.leftFileMode(now: Date()); usbTickAt(0.1)        // P1.14: no 6 s settle here (no plug-in)
+            }
         case "usb_user_files":
             // Ferry's own switches (fast lane, Phone Files) don't count; a person's tap does.
             if !fastLane, Date().timeIntervalSince(weLeftCableAt) > 10 {
