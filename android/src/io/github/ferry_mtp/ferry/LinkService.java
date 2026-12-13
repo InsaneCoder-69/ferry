@@ -1093,9 +1093,15 @@ public class LinkService extends Service implements Link.Listener {
         main.postDelayed(this::cableWatch, onCable ? 1000 : 5000);
     }
 
+    static final long RELAY_SILENT_MS = 330_000;     // the Mac's relay ping is every 300 s (Link.swift)
     private void keepalive() {
         Link u = link;      // a USB read does not time out by itself: the Mac pings every 10 s
         if (u != null && u.overUsb && android.os.SystemClock.elapsedRealtime() - u.lastRx > 35_000) { Log.i(TAG, "usb link silent: closing"); u.close(); }
+        // 12-13 live: over the relay the Mac pings every 5 min and the relay's own pings keep the socket reading, so a
+        // Mac that is gone (moved relay, crashed) was never noticed. Nothing from it for 5.5 min: link again.
+        if (u != null && u.viaRelay && !u.closed && android.os.SystemClock.elapsedRealtime() - u.lastRx > RELAY_SILENT_MS) {
+            FerryInput.log("relay: nothing from the Mac for " + (RELAY_SILENT_MS / 1000) + " s; linking again"); u.close();
+        }
         send(json("ping"));
         main.postDelayed(this::keepalive, 25_000);
     }
@@ -1499,6 +1505,15 @@ public class LinkService extends Service implements Link.Listener {
             }
             case "relay": {                             // P3.4: the Mac's relay address ("" = far apart off)
                 String u = m.optString("url");
+                String was = prefs(this).getString("relayURL", "");
+                // 12-13 live: the Mac moved to another relay; a relay link (current or waiting) on the old one would sit
+                // "Connected, far apart" forever (the old relay keeps its socket alive) while the Mac waits on the new one.
+                if (!was.equals(relayAllowed(u) ? u : "")) {
+                    Link sb = relayStandby; relayStandby = null;
+                    if (sb != null) { FerryInput.log("relay: the Mac moved to another relay; ending the waiting relay link"); sb.close(); }
+                    Link cur = link;
+                    if (cur != null && cur.viaRelay) { FerryInput.log("relay: the Mac moved to another relay; linking again there"); cur.close(); }
+                }
                 prefs(this).edit().putString("relayURL", relayAllowed(u) ? u : "")
                         .putBoolean(FarGuard.PREF, m.optBoolean("bigOverData", false)).apply();     // P3.4: the Mac's opt-in
                 { Link cur = link; if (cur != null && !cur.closed && status.startsWith("Connected")) setStatus(FarGuard.connectedLine(cur.macName, cur.kind(), m.optBoolean("bigOverData", false))); }

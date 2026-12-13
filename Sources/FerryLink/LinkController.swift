@@ -1157,10 +1157,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
     func setRelay(_ v: String?) {
         let d = UserDefaults.standard
+        let was = d.string(forKey: "relayURL")
         if let v, let u = URL(string: v), RelayTransport.allowed(u) { d.set(u.absoluteString, forKey: "relayURL") } else { d.removeObject(forKey: "relayURL") }
         relayWait?.cancel(); relayWait = nil
         linkLog("relay: " + (relayBase == nil ? "off" : "set (\(relayBase!.scheme ?? "?"))"))
         session?.send(relayMessage())
+        // 12-13 live: the relay session parked behind a direct path stayed on the OLD relay; the next cut fell back to it
+        // and, once it closed, the phone sat on it "connected" while the Mac waited on the new relay. Drop it now.
+        if was != d.string(forKey: "relayURL"), let sb = direct.standby {
+            direct.standby = nil; linkLog("relay: changed; ending the relay session parked on the old one"); sb.close("the relay changed")
+        }
         relayTick(); rebuildMenu()
     }
     @objc func askRelay() {
