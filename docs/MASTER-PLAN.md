@@ -293,6 +293,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
 - If it fails: if the phone logs its network cut at night, the phone maker's night standby is the cause: add the
   universal hint to setup (3.25 c). If the network stayed up but no reconnect happened, read the alarm lines.
 - Night 1, 12-12→13, 0.4.189: uncounted. Wi-Fi link dropped 00:58 IST ("timeout"), relinked 07:25 (6 h 27 min); 02:48–07:22 the Mac itself was blocked by a Keychain prompt after a mid-night deploy. The phone sent no held lines from the gap, so the cause is unknown.
+- Night 2, 12-13→14, 2.0.0 (230), unplugged 01:12 IST at 80 %: uncounted (the 5-night count starts on the P2.2 build). The phone logged "network: lost" at 01:42 with no network at all (ENETUNREACH), relinked by itself at 06:35: gap 292 min, the phone slept 287 of them, 23 tries (20 woken by the sleep-proof timer). The gap is the phone's own night network cut (likely the maker's sleep standby), not Ferry: the 3.25 c setup hint is the fix. The Mac stayed awake all night; no lock ("phone is near over Bluetooth: not locking" at the drop). Battery 3892 → 3702 mAh over 01:12–06:35 (network off, ~35 mAh/h) and 3702 → 3536 over 06:35–08:56 (link held, ~71 mAh/h, whole phone, battery saver on): needs a clean P1.3 hour. The morning clip and Mac sleep/wake were not run: the owner was already using both at 09:10.
 
 **P1.2 Cold Bluetooth copies (screen off, phone idle)**
 - 12-12 04:34–05:08 realme 0.4.149, screen off, idle (but on the cable, charging), door closed: **FAIL 3/10 ≤ 3 s**
