@@ -199,6 +199,47 @@ public class RelaySocketTest {
         try { RelaySocket.connect("ftp://127.0.0.1:1", SECRET, "phone", 1000); } catch (IOException x) { err = x.getMessage(); }
         check(err != null && err.contains("wss"), "other schemes refused");
 
+        // 7. Bench 12-14: woken, the phone waits 25 s for the Mac's answer through the relay. The relay answers the
+        // phone's keepalive pings (every 25 s) with "pong", and each pong used to restart the socket's read timeout, so
+        // a Mac that never answered (asleep, or its socket gone stale on the relay) held the phone in the handshake
+        // for ever, and its link loop with it (seen: over 5 minutes). Pongs must not stretch a wait for the Mac's bytes.
+        {
+            ServerSocket s3 = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+            Thread t3 = new Thread(() -> {
+                try (Socket s = s3.accept()) {
+                    DataInputStream rin = new DataInputStream(s.getInputStream());
+                    Map<String, String> h = readRequest(rin);
+                    s.getOutputStream().write(ascii("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+                            + RelaySocket.acceptFor(h.get("sec-websocket-key")) + "\r\n\r\n"));
+                    while (true) {                       // a relay whose Mac side never answers: pongs only
+                        F f = readFrame(rin);
+                        if (f.op == 0x1 && new String(f.p, StandardCharsets.UTF_8).equals("ping")) sendFrame(s.getOutputStream(), 0x1, true, ascii("pong"));
+                        if (f.op == 0x8) break;
+                    }
+                } catch (Exception ignored) { }
+            });
+            t3.setDaemon(true); t3.start();
+            long was = RelaySocket.pingMs;
+            RelaySocket.pingMs = 200;                    // pongs every 200 ms, well inside the hello wait
+            String[] hw = {null};
+            long t0 = System.nanoTime();
+            Thread opener = new Thread(() -> {
+                try (RelaySocket r7 = RelaySocket.connect("ws://127.0.0.1:" + s3.getLocalPort(), SECRET, "phone", 3000)) {
+                    r7.setSoTimeout(1500);
+                    r7.waitForDataUntil(System.nanoTime() + 1500 * 1_000_000L);     // what Link.handshake sets over the relay
+                    int b = r7.getInputStream().read();
+                    hw[0] = "read " + b + "?";
+                } catch (java.net.SocketTimeoutException x) { hw[0] = "timeout: " + x.getMessage(); }
+                catch (Exception x) { hw[0] = String.valueOf(x); }
+            });
+            opener.setDaemon(true); opener.start(); opener.join(8000);
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            RelaySocket.pingMs = was;
+            check(hw[0] != null && hw[0].startsWith("timeout") && !opener.isAlive(), "a 1.5 s hello wait ends though the relay keeps answering pings (still waiting after " + ms + " ms)");
+            check(hw[0] == null || ms < 4000, "the wait ended in time: " + ms + " ms (" + hw[0] + ")");
+            s3.close();
+        }
+
         if (bad > 0) { System.out.println("RelaySocketTest: " + bad + " of " + checks + " failed"); System.exit(1); }
         System.out.println("RelaySocketTest: " + checks + " checks passed");
         System.exit(0);

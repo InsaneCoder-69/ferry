@@ -132,6 +132,8 @@ final class Link {
         // inside those 300 ms re-sends when they end, from a timer: the cable read has no timeout, so waiting for the
         // next frame there left the Mac waiting for a hello until its own 1.5 s check.
         HelloResend hr = new HelloResend(300, () -> writeFrame(helloBytes));
+        // Over the relay the wait for the Mac's answer is a deadline: the relay's pongs restart a plain read timeout.
+        if (viaRelay && sock instanceof RelaySocket) ((RelaySocket) sock).waitForDataUntil(System.nanoTime() + helloWaitMs * 1_000_000L);
         try {
         while (true) {
             if (hr.sendIfDue(android.os.SystemClock.elapsedRealtime()) > 8) throw new IOException("the Mac keeps reopening the cable");
@@ -148,7 +150,7 @@ final class Link {
             }
             break;
         }
-        } finally { hr.stop(); }
+        } finally { hr.stop(); if (viaRelay && sock instanceof RelaySocket) ((RelaySocket) sock).waitForDataUntil(0); }
         JSONObject r = new JSONObject(new String(first, StandardCharsets.UTF_8));
         if (r.has("err")) throw new Exception(r.getString("err"));
         byte[] ekMac = Base64.decode(r.getString("ek"), Base64.DEFAULT);

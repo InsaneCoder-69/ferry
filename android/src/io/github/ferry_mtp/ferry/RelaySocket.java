@@ -36,7 +36,8 @@ final class RelaySocket extends Socket {
     static final int BUSY_CODE = 4429;
     private static final String GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final int MAX_INCOMING = 1 << 20;
-    private static final long PING_MS = 25_000;
+    /** How often the phone pings the relay (the tests shorten it). */
+    static long pingMs = 25_000;
 
     private final Socket raw;
     private final DataInputStream rin;
@@ -137,7 +138,7 @@ final class RelaySocket extends Socket {
     /** The relay answers a text "ping" without waking the room; this keeps the connection's NAT mapping alive. */
     private void pinger() {
         while (!closed) {
-            try { Thread.sleep(PING_MS); } catch (InterruptedException e) { return; }
+            try { Thread.sleep(pingMs); } catch (InterruptedException e) { return; }
             if (closed) return;
             try { frame(0x1, "ping".getBytes(StandardCharsets.US_ASCII), 0, 4, true); } catch (IOException e) { return; }
         }
@@ -165,6 +166,12 @@ final class RelaySocket extends Socket {
     private byte[] message() throws IOException {
         ByteArrayOutputStream msg = null;
         while (true) {
+            long dl = dataDeadline;
+            if (dl != 0) {
+                long left = (dl - System.nanoTime()) / 1_000_000;
+                if (left <= 0) throw new java.net.SocketTimeoutException("no answer through the relay in time");
+                raw.setSoTimeout((int) Math.min(left, soTimeout > 0 ? soTimeout : Integer.MAX_VALUE));
+            }
             int b0 = rin.readUnsignedByte(), b1 = rin.readUnsignedByte();
             boolean fin = (b0 & 0x80) != 0, masked = (b1 & 0x80) != 0;
             int op = b0 & 0x0f;
@@ -267,7 +274,19 @@ final class RelaySocket extends Socket {
 
     @Override public InputStream getInputStream() { return in; }
     @Override public OutputStream getOutputStream() { return out; }
-    @Override public void setSoTimeout(int ms) throws SocketException { raw.setSoTimeout(ms); }
+    @Override public void setSoTimeout(int ms) throws SocketException { soTimeout = ms; raw.setSoTimeout(ms); }
+    private volatile int soTimeout;
+
+    /**
+     * Bench 12-14: a wait for the Mac's bytes that the relay's pongs can't stretch. The read timeout alone restarts with
+     * every frame, and the relay answers our keepalive ping every {@link #pingMs}, so a 25 s wait for a Mac that never
+     * answered went on for ever. Until {@code nanoDeadline} (System.nanoTime; 0 = off) a read gives up at that time.
+     */
+    void waitForDataUntil(long nanoDeadline) {
+        dataDeadline = nanoDeadline;
+        if (nanoDeadline == 0) { try { raw.setSoTimeout(soTimeout); } catch (SocketException ignored) { } }
+    }
+    private volatile long dataDeadline;
     @Override public int getSoTimeout() throws SocketException { return raw.getSoTimeout(); }
     @Override public void setTcpNoDelay(boolean on) throws SocketException { raw.setTcpNoDelay(on); }
     /** Null: the relay's address must never be taken for the Mac's (LinkService compares wake senders with it). */
