@@ -50,6 +50,19 @@ server.onSession = { s in
                 s.send(["t": "bench_ack", "of": "now_playing", "line": i.line, "state": i.state, "pos": i.position(at: Int64(Date().timeIntervalSince1970 * 1000))])
                 for c in ["toggle", "next", "seek"] { if let cmd = NowPlaying.command(c, pos: 61_000, for: i) { s.send(cmd) } }
             } else { s.send(["t": "bench_ack", "of": "now_playing", "line": "REFUSED"]) }
+        // The phone rings, controls and reads the Mac (MacSideBridge on a real Mac; here the same LinkCore rules).
+        case "mac_ring": say("ring asked by the phone"); s.send(["t": "mac_ring_state", "on": true])
+        case "mac_ring_stop": say("ring stopped by the phone"); s.send(["t": "mac_ring_state", "on": false])
+        case "mac_media":
+            let cmd = m["cmd"] as? String ?? ""
+            if let key = MacSide.mediaKey(cmd) { say("media key \(key) for \(cmd)"); s.send(["t": "mac_media_result", "cmd": cmd, "ok": true]) }
+            else { say("media command \(cmd) refused"); s.send(["t": "mac_media_result", "cmd": cmd, "ok": false, "why": "unknown"]) }
+        case "bench_battery":    // two readings from the power source: one sent, one held back by the 30 s rule, then charging stops
+            var th = MacSide.BatteryThrottle()
+            for (pct, ch, at) in [(54, true, 0.0), (53, true, 5.0), (15, false, 6.0)] {
+                if let b = MacSide.battery(current: pct, max: 100, charging: ch, isInternal: true), th.shouldSend(b, at: at) { s.send(b.message) }
+            }
+            if MacSide.battery(current: 50, max: 100, charging: false, isInternal: false) == nil { s.send(["t": "bench_ack", "of": "battery", "ups": "skipped"]) }
         case "bench_file":       // the phone sent chunks with this id; check them
             let id = UInt32((m["id"] as? NSNumber)?.intValue ?? 0)
             let d = inLock.withLock { incoming.removeValue(forKey: id) ?? Data() }

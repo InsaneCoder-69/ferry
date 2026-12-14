@@ -156,7 +156,7 @@ final class BleChannel {
                 String title = m.optString("title");
                 out = new JSONObject().put("t", "notif").put("key", m.optString("key")).put("app", m.optString("app"))
                         .put("appName", m.optString("appName")).put("title", title.length() > 200 ? title.substring(0, 200) : title);
-            } else if (t.equals("clip") || t.equals("clip_ok") || t.equals("ring_state")) out = m;
+            } else if (t.equals("clip") || t.equals("clip_ok") || t.equals("ring_state") || t.equals("mac_ring") || t.equals("mac_ring_stop")) out = m;   // ring my Mac works over Bluetooth too (finding a Mac)
             // Step 4's answers when the Mac asked over Bluetooth (no shared Wi-Fi): without them the phone starts its
             // private network and the Mac never hears where it is (12-11 frozen run: "round ended: noanswer").
             else if (t.equals("privnet_state") || t.equals("privnet_ready") || t.equals("privnet_fail") || t.equals("privnet_stopped")) out = m;
@@ -401,7 +401,7 @@ final class BleChannel {
             LinkService s = LinkService.instance;
             switch (t) {
                 case "wake": LinkService.reconnect(app, "the Mac asked over Bluetooth"); break;
-                case "clip": case "ring": case "ring_stop": if (s != null) s.onMessage(m); break;
+                case "clip": case "ring": case "ring_stop": case "mac_ring_state": case "mac_battery": if (s != null) s.onMessage(m); break;
                 case "clip_ok": unacked = null; break;          // the Mac has the phone's copy
                 case "privnet_start": case "privnet_busy": case "privnet_stop": PrivNet.onMessage(app, m, BleChannel::offer); break;   // step 4 over step 2
                 default: FerryInput.log("ble: ignored " + t);

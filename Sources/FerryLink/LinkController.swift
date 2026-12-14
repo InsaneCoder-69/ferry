@@ -1280,6 +1280,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "Phone link")
         }
         fs.session = s
+        macSide.linked()
         wireHeldBack()
         lastEnded = nil                         // a session came after the last one that ended
         if !s.peerId.isEmpty { universal.phoneKey = s.peerId }      // the pointer speed-up learned for this phone
@@ -1360,6 +1361,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if ended?.transportKind == "usb" { self.cableEndedAt = Date() }
             self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
             self.phoneMedia.clear()
+            self.macSide.unlinked()
             self.macBeacon.setLinkUp(false)
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
             if ended?.transportKind == "usb" {
@@ -1636,6 +1638,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 let same = have.contains { $0.request.identifier == "n:" + key && $0.request.content.title == c.title && $0.request.content.body == c.body }
                 if !same { DispatchQueue.main.async(execute: post) }
             }
+        case "mac_ring": macSide.ring()            // the phone rings this Mac (find my Mac)
+        case "mac_ring_stop": macSide.stopRing()
+        case "mac_media": macSide.media(m["cmd"] as? String ?? "")
         case "now_playing":                  // media controls: the phone's player, into macOS Now Playing and the menu
             phoneMedia.update(m)
             rebuildMenu()
@@ -2139,7 +2144,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     lazy var phoneMedia: PhoneMedia = {
         let p = PhoneMedia()
         p.send = { [weak self] m in self?.sendOrBle(m) }
+        p.isEcho = { [weak self] in self?.macSide.echo.isEcho(at: ProcessInfo.processInfo.systemUptime) ?? false }
         return p
+    }()
+    /// The phone rings this Mac, presses its media keys and reads its battery (MacSideBridge.swift).
+    lazy var macSide: MacSideBridge = {
+        let b = MacSideBridge()
+        b.send = { [weak self] m in self?.sendOrBle(m) }
+        b.phoneHoldsNowPlaying = { [weak self] in self?.phoneMedia.now != nil }
+        return b
     }()
     @objc func mediaToggle() { phoneMedia.command("toggle") }
     @objc func mediaNext() { phoneMedia.command("next") }
@@ -2913,7 +2926,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             // App name and title only: never a body or a code over Bluetooth, even if a phone sent one.
             var n = m; n["text"] = ""; n["code"] = nil; n["reply"] = false
             handle(n)
-        case "ring_state":
+        case "ring_state", "mac_ring", "mac_ring_stop":
             handle(m)
         case "privnet_state", "privnet_ready", "privnet_fail", "privnet_stopped":
             privnet.handle(m)                     // step 4's answers when the request went over Bluetooth

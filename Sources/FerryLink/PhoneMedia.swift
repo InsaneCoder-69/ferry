@@ -9,6 +9,8 @@ import LinkCore
 final class PhoneMedia {
     /// Sends a "media" message to the phone (LinkController.sendOrBle).
     var send: (([String: Any]) -> Void)?
+    /// True when a media key this Mac just pressed for the phone (MacSideBridge) came back here: it is not sent back.
+    var isEcho: (() -> Bool)?
     private(set) var now: NowPlaying.Info?
     private var commandsOn = false
     private var targets: [(MPRemoteCommand, Any)] = []
@@ -69,7 +71,10 @@ final class PhoneMedia {
             return
         }
         func add(_ c: MPRemoteCommand, _ cmd: String) {
-            targets.append((c, c.addTarget { [weak self] _ in self?.command(cmd) == true ? .success : .commandFailed }))
+            targets.append((c, c.addTarget { [weak self] _ in
+                if self?.isEcho?() == true { return .success }
+                return self?.command(cmd) == true ? .success : .commandFailed
+            }))
         }
         add(rc.playCommand, "play"); add(rc.pauseCommand, "pause"); add(rc.togglePlayPauseCommand, "toggle")
         add(rc.nextTrackCommand, "next"); add(rc.previousTrackCommand, "prev"); add(rc.stopCommand, "stop")

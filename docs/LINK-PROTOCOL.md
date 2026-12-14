@@ -114,6 +114,11 @@ The plaintext's first byte is its type:
 | `pong` | phone→Mac | the phone's answer to each `ping` |
 | `mac_beacon` | phone→Mac | the phone is about to make an Android companion association: start the Mac beacon now (may ask for Bluetooth on the Mac) |
 | `mac_beacon_state` | Mac→phone | `state`: `advertising`, `starting`, `off`, `poweredOff`, `unauthorized`, `unsupported` or `failed`; sent on `mac_beacon` and on every change |
+| `mac_ring` / `mac_ring_stop` | phone→Mac | ring this Mac (find my Mac): a sound and a small window with Stop, for 30 s at most; also over Bluetooth |
+| `mac_ring_state` | Mac→phone | `on`, `failed` |
+| `mac_media` | phone→Mac | `cmd`: `play_pause`, `next` or `previous` only; the Mac presses that media key (needs Accessibility), never while it shows the phone's own player in Now Playing |
+| `mac_media_result` | Mac→phone | `cmd`, `ok`, `why`: `nothing_else_playing`, `needs_accessibility` or `unknown` |
+| `mac_battery` | Mac→phone | `pct` 0–100, `charging` (true on AC power too); only Macs with an internal battery send it: on each link, on changes (30 s apart at most once, at once when charging changes) and every 10 min |
 
 `info` also carries `companion`: `on`, `off` or `unsupported` (the phone's Android companion association with this Mac), and `"direct":1` when the phone's direct-path switch is on (P3.5; absent otherwise). The Mac tries a direct path only for a phone that sent it.
 
@@ -151,6 +156,7 @@ A small encrypted channel over Bluetooth LE GATT for when the phone and the Mac 
 | `clip` / `clip_ok` | both | clipboard text with the link's rules (concealed/transient Mac copies and Android-sensitive copies never sent); a Mac copy still waits for the link too and is dropped there once the phone sends `clip_ok` |
 | `notif` | phone→Mac | `key`, `app`, `appName`, `title` only: never the text, a code or reply actions (both sides strip them) |
 | `ring` / `ring_stop` / `ring_state` | Mac→phone / answer | as on the link |
+| `mac_ring` / `mac_ring_stop`, `mac_ring_state`, `mac_battery` | phone→Mac / Mac→phone | as on the link |
 
 Anything else is ignored. It is used only while there is no session; when the link comes back the phone closes Bluetooth, and the Mac drops what was waiting.
 

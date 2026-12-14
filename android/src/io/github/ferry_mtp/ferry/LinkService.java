@@ -57,6 +57,11 @@ public class LinkService extends Service implements Link.Listener {
     static final String ACTION_SHOW_XFERS = "io.github.ferry_mtp.ferry.TRANSFERS";
     static volatile LinkService instance;
     static volatile String status = "Not connected";
+    // The phone's side of the Mac (MacSide): its battery (-1: unknown or no battery) and whether it is ringing.
+    static volatile int macPct = -1;
+    static volatile boolean macCharging, macRinging;
+    private final MacSide.LowWarn macLow = new MacSide.LowWarn();
+    private static final int MAC_LOW_NOTIF = 104;
 
     final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
@@ -1267,6 +1272,28 @@ public class LinkService extends Service implements Link.Listener {
                 Log.i(TAG, "clip from Mac: " + text.length() + " chars");
                 break;
             case "ring": main.post(this::ring); break;
+            case "mac_ring_state": {
+                macRinging = m.optBoolean("on");
+                boolean failed = m.optBoolean("failed");
+                main.post(() -> { if (failed) toast("Your Mac couldn't play a sound"); MainActivity.refreshIfVisible(); });
+                break;
+            }
+            case "mac_media_result": {
+                String say = MacSide.mediaResultText(m.optBoolean("ok"), m.optString("why"));
+                if (say != null) main.post(() -> toast(say));
+                break;
+            }
+            case "mac_battery": {
+                macPct = MacSide.pct(m.opt("pct")); macCharging = m.optBoolean("charging");
+                if (macLow.shouldWarn(macPct, macCharging)) {
+                    int pct = macPct;
+                    main.post(() -> getSystemService(NotificationManager.class).notify(MAC_LOW_NOTIF, new Notification.Builder(this, CH_EVENTS)
+                            .setSmallIcon(android.R.drawable.ic_lock_idle_low_battery).setContentTitle("Your Mac's battery is at " + pct + "%")
+                            .setContentText("Plug it in soon").setAutoCancel(true).build()));
+                }
+                main.post(MainActivity::refreshIfVisible);
+                break;
+            }
             case "ring_stop": main.post(this::stopRing); break;
             case "wifi_add": {                 // Wi-Fi password sharing from the Mac (never logged: it carries the password)
                 Intent go = new Intent(this, WifiAddActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -2731,6 +2758,21 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     // ---------------------------------------------------------------- ring, battery
+
+    /** Ring my Mac: goes over the link, or Bluetooth when there is none (finding a Mac). */
+    void ringMac(boolean on) {
+        try { send(json(on ? "mac_ring" : "mac_ring_stop")); } catch (Exception ignored) { }
+        macRinging = on;
+    }
+
+    /** Play/pause, next or previous on the Mac; needs the link (Bluetooth doesn't carry it). */
+    boolean macMedia(String cmd) {
+        if (!MacSide.mediaCmdOk(cmd) || !linkUp()) return false;
+        try { send(json("mac_media").put2("cmd", cmd)); } catch (Exception e) { return false; }
+        return true;
+    }
+
+    private void toast(String s) { android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_LONG).show(); }
 
     private void ring() {
         stopRing();

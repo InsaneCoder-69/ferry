@@ -34,3 +34,8 @@ at a local swift-crypto checkout for machines without GitHub access.
 
 Real radios and USB hardware, Bonjour, Android's network and Bluetooth services, the Mac windows and the phone's
 screen. The `android-emulator` CI job covers the phone's screens on an emulator (`android/ci/emulator-smoke.sh`).
+
+Known bench-only flake: on Linux the Mac side's relay socket is swift-corelibs-foundation's URLSessionWebSocketTask on
+libcurl, which ends a session on libcurl error 81 (CURLE_AGAIN, "socket not ready") during a large send about once in
+15 relay runs, for the GitHub version and the branch alike. A real Mac uses Apple's own WebSocket stack, not libcurl.
+Run the relay step again if it fails that way (the Mac's log says "libcurl.Easy error 81").

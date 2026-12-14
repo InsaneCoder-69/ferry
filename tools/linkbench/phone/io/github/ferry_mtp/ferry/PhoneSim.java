@@ -159,6 +159,33 @@ public class PhoneSim {
                     else fail("media: commands " + got);
                     break;
                 }
+                case "macside": {       // the phone rings the Mac, presses its media keys and reads its battery
+                    l.send(new JSONObject().put("t", "mac_ring"));
+                    JSONObject on = await("mac_ring_state", null, 20_000);
+                    l.send(new JSONObject().put("t", "mac_ring_stop"));
+                    JSONObject off = await("mac_ring_state", null, 20_000);
+                    if (on != null && on.optBoolean("on") && off != null && !off.optBoolean("on")) pass("mac side: phone rang the Mac and stopped it");
+                    else fail("mac side: ring " + on + " / " + off);
+                    List<String> res = new ArrayList<>();
+                    for (String c : new String[]{"play_pause", "next", "previous", "volume_up"}) {
+                        l.send(new JSONObject().put("t", "mac_media").put("cmd", c));     // volume_up: the phone never sends it, the Mac must refuse it too
+                        JSONObject r = await("mac_media_result", null, 20_000);
+                        res.add(c + "=" + (r == null ? "none" : r.optBoolean("ok") ? "ok" : "refused"));
+                    }
+                    if (res.equals(Arrays.asList("play_pause=ok", "next=ok", "previous=ok", "volume_up=refused"))
+                            && MacSide.mediaResultText(false, "unknown") != null) pass("mac side: phone pressed play, next and previous on the Mac; other keys refused");
+                    else fail("mac side: media " + res);
+                    l.send(new JSONObject().put("t", "bench_battery"));
+                    JSONObject b1 = await("mac_battery", null, 20_000), b2 = await("mac_battery", null, 20_000);
+                    JSONObject ups = await("bench_ack", "battery", 20_000);
+                    MacSide.LowWarn w = new MacSide.LowWarn();
+                    String line1 = b1 == null ? null : MacSide.batteryLine(MacSide.pct(b1.opt("pct")), b1.optBoolean("charging"));
+                    boolean warned = b2 != null && w.shouldWarn(MacSide.pct(b2.opt("pct")), b2.optBoolean("charging"));
+                    if ("Mac battery 54%, charging".equals(line1) && b2 != null && MacSide.pct(b2.opt("pct")) == 15 && warned && ups != null)
+                        pass("mac side: Mac battery shown (" + line1 + "), the 53% reading held back, low warning at 15%");
+                    else fail("mac side: battery " + b1 + " / " + b2 + " / " + ups);
+                    break;
+                }
                 case "pushfile": {      // pushfile:size:chunk  a file from phone to Mac
                     int size = Integer.parseInt(p[1]), ch = Integer.parseInt(p[2]), id = 100 + (int) (Math.random() * 1000);
                     byte[] d = data(size, id);

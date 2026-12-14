@@ -118,6 +118,9 @@ public class MainActivity extends Activity {
                         tile(R.drawable.ui_people, pal.orange, "Contacts", "Call or text anyone from the Mac", v -> macOpen("contacts"))));
         col.addView(row(tile(R.drawable.ui_photo, pal.blue, "Photos", "This phone's newest photos on the Mac", v -> macOpen("photos")),
                         tile(R.drawable.ui_folder, pal.blue, "Phone files", "Browse this phone from the Mac", v -> macOpen("files"))));
+        col.addView(label("YOUR MAC"));
+        col.addView(row(tile(R.drawable.ui_mac, pal.orange, "Ring my Mac", "Play a sound on the Mac to find it", v -> ringMac()),
+                        tile(R.drawable.ui_tune, pal.blue, "Mac media", "Play, pause or skip what plays on the Mac", v -> macMediaBox())));
         col.addView(label("ON THIS PHONE"));
         col.addView(row(tile(R.drawable.ui_plug, pal.purple, "Wired internet", "Share this phone's internet with the Mac over the cable", v -> {
                             int st = FerryInput.usbTetherState(this);
@@ -352,7 +355,8 @@ public class MainActivity extends Activity {
             boolean on = LinkService.status.startsWith("Connected");
             status.setText(LinkService.status); heroState(on);
             status.setContentDescription(LinkService.status);            // TalkBack: the words, not the dot's colour name
-            statusDetail.setText(on ? "Notifications, clipboard and files sync by themselves."
+            String macBattery = on ? MacSide.batteryLine(LinkService.macPct, LinkService.macCharging) : null;
+            statusDetail.setText(on ? "Notifications, clipboard and files sync by themselves." + (macBattery != null ? "\n" + macBattery + "." : "")
                     : LinkService.isPaired(this) ? FarGuard.notConnectedDetail(Companion.mine(this) != null) : "Not paired yet: pair with your Mac just below.");
         }
         if (setup == null) return;
@@ -888,6 +892,33 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, "Quick Share isn't on this phone. Use Files to send to your Mac, or this phone's own Share button.", Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** Ring my Mac (MacSide): over the link, or Bluetooth when there is none, so a Mac nearby can be found. */
+    private void ringMac() {
+        LinkService s = LinkService.instance;
+        if (s == null || !LinkService.isPaired(this)) { Toast.makeText(this, "Pair with your Mac first", Toast.LENGTH_SHORT).show(); return; }
+        s.ringMac(true);
+        new android.app.AlertDialog.Builder(this).setTitle("Ringing your Mac")
+                .setMessage("It plays a sound for " + MacSide.RING_SECONDS + " seconds, or until you stop it here or on the Mac.")
+                .setPositiveButton("Stop", (d, w) -> { LinkService ls = LinkService.instance; if (ls != null) ls.ringMac(false); })
+                .setNegativeButton("Close", null).show();
+    }
+
+    /** Play, pause or skip what plays on the Mac; the box stays open so you can skip several tracks. */
+    private void macMediaBox() {
+        LinkService s = LinkService.instance;
+        if (s == null || !LinkService.status.startsWith("Connected")) { Toast.makeText(this, "Connect to your Mac first", Toast.LENGTH_SHORT).show(); return; }
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.HORIZONTAL);
+        int pad = (int) (12 * dp); box.setPadding(pad, pad, pad, pad);
+        String[][] keys = {{"Previous", "previous"}, {"Play / Pause", "play_pause"}, {"Next", "next"}};
+        for (String[] k : keys) {
+            Button b = new Button(this); b.setText(k[0]); b.setAllCaps(false);
+            b.setOnClickListener(v -> { LinkService ls = LinkService.instance;
+                if (ls == null || !ls.macMedia(k[1])) Toast.makeText(this, "Connect to your Mac first", Toast.LENGTH_SHORT).show(); });
+            box.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Media on your Mac").setView(box).setPositiveButton("Done", null).show();
     }
 
     /** Opens a feature's window on the Mac (owner's rule: every feature reachable from both screens). */
