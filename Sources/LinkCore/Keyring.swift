@@ -64,9 +64,25 @@ public struct KeyringList: Equatable {
     }
 
     mutating func insert(_ m: KeyringMember) {
-        // Deterministic choice if two lists disagree about a key's name: the larger line wins everywhere.
-        if let old = members[m.fingerprint], old.line >= m.line { return }
+        if let old = members[m.fingerprint] {
+            // Trust gap (review, "Lock down the device list"): a key belongs to one device. A line that gives a known key
+            // another device id or kind is a claim nobody legitimate makes (renaming only changes the name), so the key is
+            // removed. The rule gives the same list whatever order the lines arrive in, so lists still converge.
+            if old.id != m.id || old.kind != m.kind { removed.insert(m.fingerprint) }
+            // Deterministic choice if two lists disagree about a key's name: the larger line wins everywhere.
+            if old.line >= m.line { return }
+        }
         members[m.fingerprint] = m
+    }
+
+    /// Devices that became live in a merge and that the person hasn't seen confirmed here: every live member of `after`
+    /// that wasn't live in `before`, except the sender's own entry (an authenticated link vouches for its own end) and
+    /// this device. Empty when `before` held only this device (it just joined: the person asked for the whole list).
+    /// Same rule as Keyring.KList.arrivals in the phone app (vectors in KeyringTest.java and ferry-harness).
+    public static func arrivals(before: KeyringList, after: KeyringList, sender: String?, selfId: String) -> [KeyringMember] {
+        guard before.live.contains(where: { $0.id != selfId }) else { return [] }
+        let had = Set(before.live.map(\.fingerprint))
+        return after.live.filter { !had.contains($0.fingerprint) && $0.id != selfId && $0.id != sender }
     }
 
     /// Adds a device. A device has one identity: any other live key with the same id is removed.
@@ -255,22 +271,35 @@ public final class Keyring: PairStore {
         return true
     }
 
-    /// Takes in a list heard over an authenticated link. Returns true when ours changed.
+    /// Devices that arrived through a merge rather than a confirm on this device (see KeyringList.arrivals), with the
+    /// id of the device whose list brought them. The Mac shows each one, so nothing joins silently.
+    public var onArrivals: ((_ added: [KeyringMember], _ via: String?) -> Void)?
+
+    /// Takes in a list heard over an authenticated link (sender: the device at the other end, if known).
+    /// Returns true when ours changed.
     @discardableResult
-    public func merge(_ other: KeyringList) -> Bool {
-        let r: (Bool, [String]) = lock.withLock {
+    public func merge(_ other: KeyringList, from sender: String? = nil) -> Bool {
+        let r: (Bool, [String], [KeyringMember]) = lock.withLock {
             let before = _list
             let changed = _list.merge(other)
             if changed { write() }
-            return (changed, lostIds(before))
+            return (changed, lostIds(before), KeyringList.arrivals(before: before, after: _list, sender: sender, selfId: selfId))
         }
         // A device removed elsewhere also loses its code pairing here.
         for id in r.1 where legacy?.secret(for: id) != nil { legacy?.remove(phoneId: id) }
         if r.0 { onChange?(r.1) }
+        if !r.2.isEmpty {
+            linkLog("keyring: arrived through \(sender ?? "a merge"): " + r.2.map { "\($0.kind) \($0.name) key=\($0.fingerprint.prefix(8))" }.joined(separator: ", "))
+            onArrivals?(r.2, sender)
+        }
         return r.0
     }
 
     public func isRemoved(id: String) -> Bool { lock.withLock { _list.isRemoved(id: id) } }
+
+    /// Mac-to-Mac list sync is only for a peer the list holds as a live Mac (its secret is derived from that key; a phone
+    /// or a code pairing that says "kind":"mac" in its hello is refused).
+    public static func mayPeerSync(list: KeyringList, peerId: String) -> Bool { list.member(id: peerId)?.kind == "mac" }
 
     /// This device was removed by another member (it can still talk to code-paired phones that have not heard).
     public var selfRemoved: Bool { lock.withLock { selfRemovedLocked } }

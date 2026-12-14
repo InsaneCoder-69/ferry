@@ -957,6 +957,7 @@ heldBackTests()       // 12-13 P1.6: requests wait out the battery flip gap (Hel
 quarantineTests()     // plan step 5: received files carry a browser-style quarantine mark (QuarantineTests.swift)
 nowPlayingTests(); nowPlayingWildNumbers(); nowPlayingMenuTests()   // media controls, same vectors as the phone (NowPlayingTests.swift)
 adbInstallTests()   // first install of the phone app over the cable with adb (AdbInstallTests.swift)
+keyringTrustTests(); keyringPeerSyncTests()   // review: a known key cannot change hands; devices arriving in a list are reported (KeyringTrustTests.swift)
 relayWakeTests()      // P3.8 12-13: wake pushes stay on the project relay when rooms move (RelayWakeTests.swift)
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

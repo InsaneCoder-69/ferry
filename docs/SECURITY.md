@@ -134,6 +134,22 @@ Wire details are in [LINK-PROTOCOL.md](LINK-PROTOCOL.md).
 
 **Later:** an observer sees TLS to the relay, or UDP between the devices (P3.5), with timing and sizes. Content stays sealed by the link.
 
+### 7. A modified or compromised member device (the device list)
+
+Any member's device list is merged by the others, so a member that has been tampered with can try to change the list.
+What stops it today (14 Dec 2026):
+
+- A known key keeps the device id and kind it was first listed with. A list that gives it another id or kind gets the
+  key removed everywhere, so a phone's key can't be passed off as a Mac or as another device.
+- Mac-to-Mac list sync only opens for a peer the list holds as a live Mac; a phone that says `"kind":"mac"` is refused.
+- A device that arrives in another device's list, rather than being confirmed on this Mac with the 6-digit number,
+  shows a notification on the Mac naming it and the device that brought it. The person removes it in Your Ferry Devices.
+
+What is still open: added members are not signed by the member that confirmed them, so a tampered member can still
+add a new device (now visibly) or remove devices. The full fix is a signed chain of adds (each add signed by the
+identity of the device whose person confirmed it, checked on merge), which needs a signing key next to the X25519 key
+and a migration for existing lists.
+
 ## Update and supply chain
 
 **What protects:**

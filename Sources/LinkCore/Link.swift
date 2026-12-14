@@ -439,7 +439,12 @@ public final class Session {
             }
             if self.peerKind == "phone", self.server.sealsNames { self.server.sawPhone(id: id, sealed: askedSealed) }
             linkLog("session open: \(self.peerName) (\(mode), \(self.conn.kind))")
-            if self.peerKind == "mac", let kr = self.server.keyring { return self.servePeerSync(kr) }   // not a phone session
+            if self.peerKind == "mac", let kr = self.server.keyring {
+                // Review, "Lock down the device list": "kind" comes from the hello, so a phone with a valid secret could
+                // claim to be a Mac and reach Mac-to-Mac sync. Only a live Mac of the keyring gets it.
+                guard Keyring.mayPeerSync(list: kr.list, peerId: id) else { return self.close("not a Mac of this keyring") }
+                return self.servePeerSync(kr)                                                   // not a phone session
+            }
             self.send(["t": "welcome", "paired": lt != nil])
             self.startKeepalive()
             self.server.onSession?(self)

@@ -42,6 +42,7 @@ final class DeviceFamily: NSObject {
         }
         server.onPeerSynced = { [weak self] id in self?.sync.compared(with: id) }
         keyring.onChange = { [weak self] gone in DispatchQueue.main.async { self?.changed(removed: gone) } }
+        keyring.onArrivals = { [weak self] added, via in DispatchQueue.main.async { self?.arrived(added, via: via) } }
         sync.kick()
         linkLog("keyring: \(keyring.list.live.count) devices (version \(keyring.list.version)); this Mac's key \(keyring.fingerprint.prefix(8))")
     }
@@ -66,6 +67,17 @@ final class DeviceFamily: NSObject {
         link.rebuildMenu()
     }
 
+    /// Review, "Lock down the device list": a device that came in another device's list (not confirmed on this Mac)
+    /// is shown, so nothing joins silently. The person removes it from Your Ferry Devices if they don't know it.
+    private func arrived(_ added: [KeyringMember], via: String?) {
+        let from = via.flatMap { keyring.list.member(id: $0)?.name } ?? "another of your devices"
+        for m in added {
+            let what = m.kind == "mac" ? "Mac" : "phone"
+            link.post(id: "arrived:" + m.fingerprint, title: "\(m.name) was added to your Ferry devices",
+                      body: "\(from) added the \(what) “\(m.name)”. If you don't know it, remove it: Ferry menu → More → Your Ferry Devices.")
+        }
+    }
+
     /// A phone session opened: it hears the list (an old phone ignores the message; a new one answers with what it has).
     func sessionStarted(_ s: Session) { s.send(["t": "keyring", "list": keyring.list.text]) }
 
@@ -75,7 +87,7 @@ final class DeviceFamily: NSObject {
             return
         }
         guard let t = m["list"] as? String, let l = KeyringList(text: t) else { return linkLog("keyring: unreadable list from the phone") }
-        if keyring.merge(l) { linkLog("keyring: updated from \(link.phoneName) (version \(keyring.list.version))") }
+        if keyring.merge(l, from: link.session?.peerId) { linkLog("keyring: updated from \(link.phoneName) (version \(keyring.list.version))") }
         // The phone lacks something we have: tell it (both sides then hold the same list and stop).
         if keyring.list.text != t { link.session?.send(["t": "keyring", "list": keyring.list.text]) }
     }

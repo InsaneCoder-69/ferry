@@ -734,7 +734,9 @@ public class LinkService extends Service implements Link.Listener {
         String text = m.optString("list");
         Keyring.KList l = Keyring.KList.parse(text);
         if (k == null || l == null) return;
-        if (k.merge(l)) FerryInput.log("keyring: " + k.list().live().size() + " devices now (version " + k.list().version() + ")");
+        if (k.merge(l, prefs(this).getString("macId", null))) FerryInput.log("keyring: " + k.list().live().size() + " devices now (version " + k.list().version() + ")");
+        for (Keyring.Member a : k.lastArrivals)                 // trust gap: a device that came in a list, not a confirm
+            FerryInput.log("keyring: " + a.kind + " " + a.name + " (key " + a.fp().substring(0, 8) + ") arrived in the Mac's list");
         // Removed once, then paired again with a code: a new key joins this phone to the devices again.
         if (k.selfRemoved()) try { k.renew(); FerryInput.log("keyring: this phone was removed before; made a new key"); } catch (Exception e) { Log.w(TAG, "renew failed", e); }
         if (!k.text().equals(text)) send(json("keyring").put2("list", k.text()));

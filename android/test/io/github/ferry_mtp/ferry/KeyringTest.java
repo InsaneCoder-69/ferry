@@ -48,6 +48,35 @@ public final class KeyringTest {
         check(Keyring.KList.parse("ferry-keyring 1\nm zz") == null && Keyring.KList.parse("nope") == null, "bad text refused");
         check(!l.add(new Keyring.Member(bobPub, "phone-1", "x", "phone")), "a removed key can't come back");
 
+        // Trust gap (review): a known key can't be given another id or kind; arrivals are reported. Same vectors as
+        // "keyring: a key can't change hands; arrivals are reported" in ferry-harness.
+        {
+            byte[] k3 = new byte[32]; k3[0] = 9;     // X25519 base point: any 32 bytes are a key for the list's purposes
+            Keyring.KList mac = new Keyring.KList();
+            mac.add(new Keyring.Member(alicePub, "mac-1", "MacBook Air", "mac"));
+            mac.add(new Keyring.Member(bobPub, "phone-1", "Pixel", "phone"));
+            Keyring.KList evil = Keyring.KList.parse(mac.text());
+            evil.members.put(new Keyring.Member(bobPub, "mac-2", "Pixel", "mac").fp(), new Keyring.Member(bobPub, "mac-2", "Pixel", "mac"));
+            Keyring.KList x = Keyring.KList.parse(mac.text()); x.merge(evil);
+            Keyring.KList y = Keyring.KList.parse(evil.text()); y.merge(mac);
+            check(x.text().equals(y.text()), "conflicting lines: same list in either order");
+            check(x.member("phone-1") == null && x.member("mac-2") == null && x.removed.contains(new Keyring.Member(bobPub, "", "", "").fp()), "the key whose id or kind was changed is removed");
+            check(x.digest().equals("39991999f66a1a0e"), "conflict digest vector: " + x.digest());
+            Keyring.KList renamed = Keyring.KList.parse(mac.text()); renamed.add(new Keyring.Member(bobPub, "phone-1", "Pixel 9", "phone"));
+            Keyring.KList r = Keyring.KList.parse(mac.text()); r.merge(renamed);
+            check(r.member("phone-1") != null && r.member("phone-1").name.equals("Pixel 9"), "renaming still works");
+
+            Keyring.KList before = Keyring.KList.parse(mac.text());
+            Keyring.KList after = Keyring.KList.parse(mac.text());
+            after.add(new Keyring.Member(k3, "mac-9", "Stranger Mac", "mac"));
+            check(Keyring.KList.arrivals(before, after, "phone-1", "mac-1").size() == 1
+                    && Keyring.KList.arrivals(before, after, "phone-1", "mac-1").get(0).id.equals("mac-9"), "a device in a phone's list is reported");
+            check(Keyring.KList.arrivals(before, after, "mac-9", "mac-1").isEmpty(), "the sender vouching for itself is not");
+            Keyring.KList justMe = new Keyring.KList(); justMe.add(new Keyring.Member(alicePub, "mac-1", "MacBook Air", "mac"));
+            check(Keyring.KList.arrivals(justMe, after, "x", "mac-1").isEmpty(), "a device that just joined isn't told about each member");
+            check(Keyring.KList.arrivals(before, before, "x", "mac-1").isEmpty(), "nothing new: nothing reported");
+        }
+
         // A phone that was paired with a code before the keyring: identity made once, LT kept under its Mac.
         Map<String, String> prefs = new HashMap<>();
         prefs.put("lt", java.util.Base64.getEncoder().encodeToString(new byte[32])); prefs.put("macId", "mac-1");

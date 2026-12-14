@@ -75,8 +75,25 @@ final class Keyring {
         }
         private void insert(Member m) {
             Member old = members.get(m.fp());
-            if (old != null && old.line().compareTo(m.line()) >= 0) return;
+            if (old != null) {
+                // Trust gap (review, "Lock down the device list"): a key belongs to one device. A line giving a known key
+                // another id or kind is removed; the same in any order, so lists still converge. Same rule as the Mac.
+                if (!old.id.equals(m.id) || !old.kind.equals(m.kind)) removed.add(m.fp());
+                if (old.line().compareTo(m.line()) >= 0) return;
+            }
             members.put(m.fp(), m);
+        }
+        /** Devices that became live in a merge without a confirm here: live in after, not live in before, except the
+         *  sender's own entry and this device; none when before held only this device. Same rule as the Mac. */
+        static List<Member> arrivals(KList before, KList after, String sender, String selfId) {
+            List<Member> out = new ArrayList<>();
+            boolean others = false;
+            java.util.Set<String> had = new java.util.HashSet<>();
+            for (Member m : before.live()) { had.add(m.fp()); if (!m.id.equals(selfId)) others = true; }
+            if (!others) return out;
+            for (Member m : after.live())
+                if (!had.contains(m.fp()) && !m.id.equals(selfId) && !m.id.equals(sender)) out.add(m);
+            return out;
         }
         boolean add(Member m) {
             if (removed.contains(m.fp())) return false;
@@ -188,11 +205,17 @@ final class Keyring {
     synchronized KList list() { return KList.parse(list.text()); }
     synchronized String text() { return list.text(); }
 
+    /** Devices the last merge brought in without a confirm here (KList.arrivals); logged so they never join unseen. */
+    List<Member> lastArrivals = new ArrayList<>();
+
     /** Merges a list heard from a Mac. Returns true when this phone's list changed. */
-    synchronized boolean merge(KList o) {
+    synchronized boolean merge(KList o) { return merge(o, null); }
+    synchronized boolean merge(KList o, String sender) {
         java.util.Set<String> before = new java.util.HashSet<>();
         for (Member m : list.live()) before.add(m.id);
+        KList was = KList.parse(list.text());
         boolean changed = list.merge(o);
+        lastArrivals = was == null ? new ArrayList<>() : KList.arrivals(was, list, sender, selfId);
         // A device removed elsewhere also loses its code pairing here.
         for (String id : before) if (list.member(id) == null) store.put("lt:" + id, null);
         if (changed) save();

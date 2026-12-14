@@ -111,7 +111,7 @@ extension Session {
         linkLog("keyring: \(peerName) connected to compare device lists")
         onMessage = { [weak self] m in
             guard let self, m["t"] as? String == "keyring", let t = m["list"] as? String, let l = KeyringList(text: t) else { return }
-            if kr.merge(l) { linkLog("keyring: updated from \(self.peerName) (version \(kr.list.version))") }
+            if kr.merge(l, from: self.peerId) { linkLog("keyring: updated from \(self.peerName) (version \(kr.list.version))") }
             self.send(["t": "keyring", "list": kr.list.text])
             self.server.onPeerSynced?(self.peerId)
             self.server.queue.asyncAfter(deadline: .now() + 3) { [weak self] in self?.close("lists compared") }
@@ -225,7 +225,7 @@ public final class KeyringClient {
             guard case .ok(let id) = o else { return finish(o) }
             onMessage = { [self] m in
                 guard m["t"] as? String == "keyring", let t = m["list"] as? String, let l = KeyringList(text: t) else { return }
-                if keyring.merge(l) { linkLog("keyring: updated from \(peerName) (version \(keyring.list.version))") }
+                if keyring.merge(l, from: id) { linkLog("keyring: updated from \(peerName) (version \(keyring.list.version))") }
                 close(); finish(.ok(peerId: id))
             }
             send(["t": "keyring", "list": keyring.list.text])
