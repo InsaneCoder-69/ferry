@@ -231,6 +231,16 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Ferry in front: a copy made on the phone that hasn't reached the Mac yet goes now (the catch-up for copies
+     *  Ferry couldn't notice, for example while its control switch was off). Only a copy newer than the last one sent
+     *  or received and made in the last 10 minutes, never one marked sensitive (ClipActivity.pull). */
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && LinkService.isPaired(this) && (LinkService.linked() || BleChannel.usable())) {
+            try { ClipActivity.pull(this, true, 10 * 60_000L); } catch (Exception e) { FerryInput.log("clip: catch-up failed: " + e); }
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume(); visible = this; notifBoxBack(); refresh(); discover();
         ticker.removeCallbacks(tick); ticker.post(tick);         // the transfers list, once a second while on screen
@@ -433,7 +443,7 @@ public class MainActivity extends Activity {
         // CMF as a new user): Phone Screen must not ask "Start recording?" every time, and only this switch lets Ferry
         // press Start, so it is a main step again (recommended), not an extra.
         step(FerryInput.on(), "Control this phone from the Mac\n" + (FerryInput.pausedForPayment(this) ? "Paused for a payment: turn it back on. " : "Recommended. ")
-                + "Phone Screen starts with no prompts; mouse, keyboard and hotspot work. Pauses itself while you pay. "
+                + "Copies on the phone go to the Mac by themselves; Phone Screen starts with no prompts; mouse, keyboard and hotspot work. Pauses itself while you pay. "
                 + "(Accessibility → Ferry: use from Mac)" + (FerryInput.on() ? "" : r),
                 restricted && !FerryInput.on() ? unblock(this::openInputSwitch) : v -> openInputSwitch());
         into = extras;

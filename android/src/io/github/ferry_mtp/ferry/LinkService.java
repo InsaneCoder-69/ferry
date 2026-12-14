@@ -71,6 +71,11 @@ public class LinkService extends Service implements Link.Listener {
     static volatile String lastClip;
     /** When Ferry last put something from the Mac on the phone's clipboard (uptime ms). */
     static volatile long macClipAt;
+    /** elapsedRealtime of the newest clipboard copy sent to or received from the Mac (Android stamps each copy with
+     *  that clock: ClipDescription.getTimestamp). An automatic send only goes when the phone's copy is newer. */
+    static void clipSynced(long stamp) { CopySignal.synced(stamp); }
+    /** A copy stamped 0 (an app that set no time) counts as new, as before. */
+    static boolean newerThanLastSync(long stamp) { return CopySignal.isNew(stamp); }
     long appVersion() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); } catch (Exception e) { return 0; }
     }
@@ -1252,7 +1257,10 @@ public class LinkService extends Service implements Link.Listener {
                 macClipAt = SystemClock.uptimeMillis();
                 main.post(() -> {
                     boolean ok = true;
-                    try { getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("From Mac", text)); }
+                    try {
+                        getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("From Mac", text));
+                        clipSynced(android.os.SystemClock.elapsedRealtime());   // the Mac's copy is now the newest
+                    }
                     catch (Exception e) { ok = false; Log.w(TAG, "clip set failed", e); }
                     try { send(json("clip_ok").put2("ok", ok).put2("n", text.length())); } catch (Exception ignored) { }
                 });
@@ -1591,6 +1599,7 @@ public class LinkService extends Service implements Link.Listener {
         main.post(() -> {
             ClipData c = ClipData.newUri(getContentResolver(), "From Mac", u);
             getSystemService(ClipboardManager.class).setPrimaryClip(c);
+            clipSynced(android.os.SystemClock.elapsedRealtime());
             FerryInput.log("clip from Mac: file " + f.getName() + " (" + f.length() + " bytes)");
         });
     }

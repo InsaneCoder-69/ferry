@@ -203,8 +203,9 @@ public class FerryInput extends AccessibilityService {
                         .setContentTitle("Mac control paused so you can pay")
                         .setContentText("Done paying? Tap to turn “Ferry: use from Mac” back on")
                         .setStyle(new android.app.Notification.BigTextStyle().bigText("Payment apps won't pay while any app "
-                                + "can control the screen, so Ferry switched its Mac control off. Clipboard, notifications, "
-                                + "files, texts and calls keep working. Android lets only you turn it back on: tap here, or "
+                                + "can control the screen, so Ferry switched its Mac control off. Until it is back on, a copy on "
+                                + "the phone reaches the Mac only when you open Ferry or tap Send to Mac; the Mac's copies, "
+                                + "notifications, files, texts and calls keep working. Android lets only you turn it back on: tap here, or "
                                 + "set Ferry as Android's Accessibility shortcut once and then just hold both volume keys."))
                         .setContentIntent(pi).setAutoCancel(true).build());
     }
@@ -346,22 +347,30 @@ public class FerryInput extends AccessibilityService {
         h.removeCallbacks(pull); h.postDelayed(pull, 350);         // let the app finish writing the clipboard
     }
 
-    /** A tap on "Copy" (any app's menu or the text toolbar) or a "Copied" toast / clipboard overlay. */
+    /** A tap on "Copy" (any app's menu or the text toolbar), Android's clipboard overlay, or a "Copied" toast
+     *  (CopySignal, tested in CopySignalTest). For a tap whose event carries no text, the tapped view's own text and id. */
     private boolean looksLikeCopy(AccessibilityEvent e) {
         int t = e.getEventType();
+        if (t != AccessibilityEvent.TYPE_VIEW_CLICKED && t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && t != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return false;
         StringBuilder b = new StringBuilder();
         for (CharSequence c : e.getText()) b.append(c).append(' ');
         if (e.getContentDescription() != null) b.append(e.getContentDescription());
-        String s = b.toString().trim().toLowerCase(java.util.Locale.ROOT);
-        if (s.isEmpty() || s.length() > 80) return false;
+        String srcText = null, viewId = null;
         if (t == AccessibilityEvent.TYPE_VIEW_CLICKED) {
-            String copy = android.content.res.Resources.getSystem().getString(android.R.string.copy).toLowerCase(java.util.Locale.ROOT);
-            return s.equals(copy) || s.equals("copy") || s.startsWith("copy ") || s.equals("copy link") || s.equals("copy text");
+            try {
+                AccessibilityNodeInfo n = e.getSource();
+                if (n != null) {
+                    viewId = n.getViewIdResourceName();
+                    if (b.toString().trim().isEmpty())
+                        srcText = (n.getText() == null ? "" : n.getText() + " ") + (n.getContentDescription() == null ? "" : n.getContentDescription());
+                }
+            } catch (Exception ignored) { }
         }
-        if (t == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED || t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            return s.contains("copied") && !s.contains("ferry");
-        }
-        return false;
+        String copyWord = null;
+        try { copyWord = android.content.res.Resources.getSystem().getString(android.R.string.copy); } catch (Exception ignored) { }
+        return CopySignal.looksLikeCopy(t, String.valueOf(e.getPackageName()), e.getClassName() == null ? null : e.getClassName().toString(),
+                b.toString(), srcText, viewId, copyWord);
     }
 
     // ------------------------------------------------------------------ file mode for the Mac's fast lane
