@@ -276,12 +276,15 @@ The pairing key becomes a family: devices that trust each other, any of which ca
 **The list.** Members (key, id, name, kind `mac` or `phone`; a tablet is a `phone`) plus removed keys. Text form, which is also the wire form:
 
 ```
-ferry-keyring 1
-m <key b64> <id b64> <name b64> <kind>      (one per member, lines sorted)
-r <fingerprint>                             (one per removed key, sorted)
+ferry-keyring 2
+m <key b64> <id b64> <name b64> <kind> <skey b64 or ->   (one per member, lines sorted)
+r <fingerprint>                                          (one per removed key, sorted)
+s <member fp> <signer fp> <signature b64>                (one per signed add, sorted)
 ```
 
-`version` = members ever added + keys removed; `digest` = first 8 bytes of SHA-256(text), hex. Merging is a set union of members and of removed keys, so every device ends with the same list whatever order updates arrive in. A removed key never comes back (a device that re-joins makes a new key; a new key for an id retires the old one). Lists are only accepted over links already authenticated between members, so the link vouches for the sender. No signatures: lists only travel between members, and Ed25519 is not in the platform APIs of every Android 13 phone.
+**Signed adds.** `skey` is the device's Ed25519 public key; its private key is `HKDF(raw X25519 private key, "keyring-sign")` used as the Ed25519 seed, so nothing new is stored. A signature covers `"ferry-keyring add\n" ‖ b64(key) ‖ "\n" ‖ b64(id) ‖ "\n" ‖ kind ‖ "\n" ‖ (b64(skey) or "-")` (not the name, so a rename keeps it). Only signatures that verify are kept, one per (member, signer), the smallest text wins. A device's own list trusts itself and every member signed by a trusted member, repeatedly; a removed key never counts. A list heard from another device is read as before (every key not removed). Each device signs: a device its person confirmed with the join number (both ends), every member it trusted when it first loads a `ferry-keyring 1` list, the sender's own entry when it holds a code pairing with the sender, and the sender's own entry again when it had signed it and the sender now lists its signing key. A known key given a different `skey` is removed, like a changed id or kind. Old `ferry-keyring 1` lists (5-field lines, no `s` lines) are still read; devices from before signed adds can't read version 2.
+
+`version` = members ever added + keys removed; `digest` = first 8 bytes of SHA-256(text), hex. Merging is a set union of members and of removed keys, so every device ends with the same list whatever order updates arrive in. A removed key never comes back (a device that re-joins makes a new key; a new key for an id retires the old one). Lists are only accepted over links already authenticated between members, so the link vouches for the sender. Ed25519 is not in the platform APIs of every Android 13 phone, so the phone uses its own RFC 8032 code (`Ed25519.java`, checked against the RFC vectors and the JDK).
 
 **Pair secrets.** For two members: `HKDF(X25519(own identity, peer identity) ‖ lower public key ‖ higher public key, "keyring-pair")` (keys compared as bytes; an all-zero DH is refused). It is used exactly like LT in resume mode. The server uses a code pairing's LT if it has one, else the derived secret; the connecting side tries each secret it has for the id in the server's answer (LT first), so the handshake itself is unchanged. No group secret exists: a removed device only knew its own pair secrets, which every member stops accepting.
 
@@ -290,10 +293,10 @@ r <fingerprint>                             (one per removed key, sorted)
 **Join (mode `"join"`).** A new device asks a member to add it; the member's person confirms. Plain frames, client → server:
 
 1. `{"v":1,"mode":"join","id","name","kind","commit":b64(SHA-256("ferry-join" ‖ ek ‖ idk))}` (ek: a fresh X25519 key; idk: the identity key)
-2. server: `{"v":1,"id","name","kind":"mac","ek","idk"}`, or `{"err"}` (busy; this Mac was removed; an old Mac says "bad mode")
-3. client: `{"ek","idk"}`; the server checks them against the commitment.
+2. server: `{"v":1,"id","name","kind":"mac","ek","idk","sk"}`, or `{"err"}` (busy; this Mac was removed; an old Mac says "bad mode")
+3. client: `{"ek","idk","sk"}`; the server checks them against the commitment. `sk` (each side's signing key, 32 bytes) is bound by the transcript; an older device sends none.
 
-`ikm = X25519(ek, ek') ‖ SHA-256(frame 1 ‖ frame 2 ‖ frame 3, as sent)`; `c2s = HKDF(ikm, "join-c2s")`, `s2c = HKDF(ikm, "join-s2c")`; the number both screens show = `u32be(HKDF(ikm, "join-sas")[0..4]) mod 1 000 000`, 6 digits. The commitment stops a man in the middle from choosing keys after seeing both sides, so he gets one 1-in-a-million guess. The server asks its person "Add <name> to your Ferry devices? Click Add only if <name> shows 123 456." (a notification with Add / Don't Add; a window if Ferry's notifications are off), then, encrypted, sends `keyring` (the list with the new member) and `join_ok`, or `join_no` with `why`. The joiner accepts the list only if it holds both handshake keys under the right ids. At most one waiting request and 5 per 10 minutes per Mac; an unanswered request ends after 2 minutes.
+`ikm = X25519(ek, ek') ‖ SHA-256(frame 1 ‖ frame 2 ‖ frame 3, as sent)`; `c2s = HKDF(ikm, "join-c2s")`, `s2c = HKDF(ikm, "join-s2c")`; the number both screens show = `u32be(HKDF(ikm, "join-sas")[0..4]) mod 1 000 000`, 6 digits. The commitment stops a man in the middle from choosing keys after seeing both sides, so he gets one 1-in-a-million guess. The server asks its person "Add <name> to your Ferry devices? Click Add only if <name> shows 123 456." (a notification with Add / Don't Add; a window if Ferry's notifications are off), then, encrypted, sends `keyring` (the list with the new member) and `join_ok`, or `join_no` with `why`. The joiner accepts the list only if it holds both handshake keys (and the server's `sk`) under the right ids; after the server added and signed it, the joiner signs the server. At most one waiting request and 5 per 10 minutes per Mac; an unanswered request ends after 2 minutes.
 
 **Mac ↔ Mac.** Each Ferry Mac's Bonjour record carries TXT `id=<macId>`. A Mac browses `_ferrylink._tcp` while its keyring has another Mac, and dials each Mac member whose list may differ (at every change, then every 15 s until compared): resume handshake with `"kind":"mac"`, swap `keyring` messages, close. The server never treats such a session as a phone. A Mac that was just removed is dialed once with the farewell secret (derived from its removed key), so it learns it was removed, stops using keyring secrets and tells its phones.
 

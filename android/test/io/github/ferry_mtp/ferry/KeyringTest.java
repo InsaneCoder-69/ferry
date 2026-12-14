@@ -21,6 +21,14 @@ public final class KeyringTest {
         };
     }
 
+    static byte[] seed(int n) { byte[] b = new byte[32]; java.util.Arrays.fill(b, (byte) n); return b; }
+    static byte[] key(int n) { byte[] b = new byte[32]; b[0] = (byte) n; b[31] = 0x40; return b; }
+    static void sign(Keyring.KList l, Keyring.Member signer, byte[] seed, Keyring.Member m) {
+        l.addSig(m.fp(), signer.fp(), java.util.Base64.getEncoder().encodeToString(Ed25519.sign(seed, m.payload())));
+    }
+    static Keyring.KList listOf(Keyring.Member... ms) { Keyring.KList l = new Keyring.KList(); for (Keyring.Member m : ms) l.add(m); return l; }
+    static final String SIGNED_DIGEST = "e55a03f4f1ebde34", ALICE_SIGN_PUB = "124a01ed556afc791383074eec6422defe1e213dec6741663a34a2b3d4344e51";
+
     public static void main(String[] a) throws Exception {
         // RFC 7748 section 6.1 keys.
         byte[] alicePriv = LinkCrypto.hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
@@ -44,7 +52,7 @@ public final class KeyringTest {
         for (Keyring.Member m : l.live()) if (m.id.equals("phone-1")) l.removed.add(m.fp());
         check(l.version() == 3 && l.live().size() == 1 && l.isRemoved("phone-1"), "version counts adds and removals");
         check(Keyring.KList.parse(l.text()).text().equals(l.text()), "text round trip");
-        check(l.digest().equals("886c7a1dfc142058"), "list digest vector: " + l.digest() + "\n" + l.text());
+        check(l.digest().equals("4a3494f9b5578d88"), "list digest vector: " + l.digest() + "\n" + l.text());
         check(Keyring.KList.parse("ferry-keyring 1\nm zz") == null && Keyring.KList.parse("nope") == null, "bad text refused");
         check(!l.add(new Keyring.Member(bobPub, "phone-1", "x", "phone")), "a removed key can't come back");
 
@@ -61,7 +69,7 @@ public final class KeyringTest {
             Keyring.KList y = Keyring.KList.parse(evil.text()); y.merge(mac);
             check(x.text().equals(y.text()), "conflicting lines: same list in either order");
             check(x.member("phone-1") == null && x.member("mac-2") == null && x.removed.contains(new Keyring.Member(bobPub, "", "", "").fp()), "the key whose id or kind was changed is removed");
-            check(x.digest().equals("39991999f66a1a0e"), "conflict digest vector: " + x.digest());
+            check(x.digest().equals("abc59cb0ef82478d"), "conflict digest vector: " + x.digest());
             Keyring.KList renamed = Keyring.KList.parse(mac.text()); renamed.add(new Keyring.Member(bobPub, "phone-1", "Pixel 9", "phone"));
             Keyring.KList r = Keyring.KList.parse(mac.text()); r.merge(renamed);
             check(r.member("phone-1") != null && r.member("phone-1").name.equals("Pixel 9"), "renaming still works");
@@ -77,6 +85,92 @@ public final class KeyringTest {
             check(Keyring.KList.arrivals(before, before, "x", "mac-1").isEmpty(), "nothing new: nothing reported");
         }
 
+
+        // Signed adds (SECURITY.md section 7): a device trusts itself, then each device signed by one it trusts. Same
+        // rules as "keyring: signed adds" in ferry-harness, and the same vector list.
+        {
+            byte[] sa = seed(1), sb = seed(2), se = seed(3);
+            Keyring.Member ma = new Keyring.Member(key(11), "mac-a", "Mac A", "mac", Ed25519.publicKey(sa));
+            Keyring.Member b = new Keyring.Member(key(12), "mac-b", "Mac B", "mac", Ed25519.publicKey(sb));
+            Keyring.Member e = new Keyring.Member(key(13), "mac-e", "Stranger", "mac", Ed25519.publicKey(se));
+            Map<String, String> pp = new HashMap<>();
+            Keyring ph = new Keyring(mem(pp), "phone-s", "Pixel S");
+            Keyring.Member p = ph.list().member("phone-s");
+            check(p != null && p.skey.length == 32 && java.util.Arrays.equals(p.skey, ph.signPublicKey()), "the phone lists its signing key");
+
+            // Mac A's list after the phone joined it: A signed the phone.
+            Keyring.KList la = new Keyring.KList();
+            la.add(ma); la.add(p); sign(la, ma, sa, p);
+            check(la.vouched(p.fp(), ma.fp()), "ma signature checks");
+            ph.merge(Keyring.KList.parse(la.text()));
+            check(ph.list().member("mac-a") == null && ph.secretsFor("mac-a").isEmpty(), "ma Mac the phone never confirmed isn't trusted");
+            check(ph.vouch("mac-a") && ph.list().member("mac-a") != null && ph.secretsFor("mac-a").size() == 1, "after the join's number, the phone signs Mac A");
+            check(!ph.vouch("mac-a"), "signing twice adds nothing");
+
+            // A adds B (signed): trusted through A. Something adds E unsigned, or with ma bad signature: ignored.
+            la.add(b); sign(la, ma, sa, b);
+            Keyring.KList bad = Keyring.KList.parse(la.text());
+            bad.add(e);
+            ph.merge(Keyring.KList.parse(bad.text()), "mac-a");
+            check(ph.list().member("mac-b") != null && ph.secretsFor("mac-b").size() == 1, "ma Mac signed by ma trusted Mac is trusted");
+            check(ph.list().member("mac-e") == null && ph.secretsFor("mac-e").isEmpty() && ph.list().isRemoved("mac-e")
+                    && !ph.list().isTombstoned("mac-e"), "an unsigned add is ignored (not removed: ma later signature can still count)");
+            Keyring.KList forged = Keyring.KList.parse(bad.text());
+            forged.addSig(e.fp(), b.fp(), java.util.Base64.getEncoder().encodeToString(Ed25519.sign(se, e.payload())));
+            check(!forged.text().contains(e.fp() + " " + b.fp()), "ma signature made with another key is dropped");
+            Keyring.Member eOther = new Keyring.Member(e.key, e.id, e.name, e.kind, Ed25519.publicKey(seed(4)));
+            Keyring.KList swapped = Keyring.KList.parse(bad.text());
+            swapped.addSig(e.fp(), ma.fp(), java.util.Base64.getEncoder().encodeToString(Ed25519.sign(sa, eOther.payload())));
+            check(!swapped.vouched(e.fp(), ma.fp()), "ma signature over another signing key doesn't count");
+            Keyring.KList skeyClash = Keyring.KList.parse(la.text()); skeyClash.merge(listOf(new Keyring.Member(b.key, b.id, b.name, b.kind, Ed25519.publicKey(seed(5)))));
+            check(skeyClash.removed.contains(b.fp()), "ma known key given another signing key is removed");
+
+            // A is removed: what only A signed stops counting (B), the phone's code pairing with B stays.
+            pp.put("lt:mac-b", java.util.Base64.getEncoder().encodeToString(new byte[32]));
+            Keyring.KList rmA = Keyring.KList.parse(la.text()); rmA.removed.add(ma.fp());
+            ph.merge(rmA);
+            check(ph.list().member("mac-a") == null && ph.list().member("mac-b") == null && ph.list().isTombstoned("mac-a")
+                    && !ph.list().isTombstoned("mac-b"), "removing Mac A takes away what only it signed");
+            check(pp.get("lt:mac-b") != null && ph.secretsFor("mac-b").size() == 1, "ma code pairing with Mac B is its own trust and stays");
+            // Mac B's next list over its code pairing: the phone signs B, so B is trusted again on its own.
+            ph.merge(Keyring.KList.parse(rmA.text()), "mac-b");
+            check(ph.list().member("mac-b") != null && ph.secretsFor("mac-b").size() == 2, "ma code-paired Mac's own entry is signed by the phone");
+
+            // Lists with signatures still converge.
+            Keyring.KList u = Keyring.KList.parse(la.text()), v = Keyring.KList.parse(bad.text());
+            u.merge(Keyring.KList.parse(rmA.text())); v.merge(Keyring.KList.parse(la.text())); v.merge(Keyring.KList.parse(rmA.text()));
+            Keyring.KList w = Keyring.KList.parse(rmA.text()); w.merge(Keyring.KList.parse(bad.text()));
+            check(v.text().equals(w.text()), "same list with signatures in any order");
+            check(Keyring.KList.parse(la.text()).text().equals(la.text()), "signed list text round trip");
+            Keyring.KList vec = listOf(ma, b); sign(vec, ma, sa, b); sign(vec, b, sb, ma);
+            check(vec.digest().equals(SIGNED_DIGEST), "signed list vector: " + vec.digest() + "\n" + vec.text());
+            if (System.getenv("KEYRING_PRINT_VECTOR") != null) System.out.println("VECTOR<<" + vec.text() + ">>VECTOR");
+
+            // Before signed adds: ma phone with an old list trusts what it had, by signing it once.
+            Map<String, String> po = new HashMap<>();
+            Keyring fresh = new Keyring(mem(po), "phone-o", "Pixel O");
+            Keyring.Member oldMac = new Keyring.Member(key(21), "mac-o", "Old Mac", "mac");
+            String v1 = "ferry-keyring 1\n" + oldMac.base() + "\n" + new Keyring.Member(fresh.publicKey(), "phone-o", "Pixel O", "phone").base();
+            po.put("kr_list", v1);
+            Keyring migrated = new Keyring(mem(po), "phone-o", "Pixel O");
+            check(migrated.list().member("mac-o") != null && migrated.secretsFor("mac-o").size() == 1 && migrated.text().startsWith("ferry-keyring 2")
+                    && migrated.text().contains("\ns " + oldMac.fp() + " "), "an old list: what the phone had stays trusted, signed once");
+            // That Mac updates and now lists its signing key: the phone signs its new line when the Mac itself sends it.
+            Keyring.Member oldMacNow = new Keyring.Member(oldMac.key, oldMac.id, oldMac.name, oldMac.kind, Ed25519.publicKey(seed(6)));
+            check(migrated.list().member("mac-o") != null, "before the update");
+            Keyring.KList third = listOf(oldMacNow);
+            Keyring migrated2 = new Keyring(mem(new HashMap<>(po)), "phone-o", "Pixel O");
+            migrated2.merge(Keyring.KList.parse(third.text()), "mac-x");
+            check(migrated2.list().member("mac-o") == null, "another device giving ma Mac its signing key doesn't make the phone sign it");
+            migrated.merge(Keyring.KList.parse(third.text()), "mac-o");
+            check(migrated.list().member("mac-o") != null && java.util.Arrays.equals(migrated.list().member("mac-o").skey, oldMacNow.skey),
+                    "the Mac giving its own signing key: the phone signs the new line");
+
+            // A Mac-made signature (ferry-harness prints it from CryptoKit; signatures are deterministic in BoringSSL).
+            check(Keyring.hex(Ed25519.publicKey(Keyring.signSeed(alicePriv))).equals(ALICE_SIGN_PUB), "signing key vector: "
+                    + Keyring.hex(Ed25519.publicKey(Keyring.signSeed(alicePriv))));
+        }
+
         // A phone that was paired with a code before the keyring: identity made once, LT kept under its Mac.
         Map<String, String> prefs = new HashMap<>();
         prefs.put("lt", java.util.Base64.getEncoder().encodeToString(new byte[32])); prefs.put("macId", "mac-1");
@@ -87,7 +181,8 @@ public final class KeyringTest {
         // The Mac's list arrives: the phone now also has the derived secret, LT first (the Mac prefers the LT).
         Keyring.KList fromMac = new Keyring.KList();
         fromMac.add(new Keyring.Member(alicePub, "mac-1", "MacBook Air", "mac"));
-        check(k2.merge(fromMac) && k2.secretsFor("mac-1").size() == 2 && k2.homeSecret("mac-1").length == 32
+        check(!k2.merge(fromMac) || k2.secretsFor("mac-1").size() == 1, "a list from nowhere doesn't make its Mac trusted");
+        check(k2.merge(fromMac, "mac-1") && k2.secretsFor("mac-1").size() == 2 && k2.homeSecret("mac-1").length == 32
                 && java.util.Arrays.equals(k2.homeSecret("mac-1"), new byte[32]), "LT first, then the derived secret");
         // Mac-side derivation matches: alice (the Mac) with the phone's public key.
         byte[] macSide = Keyring.pairSecret(alice, alicePub, k2.publicKey());
@@ -109,6 +204,7 @@ public final class KeyringTest {
         k3.savePairing("mac-1", new byte[32]);
         check(k3.merge(gone) && k3.selfRemoved() && k3.secretsFor("mac-1").size() == 1, "a removed phone keeps only a fresh code pairing");
         k3.renew();
+        k3.merge(Keyring.KList.parse(gone.text()), "mac-1");     // the next list from its code-paired Mac
         check(!k3.selfRemoved() && !java.util.Arrays.equals(oldKey, k3.publicKey()) && k3.list().member("phone-3") != null
                 && k3.secretsFor("mac-1").size() == 2, "a new key makes it a member again");
         Keyring k3b = new Keyring(mem(p3), "phone-3", "Pixel 3");

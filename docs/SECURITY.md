@@ -145,10 +145,16 @@ What stops it today (14 Dec 2026):
 - A device that arrives in another device's list, rather than being confirmed on this Mac with the 6-digit number,
   shows a notification on the Mac naming it and the device that brought it. The person removes it in Your Ferry Devices.
 
-What is still open: added members are not signed by the member that confirmed them, so a tampered member can still
-add a new device (now visibly) or remove devices. The full fix is a signed chain of adds (each add signed by the
-identity of the device whose person confirmed it, checked on merge), which needs a signing key next to the X25519 key
-and a migration for existing lists.
+- Signed adds (branch ferry-improvements, 14 Dec 2026): every device has an Ed25519 key derived from its identity
+  key, and each add is signed by the device whose person confirmed it (both ends of a join sign each other). A device
+  trusts itself, then every device signed by a device it trusts. An unsigned or badly signed add is ignored, so a
+  tampered member can no longer add a device the others will use. Removing a device also stops trust in what only it
+  signed; a code pairing with such a device stays (it is its own trust).
+
+What is still open: a tampered member can still remove devices (a removal is not signed; removals only take access
+away). During the update window, a member whose list still has no signing key for a device can attach a wrong one;
+the key clash rule then removes that device everywhere, so the person sees it and re-joins it. Devices that have not
+updated can't read the new list format: they keep their links but stop following list changes until they update.
 
 ## Update and supply chain
 

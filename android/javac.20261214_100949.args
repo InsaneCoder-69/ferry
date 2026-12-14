@@ -1,9 +1,0 @@
---release
-17
--nowarn
--Xlint:none
--sourcepath
-./src:./test:./test-e2e
--d
-/tmp/jt/KeyringTest
-./test/io/github/ferry_mtp/ferry/KeyringTest.java

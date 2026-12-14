@@ -18,7 +18,7 @@ func keyringTrustTests() {
         var y = evil; y.merge(mac)
         check(x == y && x.text == y.text, "conflicting lines: same list in either order")
         check(x.member(id: "phone-1") == nil && x.member(id: "mac-2") == nil && x.removed.contains(Keyring.fingerprint(b)), "the key whose id or kind was changed is removed")
-        check(x.digest == "39991999f66a1a0e", "conflict digest vector: \(x.digest)")
+        check(x.digest == "abc59cb0ef82478d", "conflict digest vector: \(x.digest)")
         var renamed = mac; renamed.add(KeyringMember(key: b, id: "phone-1", name: "Pixel 9", kind: "phone"))
         var r = mac; r.merge(renamed)
         check(r.member(id: "phone-1")?.name == "Pixel 9", "renaming still works")
@@ -34,11 +34,20 @@ func keyringTrustTests() {
         check(KeyringList.arrivals(before: mac, after: mac, sender: "x", selfId: "mac-1").isEmpty, "nothing new: nothing reported")
 
         // The Keyring object reports arrivals to the app (the Mac shows each one).
+        // (Signed adds: this Mac confirmed the phone, and the phone signed the Mac it brings.)
+        let phoneSeed = Data(repeating: 8, count: 32)
+        let phoneSigning = try! Curve25519.Signing.PrivateKey(rawRepresentation: phoneSeed)
+        let phoneM = KeyringMember(key: b, id: "phone-1", name: "Pixel", kind: "phone", skey: phoneSigning.publicKey.rawRepresentation)
         let kr = Keyring(selfId: "mac-1", selfName: "MacBook Air", kind: "mac", url: nil, legacy: nil, identity: alicePriv)
-        kr.merge(mac, from: "phone-1")
+        kr.add(phoneM)
+        var after2 = kr.list
+        after2.anchor = nil
+        let nine = KeyringMember(key: k3, id: "mac-9", name: "Stranger Mac", kind: "mac")
+        after2.add(nine)
+        after2.addSig(member: nine.fingerprint, signer: phoneM.fingerprint, sig: try! phoneSigning.signature(for: nine.payload).base64EncodedString())
         var seen: [String] = []
         kr.onArrivals = { added, via in seen = added.map(\.id) + [via ?? "-"] }
-        kr.merge(after, from: "phone-1")
+        kr.merge(after2, from: "phone-1")
         check(seen == ["mac-9", "phone-1"], "onArrivals names the device and who brought it: \(seen)")
     }
 }

@@ -22,57 +22,149 @@ public struct KeyringMember: Equatable, Hashable {
     public let name: String
     /// "mac" or "phone" (a tablet runs the phone app, so it is a "phone").
     public let kind: String
-    public init(key: Data, id: String, name: String, kind: String) {
-        self.key = key; self.id = id; self.name = name; self.kind = kind
+    /// The device's Ed25519 key for signed adds (32 bytes), or empty for a device listed before signed adds.
+    public let skey: Data
+    public init(key: Data, id: String, name: String, kind: String, skey: Data = Data()) {
+        self.key = key; self.id = id; self.name = name; self.kind = kind; self.skey = skey.count == 32 ? skey : Data()
     }
     public var fingerprint: String { Keyring.fingerprint(key) }
-    var line: String {
+    private var skeyText: String { skey.count == 32 ? skey.base64EncodedString() : "-" }
+    /// The part of a line every device must agree on, without the signing key (the name is cosmetic).
+    public var base: String {
         "m \(key.base64EncodedString()) \(Data(id.utf8).base64EncodedString()) \(Data(name.utf8).base64EncodedString()) \(kind)"
+    }
+    var line: String { base + " " + skeyText }
+    /// What a signed add signs: the device's identity, kind and signing key (not its name, so renames keep it).
+    public var payload: Data {
+        Data("ferry-keyring add\n\(key.base64EncodedString())\n\(Data(id.utf8).base64EncodedString())\n\(kind)\n\(skeyText)".utf8)
     }
     init?(line: Substring) {
         let p = line.split(separator: " ", omittingEmptySubsequences: false)
-        guard p.count == 5, p[0] == "m", let k = Data(base64Encoded: String(p[1])), k.count == 32,
+        guard p.count == 5 || p.count == 6, p[0] == "m", let k = Data(base64Encoded: String(p[1])), k.count == 32,
               let i = Data(base64Encoded: String(p[2])).flatMap({ String(data: $0, encoding: .utf8) }), !i.isEmpty,
               let n = Data(base64Encoded: String(p[3])).flatMap({ String(data: $0, encoding: .utf8) }),
               !p[4].isEmpty, p[4].allSatisfy({ $0 >= "a" && $0 <= "z" }) else { return nil }
-        self.init(key: k, id: i, name: n, kind: String(p[4]))
+        var sk = Data()
+        if p.count == 6 && p[5] != "-" {
+            guard let d = Data(base64Encoded: String(p[5])), d.count == 32 else { return nil }
+            sk = d
+        }
+        self.init(key: k, id: i, name: n, kind: String(p[4]), skey: sk)
     }
 }
 
+/// Checked signatures, so a list is never checked twice. Same role as Keyring.java's cache.
+private let checkedLock = NSLock()
+private var checkedSigs: [String: Bool] = [:]
+
 /// The member list. Canonical text form (also the wire form, the "list" field of a "keyring" message):
-///   "ferry-keyring 1", then one sorted line per member "m <key b64> <id b64> <name b64> <kind>",
-///   then one sorted line per removed key "r <fingerprint>", joined with "\n".
+///   "ferry-keyring 2", then one sorted line per member "m <key b64> <id b64> <name b64> <kind> <signing key b64 or ->",
+///   then one sorted line per removed key "r <fingerprint>", then one sorted line per signed add
+///   "s <member fingerprint> <signer fingerprint> <signature b64>" (SECURITY.md section 7).
+/// "ferry-keyring 1" lists (before signed adds: five fields, no "s" lines) are still read.
 public struct KeyringList: Equatable {
     /// Every member ever seen, removed ones included (so a removal can name the device), by fingerprint.
     public private(set) var members: [String: KeyringMember] = [:]
     /// Fingerprints of removed keys. Never shrinks.
     public private(set) var removed: Set<String> = []
+    /// Signed adds: "<member fp> <signer fp>" -> signature (base64), one per pair, only ones that check.
+    public private(set) var sigs: [String: String] = [:]
+    /// This device's own fingerprint on its own list (Keyring sets it); nil on a list heard from another device.
+    public var anchor: String?
+    /// 1 for a list written before signed adds (its members were never signed), else 2.
+    public private(set) var format = 2
     public init() {}
+
+    public static func == (a: KeyringList, b: KeyringList) -> Bool {
+        a.members == b.members && a.removed == b.removed && a.sigs == b.sigs   // same content; whose view it is doesn't count
+    }
 
     /// Grows by one with every add and every removal (members ever added + keys removed).
     public var version: Int { members.count + removed.count }
+
+    static func verifyAdd(signer: KeyringMember?, member: KeyringMember?, sig: String) -> Bool {
+        guard let signer, let member, signer.skey.count == 32 else { return false }
+        let k = "\(signer.fingerprint) \(signer.skey.base64EncodedString()) \(member.payload.base64EncodedString()) \(sig)"
+        if let v = checkedLock.withLock({ checkedSigs[k] }) { return v }
+        var ok = false
+        if let s = Data(base64Encoded: sig), let pk = try? Curve25519.Signing.PublicKey(rawRepresentation: signer.skey) {
+            ok = pk.isValidSignature(s, for: member.payload)
+        }
+        checkedLock.withLock { if checkedSigs.count > 2000 { checkedSigs.removeAll() }; checkedSigs[k] = ok }
+        return ok
+    }
+
+    /// Whether signer's signature on the member's add is in this list and checks.
+    public func vouched(_ memberFp: String, by signerFp: String) -> Bool {
+        guard let s = sigs[memberFp + " " + signerFp] else { return false }
+        return Self.verifyAdd(signer: members[signerFp], member: members[memberFp], sig: s)
+    }
+
+    /// Fingerprints this device trusts. On its own list: itself, then every member signed by a trusted member, and so on
+    /// (removed keys never count, so a removed device's adds stop counting too). On a list from elsewhere (no anchor):
+    /// every key not removed. Same rule as KList.trusted in the phone app.
+    public var trusted: Set<String> {
+        guard let anchor else { return Set(members.keys).subtracting(removed) }
+        guard members[anchor] != nil, !removed.contains(anchor) else { return [] }
+        var t: Set<String> = [anchor]
+        var grew = true
+        while grew {
+            grew = false
+            for fp in members.keys.sorted() where !t.contains(fp) && !removed.contains(fp) {
+                if t.contains(where: { vouched(fp, by: $0) }) { t.insert(fp); grew = true }
+            }
+        }
+        return t
+    }
+
     public var live: [KeyringMember] {
-        members.values.filter { !removed.contains($0.fingerprint) }.sorted { ($0.kind, $0.name, $0.id, $0.fingerprint) < ($1.kind, $1.name, $1.id, $1.fingerprint) }
+        let t = trusted
+        return members.values.filter { t.contains($0.fingerprint) }.sorted { ($0.kind, $0.name, $0.id, $0.fingerprint) < ($1.kind, $1.name, $1.id, $1.fingerprint) }
     }
     /// The live member with this device id (the newest key wins if a merge ever left two).
     public func member(id: String) -> KeyringMember? {
+        live.filter { $0.id == id }.max { $0.fingerprint < $1.fingerprint }
+    }
+    /// The newest key listed for this device id that isn't removed, trusted here or not.
+    public func listed(id: String) -> KeyringMember? {
         members.values.filter { $0.id == id && !removed.contains($0.fingerprint) }.max { $0.fingerprint < $1.fingerprint }
     }
-    /// True when this device id had a key here and every key it had is removed.
+    /// True when this device id had a key here and it has no trusted key now (removed, or no longer signed for).
     public func isRemoved(id: String) -> Bool {
         members.values.contains { $0.id == id } && member(id: id) == nil
     }
+    /// True when this device id had a key here and every key it had was removed (not only left unsigned).
+    public func isTombstoned(id: String) -> Bool {
+        let keys = members.values.filter { $0.id == id }
+        return !keys.isEmpty && keys.allSatisfy { removed.contains($0.fingerprint) }
+    }
 
     mutating func insert(_ m: KeyringMember) {
-        if let old = members[m.fingerprint] {
-            // Trust gap (review, "Lock down the device list"): a key belongs to one device. A line that gives a known key
-            // another device id or kind is a claim nobody legitimate makes (renaming only changes the name), so the key is
-            // removed. The rule gives the same list whatever order the lines arrive in, so lists still converge.
-            if old.id != m.id || old.kind != m.kind { removed.insert(m.fingerprint) }
-            // Deterministic choice if two lists disagree about a key's name: the larger line wins everywhere.
-            if old.line >= m.line { return }
+        guard let old = members[m.fingerprint] else { members[m.fingerprint] = m; return }
+        // Trust gap (review, "Lock down the device list"): a key belongs to one device. A line that gives a known key
+        // another device id, kind or signing key is a claim nobody legitimate makes (renaming only changes the name), so
+        // the key is removed. The rule gives the same list whatever order the lines arrive in, so lists still converge.
+        let skeyClash = old.skey.count == 32 && m.skey.count == 32 && old.skey != m.skey
+        if old.id != m.id || old.kind != m.kind || skeyClash { removed.insert(m.fingerprint) }
+        // Deterministic merge: the larger line (without the signing key) wins; a signing key wins over none.
+        let w = old.base >= m.base ? old : m
+        let sk = old.skey.count == 32 && m.skey.count == 32
+            ? (old.skey.base64EncodedString() >= m.skey.base64EncodedString() ? old.skey : m.skey)
+            : (old.skey.count == 32 ? old.skey : m.skey)
+        members[m.fingerprint] = KeyringMember(key: w.key, id: w.id, name: w.name, kind: w.kind, skey: sk)
+    }
+
+    private func candidates() -> [String: Set<String>] { sigs.mapValues { [$0] } }
+    /// Keeps the signatures that check against the members as they are now: one per member and signer, the smallest
+    /// wins. Deterministic, so lists still converge.
+    private mutating func prune(_ cand: [String: Set<String>]) {
+        var out: [String: String] = [:]
+        for (k, ss) in cand {
+            let p = k.split(separator: " ").map(String.init)
+            guard p.count == 2 else { continue }
+            if let s = ss.sorted().first(where: { Self.verifyAdd(signer: members[p[1]], member: members[p[0]], sig: $0) }) { out[k] = s }
         }
-        members[m.fingerprint] = m
+        sigs = out
     }
 
     /// Devices that became live in a merge and that the person hasn't seen confirmed here: every live member of `after`
@@ -91,41 +183,62 @@ public struct KeyringList: Equatable {
     public mutating func add(_ m: KeyringMember) -> Bool {
         guard !removed.contains(m.fingerprint) else { return false }
         for o in members.values where o.id == m.id && o.fingerprint != m.fingerprint { removed.insert(o.fingerprint) }
+        let c = candidates()
         insert(m)
+        prune(c)
         return true
+    }
+
+    /// Adds a signature on a member's add by a signer (only kept if it checks).
+    public mutating func addSig(member: String, signer: String, sig: String) {
+        var c = candidates()
+        c[member + " " + signer, default: []].insert(sig)
+        prune(c)
     }
 
     /// Removes every key of this device id. Returns the members removed.
     @discardableResult
     public mutating func remove(id: String) -> [KeyringMember] {
-        let gone = live.filter { $0.id == id }
+        let gone = members.values.filter { $0.id == id && !removed.contains($0.fingerprint) }
         for m in gone { removed.insert(m.fingerprint) }
         return gone
     }
 
-    /// Union of members and of removals. True when this list changed.
+    /// Union of members, removals and signatures. True when this list changed.
     @discardableResult
     public mutating func merge(_ o: KeyringList) -> Bool {
         let before = self
+        var c = candidates()
+        for (k, s) in o.sigs { c[k, default: []].insert(s) }
         for m in o.members.values { insert(m) }
         removed.formUnion(o.removed)
+        prune(c)
         return self != before
     }
 
     public var text: String {
-        (["ferry-keyring 1"] + members.values.map(\.line).sorted() + removed.sorted().map { "r " + $0 }).joined(separator: "\n")
+        (["ferry-keyring 2"] + members.values.map(\.line).sorted() + removed.sorted().map { "r " + $0 }
+            + sigs.keys.sorted().map { "s \($0) \(sigs[$0]!)" }).joined(separator: "\n")
     }
 
     public init?(text: String) {
         let lines = text.split(separator: "\n")
-        guard lines.first == "ferry-keyring 1" else { return nil }
+        guard lines.first == "ferry-keyring 1" || lines.first == "ferry-keyring 2" else { return nil }
+        format = lines.first == "ferry-keyring 1" ? 1 : 2
+        var c: [String: Set<String>] = [:]
+        func isFp(_ s: Substring) -> Bool { s.count == 32 && s.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) } }
         for l in lines.dropFirst() {
             if l.hasPrefix("r ") {
                 let fp = String(l.dropFirst(2))
                 guard fp.count == 32, fp.allSatisfy(\.isHexDigit) else { return nil }
                 removed.insert(fp.lowercased())
+            } else if l.hasPrefix("s ") {
+                let p = l.split(separator: " ", omittingEmptySubsequences: false)
+                guard format == 2, p.count == 4, isFp(p[1]), isFp(p[2]), Data(base64Encoded: String(p[3]))?.count == 64 else { return nil }
+                c["\(p[1]) \(p[2])", default: []].insert(String(p[3]))
             } else if let m = KeyringMember(line: l) { insert(m) } else { return nil }
         }
+        prune(c)
     }
 
     /// Short hash of the canonical text: two devices with the same digest hold the same list.
@@ -147,7 +260,11 @@ public final class Keyring: PairStore {
     public let legacy: LegacyPairStore?
     private let url: URL?
     private let lock = NSLock()
-    private var identity: Curve25519.KeyAgreement.PrivateKey
+    private var identity: Curve25519.KeyAgreement.PrivateKey {
+        didSet { signing = Keyring.signingKey(identity) }
+    }
+    /// The Ed25519 key for signed adds, derived from the identity key (HKDF "keyring-sign"), so nothing new is stored.
+    private var signing: Curve25519.Signing.PrivateKey
     private var _list = KeyringList()
     /// After every change (on the thread that made it): the device ids that just lost access (may be empty).
     public var onChange: ((_ removedIds: [String]) -> Void)?
@@ -179,14 +296,50 @@ public final class Keyring: PairStore {
             if let t = o["list"], let l = KeyringList(text: t) { _list = l }
             _ = fixed
         }
-        identity = key ?? Curve25519.KeyAgreement.PrivateKey()
-        let me = KeyringMember(key: identity.publicKey.rawRepresentation, id: selfId, name: selfName, kind: kind)
-        if _list.member(id: selfId)?.key != me.key || _list.member(id: selfId)?.name != selfName { _list.add(me) }
+        let id0 = key ?? Curve25519.KeyAgreement.PrivateKey()
+        identity = id0
+        signing = Keyring.signingKey(id0)
+        let old = _list.format == 1 && !_list.members.isEmpty
+        _list.anchor = Keyring.fingerprint(id0.publicKey.rawRepresentation)
+        let me = meLocked()
+        let cur = _list.members[me.fingerprint]
+        if cur == nil || _list.member(id: selfId) == nil || cur?.name != selfName || cur?.skey != me.skey { _list.add(me) }
+        if old { migrateLocked() }
         lock.withLock { write() }
+    }
+
+    /// The Ed25519 signing key derived from an identity key: seed = HKDF(raw private key, "keyring-sign").
+    public static func signingKey(_ identity: Curve25519.KeyAgreement.PrivateKey) -> Curve25519.Signing.PrivateKey {
+        // A 32-byte seed is always a valid Ed25519 private key.
+        try! Curve25519.Signing.PrivateKey(rawRepresentation: LinkCrypto.bytes(LinkCrypto.hkdf(identity.rawRepresentation, "keyring-sign")))
+    }
+    private func meLocked() -> KeyringMember {
+        KeyringMember(key: identity.publicKey.rawRepresentation, id: selfId, name: selfName, kind: selfKind,
+                      skey: signing.publicKey.rawRepresentation)
+    }
+    /// Signs m's add with this device's key, unless a signature of ours on it already checks. Caller holds lock.
+    @discardableResult
+    private func vouchLocked(_ m: KeyringMember?) -> Bool {
+        let own = Keyring.fingerprint(identity.publicKey.rawRepresentation)
+        guard let m, m.fingerprint != own, !_list.vouched(m.fingerprint, by: own),
+              let sig = try? signing.signature(for: m.payload) else { return false }
+        _list.addSig(member: m.fingerprint, signer: own, sig: sig.base64EncodedString())
+        return _list.vouched(m.fingerprint, by: own)
+    }
+    /// After a list from before signed adds was loaded: this device signs every device it already trusted, so the
+    /// devices it had keep working (they were trusted on the strength of that list alone, as before). Caller holds lock.
+    private func migrateLocked() {
+        let a = _list.anchor
+        _list.anchor = nil
+        let had = _list.live
+        _list.anchor = a
+        for m in had { vouchLocked(m) }
     }
 
     public var publicKey: Data { lock.withLock { identity.publicKey.rawRepresentation } }
     public var list: KeyringList { lock.withLock { _list } }
+    /// This device's Ed25519 public key for signed adds (sent as "sk" in the join handshake).
+    public var signPublicKey: Data { lock.withLock { signing.publicKey.rawRepresentation } }
     public var fingerprint: String { Keyring.fingerprint(publicKey) }
 
     /// A new identity key, for a device that was removed and is joining again (its old key stays removed everywhere).
@@ -194,7 +347,8 @@ public final class Keyring: PairStore {
         lock.withLock {
             identity = Curve25519.KeyAgreement.PrivateKey()
             identityInKeychain = false        // the new key goes to the file first, then to the Keychain (onNewIdentity)
-            _list.add(KeyringMember(key: identity.publicKey.rawRepresentation, id: selfId, name: selfName, kind: selfKind))
+            _list.anchor = Keyring.fingerprint(identity.publicKey.rawRepresentation)
+            _list.add(meLocked())
             write()
         }
         linkLog("keyring: this device made a new key (\(fingerprint.prefix(8))); its old one stays removed")
@@ -247,6 +401,7 @@ public final class Keyring: PairStore {
         let r: (Bool, [String]) = lock.withLock {
             let before = _list
             let ok = _list.add(m)
+            if ok { vouchLocked(_list.members[m.fingerprint]) }   // the person confirmed it here: this device signs its add
             if _list != before { write() }
             return (ok && _list != before, lostIds(before))
         }
@@ -271,6 +426,16 @@ public final class Keyring: PairStore {
         return true
     }
 
+    /// The person confirmed this device (the join's matching number): this device signs its add.
+    @discardableResult
+    public func vouch(id: String) -> Bool {
+        lock.withLock {
+            let r = vouchLocked(_list.listed(id: id))
+            if r { write() }
+            return r
+        }
+    }
+
     /// Devices that arrived through a merge rather than a confirm on this device (see KeyringList.arrivals), with the
     /// id of the device whose list brought them. The Mac shows each one, so nothing joins silently.
     public var onArrivals: ((_ added: [KeyringMember], _ via: String?) -> Void)?
@@ -281,12 +446,22 @@ public final class Keyring: PairStore {
     public func merge(_ other: KeyringList, from sender: String? = nil) -> Bool {
         let r: (Bool, [String], [KeyringMember]) = lock.withLock {
             let before = _list
-            let changed = _list.merge(other)
+            let own = Keyring.fingerprint(identity.publicKey.rawRepresentation)
+            // The sender's own entry: if this device had signed it, and its line now gives the signing key it lacked (a
+            // device that updated since), this device signs it again. Only the sender's: the link vouches for that end.
+            let sent = sender.flatMap { _list.listed(id: $0) }
+            let hadOurs = sent.map { _list.vouched($0.fingerprint, by: own) } ?? false
+            var changed = _list.merge(other)
+            if let sent, hadOurs, !_list.removed.contains(sent.fingerprint), vouchLocked(_list.members[sent.fingerprint]) { changed = true }
+            // A device this one paired with by code: the person confirmed it with the code, so its own entry is signed.
+            if let sender, legacy?.secret(for: sender) != nil, vouchLocked(_list.listed(id: sender)) { changed = true }
             if changed { write() }
             return (changed, lostIds(before), KeyringList.arrivals(before: before, after: _list, sender: sender, selfId: selfId))
         }
-        // A device removed elsewhere also loses its code pairing here.
-        for id in r.1 where legacy?.secret(for: id) != nil { legacy?.remove(phoneId: id) }
+        // A device removed elsewhere also loses its code pairing here (not one that is only no longer signed for:
+        // a code pairing is its own trust).
+        let tomb = lock.withLock { _list }
+        for id in r.1 where tomb.isTombstoned(id: id) && legacy?.secret(for: id) != nil { legacy?.remove(phoneId: id) }
         if r.0 { onChange?(r.1) }
         if !r.2.isEmpty {
             linkLog("keyring: arrived through \(sender ?? "a merge"): " + r.2.map { "\($0.kind) \($0.name) key=\($0.fingerprint.prefix(8))" }.joined(separator: ", "))
@@ -296,6 +471,7 @@ public final class Keyring: PairStore {
     }
 
     public func isRemoved(id: String) -> Bool { lock.withLock { _list.isRemoved(id: id) } }
+    public func isTombstoned(id: String) -> Bool { lock.withLock { _list.isTombstoned(id: id) } }
 
     /// Mac-to-Mac list sync is only for a peer the list holds as a live Mac (its secret is derived from that key; a phone
     /// or a code pairing that says "kind":"mac" in its hello is refused).

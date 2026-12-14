@@ -213,8 +213,12 @@ final class Link {
         if (r.has("err")) throw new Exception(r.getString("err"));
         byte[] ekMac = Base64.decode(r.getString("ek"), Base64.DEFAULT), idkMac = Base64.decode(r.getString("idk"), Base64.DEFAULT);
         if (ekMac.length != 32 || idkMac.length != 32) throw new Exception("bad Mac key");
+        // The Mac's key for signed adds (Macs from before signed adds send none). Part of the handshake, so the number covers it.
+        byte[] skMac = r.has("sk") ? Base64.decode(r.getString("sk"), Base64.DEFAULT) : new byte[0];
+        if (skMac.length != 0 && skMac.length != 32) throw new Exception("bad Mac key");
         byte[] reveal = new JSONObject().put("ek", Base64.encodeToString(ek, Base64.NO_WRAP))
-                .put("idk", Base64.encodeToString(kr.publicKey(), Base64.NO_WRAP)).toString().getBytes(StandardCharsets.UTF_8);
+                .put("idk", Base64.encodeToString(kr.publicKey(), Base64.NO_WRAP))
+                .put("sk", Base64.encodeToString(kr.signPublicKey(), Base64.NO_WRAP)).toString().getBytes(StandardCharsets.UTF_8);
         writeFrame(reveal);
         byte[][] k = Keyring.joinKeys(LinkCrypto.dh(eph, ekMac), LinkCrypto.concat(hello, reply, reveal));
         tx = new LinkCrypto.FrameCipher(k[0]);
@@ -234,9 +238,11 @@ final class Link {
             else if (type.equals("join_ok")) {
                 // The list must hold both of us with the keys this handshake saw.
                 Keyring.Member me = got == null ? null : got.member(kr.selfId), mac = got == null ? null : got.member(macId);
-                if (me == null || mac == null || !Arrays.equals(me.key, kr.publicKey()) || !Arrays.equals(mac.key, idkMac))
+                if (me == null || mac == null || !Arrays.equals(me.key, kr.publicKey()) || !Arrays.equals(mac.key, idkMac)
+                        || !Arrays.equals(mac.skey, skMac))
                     throw new Exception("the list from " + macName + " doesn't match");
                 kr.merge(got);
+                kr.vouch(macId);            // this phone's person compared the number too: the phone signs the Mac's add
                 newSecret = kr.homeSecret(macId);
                 if (newSecret == null) throw new Exception("no secret for " + macName);
                 return;

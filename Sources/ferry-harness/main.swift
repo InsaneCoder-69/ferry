@@ -721,7 +721,7 @@ test("keyring: pair secret, SAS and list text vectors (shared with KeyringTest.j
     l.remove(id: "phone-1")
     check(l.version == 3 && l.live.count == 1 && l.isRemoved(id: "phone-1"), "version counts adds and removals")
     check(KeyringList(text: l.text) == l, "text round trip")
-    check(l.digest == "886c7a1dfc142058", "list digest vector: \(l.digest)\n\(l.text)")
+    check(l.digest == "4a3494f9b5578d88", "list digest vector: \(l.digest)\n\(l.text)")
     check(KeyringList(text: "ferry-keyring 1\nm zz") == nil && KeyringList(text: "nope") == nil, "bad text refused")
 }
 
@@ -845,8 +845,9 @@ test("keyring: an old phone (code pairing, no kind) still connects, and a new on
     c.readLoop { }
     phones.value[0].send(["t": "keyring", "list": macKr.list.text])
     check(wait(3) { got.value != nil }, "phone hears the Mac's list")
-    phone.merge(KeyringList(text: got.value!)!)
-    phones.value[0].onMessage = { m in if let t = m["list"] as? String, let l = KeyringList(text: t) { macKr.merge(l) } }
+    phone.merge(KeyringList(text: got.value!)!, from: "mac-A")
+    // As DeviceFamily does: the list is merged as the session's phone's (its code pairing vouches for its own entry).
+    phones.value[0].onMessage = { m in if let t = m["list"] as? String, let l = KeyringList(text: t) { macKr.merge(l, from: "p-old") } }
     c.send(["t": "keyring", "list": phone.list.text])
     check(wait(3) { macKr.list.member(id: "p-old")?.key == phone.publicKey }, "the Mac now has the phone's key")
     check(macKr.secret(for: "p-old") == lt, "and still uses the code pairing's LT for it")
@@ -963,7 +964,7 @@ heldBackTests()       // 12-13 P1.6: requests wait out the battery flip gap (Hel
 quarantineTests()     // plan step 5: received files carry a browser-style quarantine mark (QuarantineTests.swift)
 nowPlayingTests(); nowPlayingWildNumbers(); nowPlayingMenuTests()   // media controls, same vectors as the phone (NowPlayingTests.swift)
 adbInstallTests()   // first install of the phone app over the cable with adb (AdbInstallTests.swift)
-keyringTrustTests(); keyringPeerSyncTests()   // review: a known key cannot change hands; devices arriving in a list are reported (KeyringTrustTests.swift)
+keyringTrustTests(); keyringPeerSyncTests(); keyringSignedTests()   // review: a known key cannot change hands; devices arriving in a list are reported (KeyringTrustTests.swift)
 relayWakeTests()      // P3.8 12-13: wake pushes stay on the project relay when rooms move (RelayWakeTests.swift)
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

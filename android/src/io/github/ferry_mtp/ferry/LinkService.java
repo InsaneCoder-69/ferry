@@ -742,7 +742,7 @@ public class LinkService extends Service implements Link.Listener {
         if (!k.text().equals(text)) send(json("keyring").put2("list", k.text()));
         SharedPreferences p = prefs(this);
         String mac = p.getString("macId", null);
-        if (mac != null && k.list().isRemoved(mac)) {
+        if (mac != null && k.list().isTombstoned(mac)) {   // removed, not only unsigned (a code pairing is its own trust)
             String name = p.getString("macName", "Your Mac");
             FerryInput.log("keyring: " + name + " was removed from the Ferry devices; forgetting it");
             p.edit().remove("lt").remove("macId").remove("host").apply();

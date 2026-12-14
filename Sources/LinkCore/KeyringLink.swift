@@ -52,7 +52,8 @@ extension Session {
         peerKind = kind
         let eph = Curve25519.KeyAgreement.PrivateKey()
         let reply = encode(["v": 1, "id": server.macId, "name": server.macName, "kind": "mac",
-                            "ek": eph.publicKey.rawRepresentation.base64EncodedString(), "idk": kr.publicKey.base64EncodedString()])
+                            "ek": eph.publicKey.rawRepresentation.base64EncodedString(), "idk": kr.publicKey.base64EncodedString(),
+                            "sk": kr.signPublicKey.base64EncodedString()])
         writeFrame(reply)
         onClose = { [weak server] _ in server?.joinGate.pending = false }
         readFrame { [weak self] b in
@@ -64,7 +65,10 @@ extension Session {
                   let shared = try? eph.sharedSecretFromKeyAgreement(with: pk) else { return self.close("join: bad key") }
             let k = KeyringJoin.keys(dh: shared.withUnsafeBytes { Data($0) }, transcript: hello + reply + b)
             self.tx = FrameCipher(key: k.s2c); self.rx = FrameCipher(key: k.c2s)
-            let member = KeyringMember(key: idk, id: self.peerId, name: self.peerName, kind: kind)
+            // Its signing key for signed adds, bound by the transcript (an app from before signed adds sends none).
+            let sk = (r["sk"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+            guard sk.isEmpty || sk.count == 32 else { return self.close("join: bad signing key") }
+            let member = KeyringMember(key: idk, id: self.peerId, name: self.peerName, kind: kind, skey: sk)
             if kr.list.removed.contains(member.fingerprint) {
                 // Its old key was removed: it makes a new one and asks again by itself (the person sees one ask).
                 self.server.joinGate.pending = false
@@ -251,7 +255,10 @@ public final class KeyringClient {
                       let idkS = (r["idk"] as? String).flatMap({ Data(base64Encoded: $0) }), idkS.count == 32,
                       let pk = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: ekS),
                       let sh = try? eph.sharedSecretFromKeyAgreement(with: pk) else { return finish(.failed("bad answer")) }
-                let reveal = encode(["ek": ek.base64EncodedString(), "idk": keyring.publicKey.base64EncodedString()])
+                let skS = (r["sk"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+                guard skS.isEmpty || skS.count == 32 else { return finish(.failed("bad answer")) }
+                let reveal = encode(["ek": ek.base64EncodedString(), "idk": keyring.publicKey.base64EncodedString(),
+                                     "sk": keyring.signPublicKey.base64EncodedString()])
                 writeFrame(reveal)
                 let k = KeyringJoin.keys(dh: sh.withUnsafeBytes { Data($0) }, transcript: hello + b + reveal)
                 tx = FrameCipher(key: k.c2s); rx = FrameCipher(key: k.s2c)
@@ -264,10 +271,12 @@ public final class KeyringClient {
                     case "keyring": got = (m["list"] as? String).flatMap { KeyringList(text: $0) }
                     case "join_ok":
                         // The list must hold both of us with the keys this handshake saw; anything else is refused.
-                        guard let l = got, l.member(id: keyring.selfId)?.key == keyring.publicKey, l.member(id: id)?.key == voucherKey else {
+                        guard let l = got, l.member(id: keyring.selfId)?.key == keyring.publicKey, l.member(id: id)?.key == voucherKey,
+                              l.member(id: id)?.skey == skS else {
                             return finish(.failed("the list from \(peerName) doesn't match this handshake"))
                         }
                         keyring.merge(l)
+                        keyring.vouch(id: id)   // this device's person compared the number too: it signs the voucher's add
                         finish(.ok(peerId: id))
                     case "join_no": finish(.failed(m["why"] as? String ?? "declined"))
                     default: break
