@@ -28,7 +28,7 @@
 // Untested: needs an account (owner decision D1). Written against @cloudflare/workers-types, no runtime dependencies.
 
 import {
-  BUSY_CODE, BUSY_REASON, CLASS_MAILBOX, CLASS_WAKE, CLASS_NAMES, CONNECT_UNITS, SAVE_EVERY,
+  BUSY_CODE, BUSY_REASON, PEER_LEFT_CODE, PEER_LEFT_REASON, CLASS_MAILBOX, CLASS_WAKE, CLASS_NAMES, CONNECT_UNITS, SAVE_EVERY,
   LEVEL_TTL_MS, accountEstimate, decide, freshCounters, meterEstimate, roll, seeLevel, shouldReport, utcDay,
 } from "./policy.js";
 import { holdKey, onConnect, otherSide } from "./hold.js";
@@ -305,6 +305,12 @@ export class Room {
     // already have held its own fresh frames).
     const side = this.ctx.getTags(ws)[0] as Side | undefined;
     if (!side || this.ctx.getWebSockets(side).some((o) => o !== ws && o.readyState === WebSocket.OPEN)) return;
+    // Bench 12-14: the session through this room is over, so the other side is told at once. Before, a phone whose
+    // Mac quit, slept or moved to Wi-Fi kept showing a live relay link for minutes (the relay's pongs kept its reads
+    // alive), and a Mac whose phone left kept its session until its 5-minute ping.
+    for (const peer of this.ctx.getWebSockets(otherSide(side))) {
+      try { peer.close(PEER_LEFT_CODE, PEER_LEFT_REASON); console.log(`relay: ${side} left, ${otherSide(side)} told`); } catch { /* closed */ }
+    }
     const stale = [...(await this.ctx.storage.list({ prefix: `q:${otherSide(side)}:` })).keys()];
     if (stale.length) { await this.ctx.storage.delete(stale); console.log(`relay: ${stale.length} held frame(s) of a closed ${side} socket dropped`); }
   }

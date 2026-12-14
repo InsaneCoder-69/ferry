@@ -29,6 +29,10 @@ export const ROOM_DAILY_FRAMES = 2_000;
 export const BUSY_CODE = 4429;
 export const BUSY_REASON = "far apart is busy today; nearby works";
 
+/** Close code and reason when the other side of the room left: the session through it is over. */
+export const PEER_LEFT_CODE = 4410;
+export const PEER_LEFT_REASON = "the other side left";
+
 export function utcDay(nowMs) {
   return Math.floor(nowMs / 86_400_000);
 }
