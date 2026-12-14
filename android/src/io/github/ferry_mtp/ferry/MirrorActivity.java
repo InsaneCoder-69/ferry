@@ -24,7 +24,9 @@ public class MirrorActivity extends Activity {
         Intent ask = android.os.Build.VERSION.SDK_INT >= 34
                 ? m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
                 : m.createScreenCaptureIntent();
-        FerryInput.expectConsentUntil = android.os.SystemClock.uptimeMillis() + 15_000;   // the control service presses Start
+        // Armed only when the person turned "Start screen sharing without asking" on (off by default); else they answer.
+        FerryInput.expectConsentUntil = MirrorConsent.armUntil(LinkService.prefs(this).getBoolean(MirrorConsent.PREF, MirrorConsent.DEFAULT),
+                android.os.SystemClock.uptimeMillis());
         startActivityForResult(ask, 1);
         FerryInput.log("mirror: asking for consent");
     }

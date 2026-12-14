@@ -184,6 +184,10 @@ public class MainActivity extends Activity {
         footer.addView(label("MORE"));
         Button lg = item("Share a log for a bug report", R.drawable.ui_log, pal.text2, pal.text, true, v -> shareLog());
         footer.addView(lg, itemLp());
+        // The screen-share consent is the person's: Ferry answers it for them only after they turn this on (off by default).
+        Button ma = item(mirrorAutoLabel(), R.drawable.ui_screen, pal.blue, pal.text, false, v -> toggleMirrorAuto((Button) v));
+        ma.setContentDescription(mirrorAutoSpoken());
+        footer.addView(ma, itemLp());
         Button fg = item(twoLine("Forget every Mac", "If a Mac was lost or stolen"), R.drawable.ui_delete, pal.red, pal.red, false, v -> confirmForget());
         fg.setContentDescription("Forget every Mac, if a Mac was lost or stolen");
         footer.addView(fg, itemLp());
@@ -1017,6 +1021,36 @@ public class MainActivity extends Activity {
     private void askPermissions(String[] p, int code) { FerryInput.expectPermission(); requestPermissions(p, code); }
 
     /** SECURITY.md fix 5: drop trust in every Mac (a lost or stolen Mac), after one confirmation. */
+    private boolean mirrorAuto() { return LinkService.prefs(this).getBoolean(MirrorConsent.PREF, MirrorConsent.DEFAULT); }
+    private CharSequence mirrorAutoLabel() {
+        return twoLine("Start screen sharing without asking: " + (mirrorAuto() ? "On" : "Off"),
+                mirrorAuto() ? "Ferry presses Start on Android's box when your Mac asks" : "You press Start on Android's box each time");
+    }
+    private String mirrorAutoSpoken() {
+        return "Start screen sharing without asking, " + (mirrorAuto() ? "on" : "off") + ". Double tap to change.";
+    }
+    private void toggleMirrorAuto(Button b) {
+        Runnable apply = () -> { b.setText(mirrorAutoLabel()); b.setContentDescription(mirrorAutoSpoken()); };
+        if (mirrorAuto()) {
+            LinkService.prefs(this).edit().putBoolean(MirrorConsent.PREF, false).apply();
+            FerryInput.expectConsentUntil = 0;
+            FerryInput.log("mirror: auto-start turned off on the phone");
+            apply.run();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Start screen sharing without asking?")
+                .setMessage("Android asks before any app shares your screen. With this on, Ferry presses Start for you on that box, "
+                        + "for a few seconds after a Mac you paired asks to show this phone. Anyone using that Mac could then see "
+                        + "your screen without touching the phone. You can turn it off here any time.")
+                .setPositiveButton("Turn on", (d, w) -> {
+                    LinkService.prefs(this).edit().putBoolean(MirrorConsent.PREF, true).apply();
+                    FerryInput.log("mirror: auto-start turned on by the person on the phone");
+                    apply.run();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
     private void confirmForget() {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Forget every Mac?")

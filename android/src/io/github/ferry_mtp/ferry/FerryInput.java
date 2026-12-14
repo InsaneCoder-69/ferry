@@ -20,7 +20,7 @@ import java.util.List;
 /**
  * Control from the Mac with no cable and no USB debugging: the Mac's touches, keys and text arrive over the link and
  * are replayed here as real gestures. One finger is streamed live (a stroke continued segment by segment), so drags,
- * scrolls and flings keep the speed of the Mac's finger. Also presses Start on Ferry's own screen-share prompt.
+ * scrolls and flings keep the speed of the Mac's finger. Presses Start on Ferry's own screen-share prompt only when the person turned that on (MirrorConsent).
  */
 public class FerryInput extends AccessibilityService {
     static final String TAG = LinkService.TAG;
@@ -975,8 +975,9 @@ public class FerryInput extends AccessibilityService {
 
     private int acceptTries;
     private final Runnable accept = () -> {
-        if (SystemClock.uptimeMillis() > expectConsentUntil) return;
-        if (!LinkService.prefs(this).getBoolean("autoAcceptMirror", true)) return;
+        // The consent is the person's (MirrorConsent): pressed only when they turned it on in Ferry, inside the short window.
+        if (!MirrorConsent.mayPress(LinkService.prefs(this).getBoolean(MirrorConsent.PREF, MirrorConsent.DEFAULT),
+                expectConsentUntil, SystemClock.uptimeMillis())) return;
         for (AccessibilityWindowInfo w : getWindows()) {
             AccessibilityNodeInfo root = w.getRoot();
             if (root == null) continue;

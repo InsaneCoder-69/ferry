@@ -35,7 +35,7 @@ Nothing in Ferry imitates an Apple device or uses Apple Account keys. Each featu
 
 | Feature | Door | Mac asks for |
 |---|---|---|
-| Phone screen, control | Ferry link; the phone's own screen-share (Ferry presses Start itself) | nothing |
+| Phone screen, control | Ferry link; the phone's own screen-share (you press Start, or turn on "Start screen sharing without asking" in the phone app) | nothing |
 | Notifications with reply | Ferry link → macOS notifications | Notifications (first launch) |
 | Clipboard, Handoff page, Do Not Disturb, Ring, battery | Ferry link | nothing |
 | Send files, Photos, Messages, Contacts | Ferry link (cable or Wi-Fi) | nothing |
