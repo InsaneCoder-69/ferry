@@ -48,7 +48,8 @@ VERSION=0.5.0 scripts/bundle.sh            # copies that APK into Ferry.app
 ```
 
 - Check the signer: `scripts/check-apk-signer.sh android/build/Ferry.apk build/Ferry.app/Contents/Resources/Ferry.apk`. It prints each signer's SHA-256 and DN and fails on `CN=Android Debug`, on this machine's `~/.android/debug.keystore` certificate, and (once `docs/release-cert.sha256` pins the release certificate) on any other certificate. `scripts/release.sh` runs it on both release APKs.
-- After the first release-key build, pin its certificate: `echo <sha256> > docs/release-cert.sha256` (committed), so a changed key can never ship by accident.
+- The release certificate is pinned in three places, and all three must change together if the key ever changes: `docs/release-cert.sha256` (CI and `scripts/check-apk-signer.sh`), `SignerPin.RELEASE` in the phone app (an update over the link installs only when signed exactly like the installed app; `SignerPinTest` checks it equals the docs file), and the release notes. Pinned 12-14 from the v2.0.0 release APK: `58b1ff8c…8fd3` (CN=Ferry, O=Ferry open source).
+- **Mac identity pin:** `install.sh` installs only a Ferry.app (and its `ferry-netd` helper) whose designated requirement is `identifier "io.github.ferry-mtp.Ferry" and certificate leaf = H"1bcbad6e…d25f"` (the "Ferry Self-Signed" certificate in `~/.ferry-signing/`). A new signing identity means updating `REQ` in `install.sh` in the same release.
 - **Mac signature:** `scripts/bundle.sh` signs with "Ferry Self-Signed" when `~/.ferry-signing/` exists (`scripts/make-signing-identity.sh`), and ad hoc otherwise.
   - A release must use the self-signed identity, so macOS privacy grants survive updates and the root helper checks the certificate rather than the path (SECURITY.md, finding 8).
   - Check with `codesign -dv build/Ferry.app 2>&1 | grep Authority`. It must show "Ferry Self-Signed".

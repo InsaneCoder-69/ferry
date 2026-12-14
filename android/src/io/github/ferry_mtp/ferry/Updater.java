@@ -23,6 +23,23 @@ final class Updater {
     static final String TAG = LinkService.TAG;
     static final String DONE = "io.github.ferry_mtp.ferry.UPDATE_DONE";
 
+    /** SHA-256 of each signing certificate of an APK file, or of this installed app when apk is null. */
+    static java.util.List<String> signers(Context c, String apk) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            int f = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
+            PackageInfo pi = apk == null ? c.getPackageManager().getPackageInfo(c.getPackageName(), f)
+                                         : c.getPackageManager().getPackageArchiveInfo(apk, f);
+            android.content.pm.SigningInfo si = pi == null ? null : pi.signingInfo;
+            if (si == null) return out;
+            android.content.pm.Signature[] sig = si.hasMultipleSigners() ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
+            // One signer: the newest certificate of its history is the one in force (index 0 is the original).
+            if (!si.hasMultipleSigners() && sig != null && sig.length > 0) sig = new android.content.pm.Signature[]{sig[sig.length - 1]};
+            if (sig != null) for (android.content.pm.Signature s : sig) out.add(SignerPin.sha256(s.toByteArray()));
+        } catch (Exception e) { FerryInput.log("update: couldn't read signing certificates: " + e); }
+        return out;
+    }
+
     /** notFerry runs (on the main thread) when the APK is some other app: it is then an ordinary received file. */
     static void install(Context c, Uri apk, String name, Runnable notFerry) {
         FerryInput.installWarned = false;           // a new update attempt: a warning gets its own notification
@@ -38,6 +55,16 @@ final class Updater {
                     FerryInput.log("update: " + name + " is not a Ferry APK, left in Downloads");
                     tmp.delete();
                     new android.os.Handler(android.os.Looper.getMainLooper()).post(notFerry);
+                    return;
+                }
+                // Plan step 6: only an APK signed exactly like this installed Ferry goes any further (SignerPin).
+                java.util.List<String> apkCerts = signers(c, tmp.getPath()), own = signers(c, null);
+                if (!SignerPin.sameSigner(apkCerts, own)) {
+                    FerryInput.log("update: " + name + " is signed with " + SignerPin.describe(apkCerts) + ", this Ferry with "
+                            + SignerPin.describe(own) + ": not installed");
+                    tmp.delete();
+                    LinkService ls = LinkService.instance;
+                    if (ls != null) ls.send(LinkService.json("update_result").put2("ok", false).put2("status", -3).put2("key", true));
                     return;
                 }
                 // Ferry's own update: the copy in Downloads is only clutter (it used to pile up as "Ferry (4).apk").

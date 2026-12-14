@@ -177,6 +177,8 @@ Wire details are in [LINK-PROTOCOL.md](LINK-PROTOCOL.md).
 6. **Med: release signing.** Sign every published APK with the release key (P0.2), and make CI refuse to attach a debug-signed APK to a release.
    — 🟡 12-13: `scripts/release.sh <version>` builds the release files (never publishes) and refuses a debug-signed APK,
    a certificate other than `docs/release-cert.sha256` (once pinned), an ad-hoc signed Mac app, or failing tests.
+   — 🟢 12-14: pinned. `docs/release-cert.sha256` holds the release certificate; the phone checks an update's signer against
+   its own before installing (`SignerPin`); `install.sh` checks the Mac app against the project's signing identity.
    Checked: no key → refused; the debug key → "REFUSED: the APK is signed with the debug key". The release-key run
    and the pin wait for the first release (the key's password is the owner's).
 7. **Low: UDP wake.** — 🟡 fixed 12-12 night, v2 after review 3; realme 0.4.155: signed wake verified, corrupted one refused (hook `wakesend`); privnet wake not yet seen (0.4.147, vectors in WakeTagTest/wakeTagTests): every wake carries an 8-byte nonce and tag = HMAC(LT, "ferry-wake2" ‖ kind ‖ 30 s slot ‖ nonce); the phone takes ±10 slots (clocks 5 min apart), refuses a nonce seen in the last 11 min and a plain tag sent as privnet; it takes bare wakes only until its first v2 one. Originally: Authenticate it: `ferry-wake ‖ HMAC(LT, "ferry-wake" ‖ slot)[0..8]`. Ignore datagrams that don't verify.
