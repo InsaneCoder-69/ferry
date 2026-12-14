@@ -12,12 +12,16 @@ public enum MenuModel {
         public var browserName: String?          // the front browser for "Open Page on Phone"
         public var loginOn, lockOn, dndOn, edgeOn, bigOverDataOn: Bool
         public var relaySet: Bool
+        /// What plays on the phone (NowPlaying.Info.line), nil when nothing does; its state and what its player can do.
+        public var nowPlaying: String?, mediaPlaying: Bool, mediaCan: [String]
         public init(paired: Bool, linked: Bool, phoneName: String = "", battery: String = "", kind: String? = nil, onTether: Bool = false,
                     needs: [String] = [], browserName: String? = nil, loginOn: Bool = false, lockOn: Bool = false, dndOn: Bool = false,
-                    edgeOn: Bool = false, bigOverDataOn: Bool = false, relaySet: Bool = false) {
+                    edgeOn: Bool = false, bigOverDataOn: Bool = false, relaySet: Bool = false,
+                    nowPlaying: String? = nil, mediaPlaying: Bool = false, mediaCan: [String] = []) {
             self.paired = paired; self.linked = linked; self.phoneName = phoneName; self.battery = battery; self.kind = kind
             self.onTether = onTether; self.needs = needs; self.browserName = browserName; self.loginOn = loginOn; self.lockOn = lockOn
             self.dndOn = dndOn; self.edgeOn = edgeOn; self.bigOverDataOn = bigOverDataOn; self.relaySet = relaySet
+            self.nowPlaying = nowPlaying; self.mediaPlaying = mediaPlaying; self.mediaCan = mediaCan
         }
     }
 
@@ -48,6 +52,13 @@ public enum MenuModel {
     public static func entries(_ s: State) -> [Entry] {
         var e: [Entry] = [Entry(id: "status", title: status(s), kind: .info, enabled: false)]
         for (i, n) in s.needs.enumerated() { e.append(Entry(id: "needs\(i)", title: "⚠️ " + n, kind: .needs, enabled: true)) }
+        if s.linked, let np = s.nowPlaying {                    // media controls: only while something plays (or is paused)
+            e.append(Entry(id: "np", title: (s.mediaPlaying ? "▶︎ " : "❚❚ ") + np, kind: .info, enabled: false))
+            let toggle = s.mediaPlaying ? "pause" : "play"
+            e.append(Entry(id: "npToggle", title: s.mediaPlaying ? "Pause" : "Play", kind: .action, enabled: s.mediaCan.contains(toggle)))
+            if s.mediaCan.contains("prev") { e.append(Entry(id: "npPrev", title: "Previous Track", kind: .action, enabled: true)) }
+            if s.mediaCan.contains("next") { e.append(Entry(id: "npNext", title: "Next Track", kind: .action, enabled: true)) }
+        }
         e.append(Entry(id: "sep1", title: "", kind: .separator, enabled: false))
         if !s.paired {
             e.append(Entry(id: "pair", title: "Pair a Phone…", kind: .action, enabled: true))

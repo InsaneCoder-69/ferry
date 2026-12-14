@@ -13,8 +13,8 @@ import android.util.Log;
 public class NotifListener extends NotificationListenerService {
     static volatile NotifListener instance;
 
-    @Override public void onListenerConnected() { instance = this; LinkService.ensure(this); }
-    @Override public void onListenerDisconnected() { instance = null; }
+    @Override public void onListenerConnected() { instance = this; LinkService.ensure(this); MediaBridge.start(this); }
+    @Override public void onListenerDisconnected() { instance = null; MediaBridge.stop(); }
 
     // ------------------------------------------------------------------ Focus: Do Not Disturb both ways
 
@@ -281,6 +281,7 @@ public class NotifListener extends NotificationListenerService {
         NotifListener l = instance;
         if (l == null) return;
         sendFocus();
+        MediaBridge.update(true);           // a fresh session hears what plays, too
         resending = true;
         liveSent.clear();
         LinkService s = LinkService.instance;

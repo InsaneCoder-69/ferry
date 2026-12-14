@@ -1359,6 +1359,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if let k = ended?.transportKind { self.lastEnded = (k, Date()) }
             if ended?.transportKind == "usb" { self.cableEndedAt = Date() }
             self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
+            self.phoneMedia.clear()
             self.macBeacon.setLinkUp(false)
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
             if ended?.transportKind == "usb" {
@@ -1635,6 +1636,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 let same = have.contains { $0.request.identifier == "n:" + key && $0.request.content.title == c.title && $0.request.content.body == c.body }
                 if !same { DispatchQueue.main.async(execute: post) }
             }
+        case "now_playing":                  // media controls: the phone's player, into macOS Now Playing and the menu
+            phoneMedia.update(m)
+            rebuildMenu()
         case "focus":
             let on = m["on"] as? Bool ?? false
             if on != phoneFocus { linkLog("phone Do Not Disturb: \(on ? "on" : "off")") }
@@ -2126,6 +2130,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if phoneRinging { phoneRinging = false; sendOrBle(["t": "ring_stop"]); hub.note("\(phoneName) stopped ringing"); return }
         sendOrBle(["t": "ring"])
     }
+
+    /// Media controls (PhoneMedia.swift): what plays on the phone, and the menu's buttons for it.
+    lazy var phoneMedia: PhoneMedia = {
+        let p = PhoneMedia()
+        p.send = { [weak self] m in self?.sendOrBle(m) }
+        return p
+    }()
+    @objc func mediaToggle() { phoneMedia.command("toggle") }
+    @objc func mediaNext() { phoneMedia.command("next") }
+    @objc func mediaPrev() { phoneMedia.command("prev") }
 
     @objc func sendClipboard() {
         let pb = NSPasteboard.general
@@ -3596,7 +3610,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         return MenuModel.State(paired: hasPairedPhone, linked: session != nil, phoneName: phoneName, battery: battery, kind: k, onTether: tether,
                                needs: needsYou.map(\.text), browserName: lastBrowserId.flatMap { Self.browsers[$0]?.name },
                                loginOn: SMAppService.mainApp.status == .enabled, lockOn: lockWhenAway, dndOn: phoneFocus,
-                               edgeOn: UniversalControl.enabled, bigOverDataOn: bigOverData, relaySet: relayBase != nil)
+                               edgeOn: UniversalControl.enabled, bigOverDataOn: bigOverData, relaySet: relayBase != nil,
+                               nowPlaying: phoneMedia.now?.line, mediaPlaying: phoneMedia.now?.playing ?? false, mediaCan: phoneMedia.now?.can ?? [])
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
@@ -3626,7 +3641,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             "ring": (#selector(ring), "r"), "page": (#selector(openPageOnPhone), ""), "login": (#selector(toggleLoginItem), ""),
             "lock": (#selector(toggleLock), ""), "dnd": (#selector(togglePhoneFocus), ""), "edge": (#selector(toggleUniversal), ""),
             "bigdata": (#selector(toggleBigOverData), ""), "open": (#selector(showHub), "0"), "log": (#selector(saveLogForBugReport), ""),
-            "quit": (#selector(NSApplication.terminate(_:)), "q")]
+            "quit": (#selector(NSApplication.terminate(_:)), "q"),
+            "npToggle": (#selector(mediaToggle), ""), "npNext": (#selector(mediaNext), ""), "npPrev": (#selector(mediaPrev), "")]
         let a = actions[e.id]
         let i = NSMenuItem(title: e.title, action: a?.0, keyEquivalent: a?.1 ?? "")
         i.identifier = .init(e.id)

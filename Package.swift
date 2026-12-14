@@ -22,7 +22,8 @@ let package = Package(
         // Continuity side of the app: menu-bar item, clipboard, notifications, files, ring, lock.
         .target(name: "FerryLink", dependencies: ["LinkCore"], linkerSettings: [.linkedFramework("AVFoundation"), .linkedFramework("CoreMedia"),
                                                                     .linkedFramework("IOUSBHost"), .linkedFramework("IOKit"),
-                                                                    .linkedFramework("VideoToolbox"), .linkedFramework("CoreImage"), .linkedFramework("IOBluetooth"), .linkedFramework("CoreAudio")]),
+                                                                    .linkedFramework("VideoToolbox"), .linkedFramework("CoreImage"), .linkedFramework("IOBluetooth"), .linkedFramework("CoreAudio"),
+                                                                    .linkedFramework("MediaPlayer")]),
         // App, AppKit views and controllers.
         .target(name: "FerryUI", dependencies: ["FerryCore", "FerryLink", "MTPKit", "LinkCore"], linkerSettings: [.linkedFramework("AppKit")]),
         // App executable (bundled into Ferry.app by scripts/bundle.sh).
