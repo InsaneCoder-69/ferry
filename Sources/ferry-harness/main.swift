@@ -956,6 +956,7 @@ macSetupTests()       // 12-13 P5.1 the Mac's setup in one ordered list (MacSetu
 heldBackTests()       // 12-13 P1.6: requests wait out the battery flip gap (HeldBackTests.swift; timeline as BatteryGapTest)
 quarantineTests()     // plan step 5: received files carry a browser-style quarantine mark (QuarantineTests.swift)
 nowPlayingTests(); nowPlayingWildNumbers(); nowPlayingMenuTests()   // media controls, same vectors as the phone (NowPlayingTests.swift)
+adbInstallTests()   // first install of the phone app over the cable with adb (AdbInstallTests.swift)
 relayWakeTests()      // P3.8 12-13: wake pushes stay on the project relay when rooms move (RelayWakeTests.swift)
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

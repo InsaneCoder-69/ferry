@@ -84,6 +84,8 @@ curl -fsSL https://raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.s
 
 **Phone:** download **Ferry.apk** from the [latest release](https://github.com/InsaneCoder-69/ferry/releases/latest) and open it on the phone (Android 13 or newer). After that the Mac keeps the phone app up to date by itself. Phones without Google services: take **Ferry-no-google.apk** instead.
 
+Or install it **over the cable from your Mac** (Ferry's menu → More → Install Phone App over Cable…), or with Obtainium. The cable avoids Play Protect's sideloading block in countries where it applies. All three ways: [docs/INSTALL-ANDROID.md](docs/INSTALL-ANDROID.md).
+
 What Android shows when you install an app from a file, so nothing comes as a surprise:
 
 - **"Install unknown apps."** Android asks once to let your browser or Files app install an app. This is Android's normal rule for any app that isn't from a store.

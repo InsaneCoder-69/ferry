@@ -434,7 +434,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     private func usbTick() {
         if doorClosed { return }
-        guard usbLinkOn, hasPairedPhone, !sleeping, !usbBusy, Date() > usbNextTry else { return }
+        guard usbLinkOn, hasPairedPhone, !sleeping, !usbBusy, !adbInstaller.busy, Date() > usbNextTry else { return }   // adb: leave the phone alone
         // Test switch on (a second, Wi-Fi-only test phone): leave the cable and whatever phone is on it completely alone.
         if soloActive { return }
         // The phone is turning USB tethering on (its USB re-enumerates, briefly in other modes): switching the cable
@@ -2131,6 +2131,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         sendOrBle(["t": "ring"])
     }
 
+    /// First install of the phone app over the cable (AdbInstaller.swift).
+    let adbInstaller = AdbInstaller()
+    @objc func installOverCable() { adbInstaller.start(apk: Bundle.main.resourceURL?.appendingPathComponent("Ferry.apk")) }
+
     /// Media controls (PhoneMedia.swift): what plays on the phone, and the menu's buttons for it.
     lazy var phoneMedia: PhoneMedia = {
         let p = PhoneMedia()
@@ -3717,6 +3721,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         rp.toolTip = "Shows the phone's newest photos. Click one to bring it to this Mac."
         m.addItem(rp)
         let p = NSMenuItem(title: "Pair New Phone…", action: #selector(pair), keyEquivalent: ""); p.target = self; m.addItem(p)
+        let ai = NSMenuItem(title: "Install Phone App over Cable…", action: #selector(installOverCable), keyEquivalent: ""); ai.target = self
+        ai.toolTip = "Puts Ferry on an Android phone plugged into this Mac, with USB debugging on, using adb (Google's free platform tools)."
+        m.addItem(ai)
         m.addItem(family.menuItem())
         // 12-13 UX pass: actions above, on/off settings below under a heading, so neither hides in the other.
         m.addItem(.separator())
