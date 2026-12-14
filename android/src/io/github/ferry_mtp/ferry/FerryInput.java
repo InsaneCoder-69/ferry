@@ -840,19 +840,67 @@ public class FerryInput extends AccessibilityService {
                 log("update: closed " + root.getPackageName() + "'s Installed screen: " + ok);
                 return;
             }
-            // Stay armed: one prompt can lead to another (Update → the scan's "Continue installation"). The window ends
-            // by itself, and the install replaces this process anyway.
-            for (String t : new String[]{"Update", "Install", "Update anyway", "Continue installation", "Install anyway", "Continue"}) {
-                AccessibilityNodeInfo b = key(root, t);
+            // Stay armed: one prompt can lead to another. The window ends by itself, and the install replaces this
+            // process anyway. Only a plain "Update"/"Install" on Android's own installer is pressed (InstallPrompt):
+            // never past Play Protect or a maker's security scan; the person gets a notification and decides.
+            java.util.List<String> texts = new java.util.ArrayList<>(), buttons = new java.util.ArrayList<>();
+            screenTexts(root, texts, buttons, 0);
+            String pkg = String.valueOf(root.getPackageName());
+            InstallPrompt.Decision d = InstallPrompt.decide(InstallPrompt.androidInstaller(pkg), texts, buttons);
+            if (d.action == InstallPrompt.Action.WARN) {
+                if (!installWarned) {
+                    installWarned = true;
+                    log("update: " + pkg + " shows a warning or security scan; left to the person");
+                    installNeedsYou(this, pkg);
+                }
+                return;
+            }
+            if (d.action == InstallPrompt.Action.PRESS) {
+                AccessibilityNodeInfo b = key(root, d.button);
                 if (b != null && b.isEnabled()) {
                     boolean ok = selfClick(b);
-                    log("update: pressed \"" + t + "\" on " + root.getPackageName() + ": " + ok);
+                    log("update: pressed \"" + d.button + "\" on " + pkg + ": " + ok);
                     if (!ok) h.postDelayed(install, 600);
                     return;
                 }
             }
             h.postDelayed(install, 700);   // the scan screen's buttons appear when the scan finishes
         }
+    }
+
+    /** One warning notification per update attempt (reset when the Mac sends the next update). */
+    static volatile boolean installWarned;
+
+    /** Every text and content description on a window (up to 400 nodes); buttons gets the clickable ones' texts. */
+    private static void screenTexts(AccessibilityNodeInfo n, java.util.List<String> texts, java.util.List<String> buttons, int depth) {
+        if (n == null || depth > 30 || texts.size() > 400) return;
+        CharSequence x = n.getText(), d = n.getContentDescription();
+        if (x != null) texts.add(x.toString());
+        if (d != null) texts.add(d.toString());
+        if (n.isClickable() && n.isEnabled()) {
+            if (x != null) buttons.add(x.toString().trim());
+            else if (d != null) buttons.add(d.toString().trim());
+        }
+        for (int i = 0; i < n.getChildCount(); i++) screenTexts(n.getChild(i), texts, buttons, depth + 1);
+    }
+
+    /** Play Protect or a maker's scan stopped Ferry's update: the person decides, on the phone. */
+    static void installNeedsYou(android.content.Context c, String pkg) {
+        try {
+            android.app.PendingIntent open = android.app.PendingIntent.getActivity(c, 117,
+                    new android.content.Intent(c, MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                    android.app.PendingIntent.FLAG_IMMUTABLE);
+            c.getSystemService(android.app.NotificationManager.class).notify(117, new android.app.Notification.Builder(c, LinkService.CH_EVENTS)
+                    .setSmallIcon(android.R.drawable.stat_sys_warning)
+                    .setContentTitle("Ferry's update needs you")
+                    .setStyle(new android.app.Notification.BigTextStyle().bigText("Your phone is showing a security warning about "
+                            + "Ferry's update. Ferry doesn't answer these for you. Read it on the screen and choose: install it, "
+                            + "or cancel and keep the version you have."))
+                    .setContentText("Your phone shows a security warning. Ferry doesn't answer it for you.")
+                    .setContentIntent(open).setAutoCancel(true).build());
+        } catch (Exception e) { log("update: couldn't show the notification: " + e); }
+        LinkService s = LinkService.instance;
+        if (s != null) s.send(LinkService.json("update_result").put2("ok", false).put2("status", -2).put2("warning", true));
     }
 
     static volatile long expectBatteryUntil;

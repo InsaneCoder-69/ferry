@@ -1530,6 +1530,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 phoneNeedsReinstall = true
                 post(id: "reinstall", title: "Reinstall Ferry on \(phoneName) once",
                      body: "This Mac carries Ferry signed with the project's release key; the phone's copy has the old one, so Android can't update it. Uninstall Ferry on the phone, then install it again from this Mac. Pair once more after.")
+            } else if m["warning"] as? Bool == true {
+                // The phone showed Play Protect or its maker's security scan. Ferry doesn't press past those; the person does.
+                linkLog("phone app: update waits on a security warning on the phone; left to the person")
+                post(id: "update-warning", title: "Finish Ferry's update on \(phoneName)",
+                     body: "\(phoneName) is showing a security warning about Ferry's update. Ferry doesn't answer it for you: read it on the phone and choose there.")
             } else {
                 linkLog("phone app: update failed on the phone (status \(m["status"] as? Int ?? -1))")
             }

@@ -25,6 +25,7 @@ final class Updater {
 
     /** notFerry runs (on the main thread) when the APK is some other app: it is then an ordinary received file. */
     static void install(Context c, Uri apk, String name, Runnable notFerry) {
+        FerryInput.installWarned = false;           // a new update attempt: a warning gets its own notification
         new Thread(() -> {
             File tmp = new File(c.getCacheDir(), "update.apk");
             try {
