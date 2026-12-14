@@ -249,7 +249,14 @@ export class Room {
     const cls = new Uint8Array(msg)[0];
     const c = await this.count(1); // every incoming message is billed, even one we refuse
     const d = decide(cls, accountEstimate(c), c.frames);
-    if (d.action === "close") { ws.close(d.reason === BUSY_REASON ? BUSY_CODE : 1003, d.reason ?? ""); return; }
+    if (d.action === "close") {
+      if (d.reason !== BUSY_REASON) { ws.close(1003, d.reason ?? ""); return; }
+      // Bench 12-14: the room is done for today, so both sides are told. Closing only the sender left the other side
+      // showing a live link until its next keepalive (up to 5 minutes on the Mac) while the phone already said busy.
+      for (const s of this.ctx.getWebSockets()) { try { s.close(BUSY_CODE, BUSY_REASON); } catch { /* closed */ } }
+      console.log("relay: room closed for today (busy)");
+      return;
+    }
     if (d.action === "shed") {
       try { ws.send(`busy:${CLASS_NAMES[cls]}`); } catch { /* closed */ }
       console.log(`relay: ${msg.byteLength} B ${CLASS_NAMES[cls]} shed`);
