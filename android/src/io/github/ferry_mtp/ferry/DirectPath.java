@@ -280,9 +280,12 @@ final class DirectPath implements Closeable {
         sock.close();
     }
 
-    /** One datagram; false when it could not be sent (no route for that family, closed). */
+    /** One datagram; false when it could not be sent (no route for that family, closed). On an IPv4-only stack an
+     *  IPv6 address throws UnsupportedAddressTypeException, a RuntimeException rather than an IOException; it used to
+     *  escape and end the caller (a STUN loop, the punching thread), so a phone on an IPv4-only network lost the
+     *  direct path. Any failure to send one datagram is now just "not sent". */
     boolean send(byte[] d, InetSocketAddress to) {
-        try { sock.send(new DatagramPacket(d, d.length, to)); return true; } catch (IOException e) { return false; }
+        try { sock.send(new DatagramPacket(d, d.length, to)); return true; } catch (IOException | RuntimeException e) { return false; }
     }
 
     /**
