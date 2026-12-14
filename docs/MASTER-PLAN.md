@@ -200,9 +200,12 @@ This replaces every "paid upgrade" in 4.1. Nothing in this plan depends on money
    a source-built formula is possible later.
 5. **Android install: no fee; one-time setup only where Google enforces verification** (P6.3a). Google's verified
    account is the only thing money would buy; no waiver for open source, non-profits or India was found on Google's
-   FAQ or full-distribution pages (read 2026-12-11; the only waiver is for the 50-device limited account). At ₹0 the phone app stays unregistered: in countries where verification is enforced (Brazil,
-   Indonesia, Singapore, Thailand since 2026-09-30; worldwide in 2027; India not named), each new phone does Google's
-   "advanced flow" once. Elsewhere, install is as today. **This is the one place ₹0 costs quality**, and it conflicts
+   FAQ or full-distribution pages (read 2026-12-11; the only waiver is for the 50-device limited account). At ₹0 the phone app stays unregistered.
+   Correction (2026-12-14): since 2026-09-30 verification applies only to installs from 7 participating stores in
+   Brazil, Indonesia, Singapore and Thailand; Google's FAQ says direct sideloads are not covered "yet". From January
+   2027 it rolls out worldwide through those stores, then gradually to all install sources. Once it reaches
+   sideloading, each new phone does Google's "advanced flow" once, or installs over the cable with adb
+   (docs/INSTALL-ANDROID.md), which stays exempt. Elsewhere, install is as today. **This is the one place ₹0 costs quality**, and it conflicts
    with the rule "users never open Developer options". The owner asked for both ₹0 and no loss of quality; they
    collide only here. **Default chosen by Claude, the owner can overrule:** ₹0 wins, and the rule becomes "only once
    per phone, only where Google requires it, guided step by step by the Mac, and switched off again after".
@@ -966,8 +969,11 @@ needs P2 done; agents render screens with `ferry-shots` (never pop windows on th
   instructions; later, a project Homebrew tap with a source-built formula. Note: the latest public release is v1.0.0
   (2026-12-05, 550 KB), so the one-line install gives an old build until a new release is cut (P6.8).
 - **P6.3a Android developer verification (Google), at ₹0.** Since August 2026 Google requires apps installed outside
-  Play on certified Android phones to come from a verified developer: enforced in Brazil, Indonesia, Singapore and
-  Thailand from 2026-09-30, worldwide in 2027 (Android Developers guides; India not named). The verified account costs
+  Play on certified Android phones to come from a verified developer. Correction (2026-12-14): today this covers only
+  installs from 7 participating stores in Brazil, Indonesia, Singapore and Thailand (since 2026-09-30), not direct
+  sideloading; from January 2027 worldwide through those stores, then gradually all install sources (Google's FAQ).
+  Separately, Play Protect's enhanced fraud protection (India, Singapore and others) already blocks browser and
+  file-manager installs of apps asking for SMS, notification or Accessibility access; the cable install avoids both. The verified account costs
   $25 (no waiver for open source or India found on the FAQ or full-distribution pages, read 2026-12-11), so at ₹0 Ferry stays unregistered
   (4.2 rule 5). Google's FAQ, quoted facts:
   - Unregistered apps install and update only with the "advanced flow" on, or through ADB.
