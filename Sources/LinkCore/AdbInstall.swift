@@ -83,7 +83,9 @@ public enum AdbInstall {
         if o.contains("INSTALL_FAILED_USER_RESTRICTED") { return .blockedByPhone }
         if o.contains("INSTALL_FAILED_OLDER_SDK") || o.contains("INSTALL_FAILED_DEPRECATED_SDK_VERSION") { return .oldAndroid }
         if o.contains("INSTALL_FAILED_VERIFICATION_FAILURE") || o.contains("INSTALL_FAILED_ABORTED") { return .rejected }
-        if o.contains("device not found") || o.contains("device offline") || o.contains("no devices/emulators found") { return .lostPhone }
+        // adb says "adb: device 'SERIAL' not found" (current platform-tools) or "error: device not found" (older ones).
+        if o.contains("device not found") || (o.contains("device '") && o.contains("' not found")) || o.contains("device offline")
+            || o.contains("no devices/emulators found") { return .lostPhone }
         if exit == 0 && o.contains("Success") { return .installed }
         let last = o.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? "adb exited with \(exit)"
         return .failed(String(last.prefix(200)))

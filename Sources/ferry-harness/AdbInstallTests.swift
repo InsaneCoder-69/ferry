@@ -47,6 +47,8 @@ func adbInstallTests() {
         check(AdbInstall.outcome(exit: 1, output: "Failure [INSTALL_FAILED_OLDER_SDK: Requires newer sdk version #33 (current version is #30)]") == .oldAndroid, "old Android")
         check(AdbInstall.outcome(exit: 1, output: "Failure [INSTALL_FAILED_VERIFICATION_FAILURE]") == .rejected, "verifier")
         check(AdbInstall.outcome(exit: 1, output: "adb: device 'A' not found") == .lostPhone, "unplugged")
+        check(AdbInstall.outcome(exit: 1, output: "error: device not found") == .lostPhone, "unplugged (older adb)")
+        check(AdbInstall.outcome(exit: 1, output: "adb: device offline") == .lostPhone, "offline")
         check(AdbInstall.outcome(exit: 0, output: "Success but also INSTALL_FAILED_OLDER_SDK") == .oldAndroid, "a failure word wins over Success")
         check(AdbInstall.outcome(exit: 1, output: "Success") == .failed("Success"), "Success with a failing exit isn't success")
         check(AdbInstall.outcome(exit: 2, output: "") == .failed("adb exited with 2"), "empty output")
