@@ -87,10 +87,11 @@ public struct FrameCipher {
         guard body.count >= 28 else { throw LinkError.bad("short frame") }
         let n = body.prefix(12)
         guard n == Self.nonce(counter) else { throw LinkError.bad("nonce out of order") }
-        counter += 1
         let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: n),
                                         ciphertext: body.dropFirst(12).dropLast(16), tag: body.suffix(16))
-        return try AES.GCM.open(box, using: key)
+        let d = try AES.GCM.open(box, using: key)
+        counter += 1    // only once the frame proved genuine: a forged one with this number must not use it up
+        return d
     }
 }
 

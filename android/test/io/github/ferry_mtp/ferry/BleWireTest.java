@@ -56,6 +56,13 @@ public final class BleWireTest {
         m.open(f1); m.open(f2);
         BleWire.Session other = new BleWire.Session(lt, ps, new byte[16], true);
         check(throwsOn(() -> other.open(f0)), "other connection rejected");
+        // Bench 12-14: a frame that fails to open (forged, another connection's, tampered) must not use up the counter:
+        // the real frame with that number still opens after it.
+        BleWire.Session p5 = new BleWire.Session(lt, ps, ms, false), m5 = new BleWire.Session(lt, ps, ms, true);
+        byte[] real = p5.seal(utf8("{\"t\":\"clip\"}")), forged = real.clone(); forged[forged.length - 1] ^= 1;
+        check(throwsOn(() -> m5.open(forged)), "forged frame rejected");
+        check(!throwsOn(() -> m5.open(real)), "the real frame still opens after a forged one with its number");
+        check(throwsOn(() -> m5.open(f0)) && !throwsOn(() -> m5.open(p5.seal(utf8("{}")))), "another connection's frame changes nothing either");
         if (bad > 0) System.exit(1);
         System.out.println("BleWireTest: " + n + " checks passed (matches the Mac's vector)");
     }

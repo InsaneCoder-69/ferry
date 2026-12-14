@@ -518,6 +518,12 @@ test("BLE side channel: replays, gaps, other connections and tampering rejected"
     var m4 = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: true)
     var t = p4.seal(Data("{}".utf8))!; t[t.count - 1] ^= 1
     check((try? m4.open(t)) == nil, "tampered frame rejected")
+    // Bench 12-14: a frame that fails to open must not use up the counter: the real frame with that number still opens.
+    var pf = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: false)
+    var mf = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: true)
+    let real = pf.seal(Data("{}".utf8))!; var forged = real; forged[forged.count - 1] ^= 1
+    check((try? mf.open(forged)) == nil && (try? mf.open(real)) != nil, "a forged frame doesn't use up the real one's number")
+    check((try? mf.open(f0)) == nil && (try? mf.open(pf.seal(Data("{}".utf8))!)) != nil, "another connection's frame changes nothing")
     var p5 = BleSession(lt: bleLT, phoneSalt: blePhoneSalt, macSalt: bleMacSalt, isMac: false)
     let own = p5.seal(Data("{}".utf8))!
     check((try? p5.open(own)) == nil, "a reflected frame (own direction) rejected")

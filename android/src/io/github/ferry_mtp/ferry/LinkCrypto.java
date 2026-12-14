@@ -104,10 +104,11 @@ final class LinkCrypto {
             if (body.length < 28) throw new Exception("short frame");
             byte[] n = Arrays.copyOf(body, 12);
             if (!Arrays.equals(n, nonce(counter))) throw new Exception("nonce out of order");
-            counter++;
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, n));
-            return c.doFinal(body, 12, body.length - 12);
+            byte[] d = c.doFinal(body, 12, body.length - 12);
+            counter++;      // only once the frame proved genuine: a forged one with this number must not use it up
+            return d;
         }
     }
 }
