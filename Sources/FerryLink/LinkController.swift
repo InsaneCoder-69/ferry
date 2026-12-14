@@ -1722,6 +1722,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 let dest = uniqueDownload(final)
                 do { try FileManager.default.moveItem(at: f.1, to: dest); f.1 = dest }
                 catch { linkLog("file: could not name \(final) in Downloads: \(error)"); try? FileManager.default.removeItem(at: f.1); return }
+                QuarantineMark.mark(f.1)     // checked by macOS like a browser download (plan step 5)
             }
             linkLog("file received: \(f.1.lastPathComponent) (\(got) bytes)")
             if got > 8 << 20 { DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { Self.giveBackMemory() } }
@@ -2815,11 +2816,22 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         lastQuickShare = id
         let c = UNMutableNotificationContent()
         c.title = "\(from) wants to send you \(summary.contains(",") ? "files" : summary)"
-        c.body = (summary.contains(",") ? summary + "\n" : "") + "PIN \(pin): check it matches the phone. Click to accept."
+        c.body = (summary.contains(",") ? summary + "\n" : "") + "PIN \(pin): check it matches the other device. Click to review."
         c.categoryIdentifier = "QS"
         c.userInfo = ["qs": id]
         c.sound = .default
         center.add(UNNotificationRequest(identifier: "qs:" + id, content: c, trigger: nil))
+    }
+
+    /// The banner was clicked: ask in a box. Accept takes the files into Downloads; anything else declines.
+    func confirmQuickShare(_ id: String, title: String, body: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = body.replacingOccurrences(of: " Click to review.", with: "") + "\n\nAccept only if you know who is sending."
+        a.addButton(withTitle: "Accept")
+        a.addButton(withTitle: "Decline")
+        quickShare.respond(id, accept: a.runModal() == .alertFirstButtonReturn)
     }
 
     func quickShareDone(_ id: String, _ files: [URL], _ text: String?, _ error: String?) {
@@ -2838,6 +2850,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if isURL { c.userInfo = ["openURL": text] }
             center.add(UNNotificationRequest(identifier: "qstext", content: c, trigger: nil))
         }
+        files.forEach(QuarantineMark.mark)      // from any nearby device: checked by macOS like a browser download
         if !files.isEmpty {
             post(id: "file:" + files[0].path, title: files.count == 1 ? "Received with Quick Share" : "Received \(files.count) files with Quick Share",
                  body: files.map(\.lastPathComponent).joined(separator: ", "))
@@ -3749,9 +3762,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if r.actionIdentifier == "ANSWER" { session?.send(["t": "call_answer"]) }
             else if r.actionIdentifier == "DECLINE" { session?.send(["t": "call_decline"]) }
         } else if let qs = r.notification.request.content.userInfo["qs"] as? String {
-            // Clicking the banner itself counts as accepting, like AirDrop's banner.
-            let accept = r.actionIdentifier == "ACCEPT" || r.actionIdentifier == UNNotificationDefaultActionIdentifier
-            quickShare.respond(qs, accept: accept)
+            // Only the Accept button accepts. Clicking the banner opens a box with the sender, what they send and the
+            // PIN, so a click meant to read the banner never takes files from a stranger nearby.
+            if r.actionIdentifier == UNNotificationDefaultActionIdentifier {
+                let c = r.notification.request.content
+                DispatchQueue.main.async { self.confirmQuickShare(qs, title: c.title, body: c.body) }
+            } else {
+                quickShare.respond(qs, accept: r.actionIdentifier == "ACCEPT")
+            }
         } else if let j = r.notification.request.content.userInfo["join"] as? String {
             family.answer(j, action: r.actionIdentifier)
         } else if let url = r.notification.request.content.userInfo["openURL"] as? String, let u = URL(string: url) {
