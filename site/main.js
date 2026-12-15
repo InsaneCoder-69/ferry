@@ -459,13 +459,22 @@
     (function step(now) { const k = Math.min(1, (now - t1) / 1100), e = 1 - Math.pow(1 - k, 3);
       el.textContent = Math.round(to * e).toLocaleString(); if (k < 1) requestAnimationFrame(step); })(t1);
   }
-  const API = 'https://api.github.com/repos/InsaneCoder-69/ferry';
-  Promise.all([fetch(API + '/releases?per_page=100').then(r => r.ok ? r.json() : Promise.reject()), fetch(API).then(r => r.ok ? r.json() : Promise.reject())])
+  // Counts come from GitHub's public API, asked by the visitor's browser. GitHub allows 60 asks an hour per address,
+  // so the last answer is kept for 10 minutes, and if GitHub says no, the page shows the last number it knew.
+  const API = 'https://api.github.com/repos/InsaneCoder-69/ferry', KEY = 'ferry-counts';
+  const showCounts = (c, animate) => {
+    document.querySelectorAll('[data-downloads]').forEach(el => animate ? countUp(el, c.n) : el.textContent = c.n.toLocaleString());
+    document.querySelectorAll('[data-stars]').forEach(el => el.textContent = c.stars.toLocaleString());
+  };
+  let saved = null; try { saved = JSON.parse(localStorage.getItem(KEY)); } catch {}
+  const known = saved || { n: +document.body.dataset.knownDownloads || 0, stars: +document.body.dataset.knownStars || 0 };
+  if (saved && Date.now() - saved.t < 10 * 60e3) showCounts(saved, true);
+  else Promise.all([fetch(API + '/releases?per_page=100').then(r => r.ok ? r.json() : Promise.reject()), fetch(API).then(r => r.ok ? r.json() : Promise.reject())])
     .then(([rel, repo]) => {
-      const n = rel.flatMap(r => r.assets).filter(a => /\.(zip|apk)$/.test(a.name)).reduce((s, a) => s + a.download_count, 0);
-      document.querySelectorAll('[data-downloads]').forEach(el => countUp(el, n));
-      document.querySelectorAll('[data-stars]').forEach(el => el.textContent = repo.stargazers_count.toLocaleString());
-    }).catch(() => {});
+      const c = { n: rel.flatMap(r => r.assets).filter(a => /\.(zip|apk)$/.test(a.name)).reduce((s, a) => s + a.download_count, 0), stars: repo.stargazers_count, t: Date.now() };
+      try { localStorage.setItem(KEY, JSON.stringify(c)); } catch {}
+      showCounts(c, true);
+    }).catch(() => { if (known.n) showCounts(known, false); });
   document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(b.dataset.copy); const c = b.querySelector('.c'); c.textContent = 'Copied'; setTimeout(() => c.textContent = 'Copy', 1600); } catch {}
   }));
