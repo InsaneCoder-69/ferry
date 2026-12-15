@@ -1,28 +1,89 @@
 name: CI
 
+# 12-15: every push runs two jobs at once (about 1 min warm, 5 min 21 s before): the Mac's tests on a cached debug build
+# and the phone's build + host tests. The release build, its size gate and the two long Linux jobs run nightly, by hand,
+# and (release build) in scripts/release.sh, which refuses an app over 5 MB. Docs-only commits run nothing.
 on:
   push:
-    branches: [main, feature/continuity-link, ferry-improvements]
+    branches: [main, feature/continuity-link]
+    paths-ignore: ['**.md', 'docs/**', 'llms.txt', 'LICENSE', 'kit/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'llms.txt', 'LICENSE', 'kit/**']
   # Run by hand from the Actions tab (a fork's tests are free on GitHub's hosted runners, macOS included).
   workflow_dispatch:
+  schedule:
+    - cron: '30 21 * * *'      # 03:00 IST: release build + size gate, link bench, emulator
   # SECURITY.md fix 6 / P6.8: every APK attached to a release is checked; a debug-signed one fails the run.
   release:
     types: [published, edited]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build-and-test:
-    if: github.event_name != 'release'
+  # The Mac: debug build of what the tests and the app need (cached; scripts/ci-mtimes.sh keeps unchanged files from
+  # recompiling after a fresh checkout), then the engine self-test and ferry-harness in 6 shards at once.
+  mac:
+    if: github.event_name != 'release' && github.event_name != 'schedule'
     runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - name: Build
-        run: swift build -c release
-      - name: Engine tests (simulated phone)
-        run: swift run -c release mtpkit-selftest
-      - name: App logic tests (simulated phone)
-        run: swift run -c release ferry-harness
-      - name: Bundle the app
+      - uses: actions/cache@v4
+        with:
+          path: .build
+          key: mac-debug-${{ hashFiles('Package.swift') }}-${{ github.sha }}
+          restore-keys: mac-debug-${{ hashFiles('Package.swift') }}-
+      - name: Unchanged files keep their old times (only changed ones compile)
+        run: scripts/ci-mtimes.sh restore
+      - name: Build (tests, the app and its helper; debug)
+        run: |
+          for p in ferry-harness mtpkit-selftest Ferry ferry-netd; do swift build --product "$p" 2> >(grep -v "has been deprecated" >&2); done
+      - name: Tests (engine self-test; app logic against the simulated phone, 6 shards at once)
+        run: scripts/ci-tests.sh "$(swift build --show-bin-path)" 6
+      - name: Remember file times for the next run's cache
+        if: success()
+        run: scripts/ci-mtimes.sh save
+
+  # MASTER-PLAN P6.5: the phone app builds with the bare SDK tools and its host tests (the Mac's test vectors) run.
+  # CI has no Firebase libraries (android/libs/fcm), so this is the F-Droid build: the same code the default build
+  # compiles without them (it used to be built twice here), checked for Google classes.
+  phone:
+    if: github.event_name != 'release' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK platform 36 and build-tools 36.0.0
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+      - name: Phone build + host tests, no Google classes (P3.9)
+        run: FERRY_FLAVOR=fdroid android/build.sh && android/push/check-fdroid.sh
+      - name: Relay logic tests (free-tier shedding, held frames, phone wake)
+        run: node relay/test/load.mjs && node relay/test/held.mjs && node relay/test/wake.mjs
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Ferry-fdroid.apk
+          path: android/build/Ferry-fdroid.apk
+
+  # Nightly and by hand: the release build of the Mac app with the phone app inside, and the 5 MB gate.
+  release-build:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK platform 36 and build-tools 36.0.0
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+      - name: Bundle the app (release build, phone app inside)
         run: scripts/bundle.sh
       - name: Size gate (the app must stay under 5 MB)
         run: |
@@ -34,33 +95,11 @@ jobs:
           name: Ferry.app
           path: build/Ferry.app
 
-  # MASTER-PLAN P6.5: the phone app builds with the bare SDK tools and its host tests (the Mac's test vectors) run.
-  phone:
-    if: github.event_name != 'release'
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Android SDK platform 36 and build-tools 36.0.0
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
-      - name: Phone build + host tests
-        run: android/build.sh
-      - name: F-Droid build (P3.9) + no Google classes
-        run: FERRY_FLAVOR=fdroid android/build.sh && android/push/check-fdroid.sh
-      - name: Relay logic tests (free-tier shedding, held frames, phone wake)
-        run: node relay/test/load.mjs && node relay/test/held.mjs && node relay/test/wake.mjs
-      - uses: actions/upload-artifact@v5
-        with:
-          name: Ferry.apk
-          path: android/build/Ferry.apk
-
   # The Mac's link code (LinkCore, built for Linux) against the phone's link code (android/src), over Wi-Fi, the relay,
   # the cable and the Bluetooth side channel, plus switching between them: tools/linkbench/README.md.
+  # Nightly and by hand only (12-15): it builds Swift in a container and runs every link in network namespaces.
   link-bench:
-    if: github.event_name != 'release'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -86,8 +125,9 @@ jobs:
 
   # The phone app on an Android emulator (Linux runners have KVM; macOS runners can't run one), used like a person
   # first uses it, then 1500 random taps: android/ci/emulator-smoke.sh.
+  # Nightly and by hand only (12-15): an emulator boot plus 1500 taps.
   android-emulator:
-    if: github.event_name != 'release'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:

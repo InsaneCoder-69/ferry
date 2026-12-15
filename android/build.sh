@@ -100,6 +100,8 @@ DS_STAMP=build/.directstream-pass
 if [ "${FERRY_QUICK:-}" = 1 ] && [ -f "$DS_STAMP" ] && [ -z "$(find src/io/github/ferry_mtp/ferry/Direct*.java src/io/github/ferry_mtp/ferry/Relay*.java src/io/github/ferry_mtp/ferry/Link.java test/io/github/ferry_mtp/ferry/Direct*.java -newer "$DS_STAMP" 2>/dev/null | head -1)" ]; then
   TESTS="${TESTS/DirectStreamTest/}"; echo "DirectStreamTest: unchanged since it last passed; skipped"
 fi
+# FERRY_NO_TESTS=1 (CI's second flavour only): the host tests already ran on the first build of the same sources.
+[ "${FERRY_NO_TESTS:-}" = 1 ] && { TESTS=""; echo "host tests: skipped (FERRY_NO_TESTS, they ran on the other flavour)"; }
 mkdir -p "$W/testout"; pids=""
 for t in $TESTS; do java -cp "$T" "io.github.ferry_mtp.ferry.$t" > "$W/testout/$t.txt" 2>&1 & pids="$pids $!"; done
 fail=0; for p in $pids; do wait "$p" || fail=1; done

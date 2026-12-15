@@ -72,9 +72,22 @@ let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ferry-h
 try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
 
 func check(_ cond: Bool, _ what: String, line: Int = #line) {
+    // In shards, a check outside any test (top-level) runs in every shard: it counts in shard 0 only.
+    if !inTest, let (i, _) = harnessShard, i != 0 { return }
     if cond { passed += 1 } else { failed += 1; print("  FAIL line \(line): \(what)") }
 }
+var inTest = false
+/// CI runs the harness as several processes at once (12-15; the tests mostly wait on real time, not the CPU):
+/// FERRY_HARNESS_SHARD=i/n runs every n-th test from the i-th (0-based). Unset: everything, in order, as before.
+let harnessShard: (Int, Int)? = {
+    let p = (ProcessInfo.processInfo.environment["FERRY_HARNESS_SHARD"] ?? "").split(separator: "/").compactMap { Int($0) }
+    return p.count == 2 && p[1] > 1 && (0..<p[1]).contains(p[0]) ? (p[0], p[1]) : nil
+}()
+var testIndex = 0
 func test(_ name: String, _ body: () throws -> Void) {
+    defer { testIndex += 1 }
+    if let (i, n) = harnessShard, testIndex % n != i { return }
+    inTest = true; defer { inTest = false }
     let before = failed
     do { try body() } catch { failed += 1; print("  FAIL: threw \(error)") }
     print("\(failed == before ? "ok  " : "FAIL") \(name)")
@@ -390,16 +403,25 @@ test("quitting mid-copy closes cleanly") {
 
 test("quit requested from a main-queue block still finishes (AppKit's terminateLater)") {
     let (c, p) = ready()
-    var replied = false, finished = false
+    var replied = false, finished = false, inLoop = false
+    // AppKit adds its modal mode to the common modes, so main-queue blocks run in it. A bare harness has no NSApplication:
+    // add it the same way, or the reply can't arrive in the loop (until 12-15 this test waited out its 5 s and then
+    // checked the reply that came afterwards, so it passed without testing this).
+    CFRunLoopAddCommonMode(CFRunLoopGetMain(), CFRunLoopMode("NSModalPanelRunLoopMode" as CFString))
+    // AppKit's modal loop always has event sources; an empty mode returns at once without running blocks.
+    let keepAlive = Timer(timeInterval: 0.05, repeats: true) { _ in }
+    RunLoop.main.add(keepAlive, forMode: RunLoop.Mode("NSModalPanelRunLoopMode"))
+    defer { keepAlive.invalidate() }
     DispatchQueue.main.async {
         // Like NSApp.terminate inside a DispatchQueue.main block: wait for the reply in a nested run loop.
         c.shutdown { replied = true }
         let end = Date().addingTimeInterval(5)
         while !replied && Date() < end { _ = RunLoop.main.run(mode: RunLoop.Mode("NSModalPanelRunLoopMode"), before: Date().addingTimeInterval(0.05)) }
+        inLoop = replied
         finished = true
     }
     _ = wait { finished }
-    check(replied, "shutdown reply arrives inside the nested run loop")
+    check(inLoop, "shutdown reply arrives inside the nested run loop")
     check(!p.phone.sessionOpen, "session closed")
 }
 

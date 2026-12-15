@@ -111,8 +111,6 @@ final class Shots: NSObject, NSApplicationDelegate {
         print("wrote \(name)")
     }
 
-    func isState(_ c: PhoneController, _ f: (PhoneState) -> Bool) -> Bool { f(c.state) }
-
     // MARK: states
 
     func searching() {

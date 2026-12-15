@@ -762,27 +762,6 @@ public class LinkService extends Service implements Link.Listener {
         }
     }
 
-    /** The id of a Mac of this phone's devices named like that Bonjour service (not the current one), else null. */
-    private String familyMac(String serviceName) {
-        Keyring k = keyring(this);
-        if (k == null) return null;
-        String cur = prefs(this).getString("macId", "");
-        for (Keyring.Member m : k.list().live())
-            if (m.kind.equals("mac") && m.name.equals(serviceName) && !m.id.equals(cur) && !k.secretsFor(m.id).isEmpty()) return m.id;
-        return null;
-    }
-
-    /** Makes that Mac of the devices this phone's Mac (its own isn't answering). False if it isn't one. */
-    private boolean switchMac(String serviceName) {
-        String id = familyMac(serviceName);
-        Keyring k = keyring(this);
-        byte[] s = id == null || k == null ? null : k.homeSecret(id);
-        if (s == null) return false;
-        FerryInput.log("keyring: " + prefs(this).getString("macName", "this phone's Mac") + " isn't answering; using " + serviceName + " instead");
-        prefs(this).edit().putString("lt", Base64.encodeToString(s, Base64.NO_WRAP)).putString("macId", id).putString("macName", serviceName).apply();
-        return true;
-    }
-
     /** Brings the link back whenever Android revives Ferry's process (after a force-stop, a crash or memory pressure). */
     // ---------------------------------------------------------------- P3.4: far apart through the relay
     /** Next relay try (elapsedRealtime) and the wait after it: 30 s doubling to 30 min while the Mac stays away (it

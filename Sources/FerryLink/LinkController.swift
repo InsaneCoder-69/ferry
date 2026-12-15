@@ -746,7 +746,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     @objc func askPhoneBattery() { session?.send(["t": "battery_setup"]) }
     /// P1.6: the phone was allowed to run in the background once and is "optimised" now.
     var phoneBatteryFlipped = false { didSet { if oldValue != phoneBatteryFlipped { rebuildMenu() } } }
-    @objc func askPhoneFiles() { askFilesPermission() }
 
     /// The cable session ended without opening (phone app not answering): back off a little each time.
     private func usbFailed() {

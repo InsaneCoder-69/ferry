@@ -119,34 +119,44 @@ public class DirectStreamTest {
         // A hang is a close never heard. The bound is generous on purpose: the close is resent ~18 times over 1.5 s and the
         // receiver's socket keeps every copy queued, so a slow answer only means a starved receive thread (12-13: one
         // "hang" at 3 s with two test runs under full CPU load). Slow ones are counted and printed, not failed.
+        // 50 at a time (12-15; one by one until then): the same 300 independent closes, each its own pair and seed.
         int hangs = 0, acked = 0, slow = 0; long slowest = 0;
-        for (int i = 0; i < 300; i++) {
-            DirectStream[] c = pair(new DirectStream.Shim(0.1, 0, 0, 1000 + i));
+        for (int batch = 0; batch < 6; batch++) {
+            DirectStream[][] cs = new DirectStream[50][];
+            for (int j = 0; j < 50; j++) cs[j] = pair(new DirectStream.Shim(0.1, 0, 0, 1000 + batch * 50 + j));
             long c0 = System.nanoTime();
-            c[0].close();
-            if (!waitFor(15000, c[1]::isDead)) hangs++;
-            long ms = (System.nanoTime() - c0) / 1_000_000; slowest = Math.max(slowest, ms); if (ms > 3000) slow++;
-            waitFor(2000, () -> !c[0].closeState().equals("waiting"));
-            if (c[0].closeState().equals("acked")) acked++;
-            c[1].close();
+            for (DirectStream[] c : cs) c[0].close();
+            for (DirectStream[] c : cs) {
+                if (!waitFor(15000, c[1]::isDead)) hangs++;
+                long ms = (System.nanoTime() - c0) / 1_000_000; slowest = Math.max(slowest, ms); if (ms > 3000) slow++;
+            }
+            for (DirectStream[] c : cs) {
+                waitFor(2000, () -> !c[0].closeState().equals("waiting"));
+                if (c[0].closeState().equals("acked")) acked++;
+                c[1].close();
+            }
         }
         check(hangs == 0, "every close heard by the other side (" + hangs + " hangs of 300)");
         System.out.println("     DirectStreamTest: closes heard, slowest " + slowest + " ms, " + slow + " over 3 s (load)");
         check(acked >= 297, "the closer saw the ack " + acked + " times of 300");
         // Twin of the Mac's: a close while a full window is in flight at 10 % loss is heard within 3 s.
+        // The 5 runs go at once (12-15), each its own pair and seed.
         int midHeard = 0;
+        DirectStream[][] mids = new DirectStream[5][];
         for (int i = 0; i < 5; i++) {
             DirectStream[] c = pair(new DirectStream.Shim(0.1, 0, 0, 4400 + i, 20));
+            mids[i] = c;
             final DirectStream cm = c[0], cp = c[1];
             Thread w = new Thread(() -> { try { byte[] b = new byte[64 << 10]; for (int kk = 0; kk < 64; kk++) cm.socket().getOutputStream().write(b); } catch (Exception e) { } });
             w.setDaemon(true); w.start();
             Thread r = new Thread(() -> { try { byte[] b = new byte[65536]; java.io.InputStream in = cp.socket().getInputStream(); while (in.read(b) >= 0) { } } catch (Exception e) { } });
             r.setDaemon(true); r.start();
-            Thread.sleep(300);
-            cm.close();
-            if (waitFor(3000, cp::isDead)) midHeard++;
-            cp.close();
         }
+        Thread.sleep(300);
+        for (DirectStream[] c : mids) c[0].close();
+        long m0 = System.nanoTime();
+        for (DirectStream[] c : mids) if (waitFor(Math.max(1, 3000 - (System.nanoTime() - m0) / 1_000_000), c[1]::isDead)) midHeard++;
+        for (DirectStream[] c : mids) c[1].close();
         check(midHeard == 5, "a close mid-transfer at 10 % loss heard within 3 s (" + midHeard + " of 5)");
         // An older peer that never acks: the closer gives up quietly after about 1.5 s.
         DirectStream[] old = pair(null);
@@ -169,7 +179,7 @@ public class DirectStreamTest {
         try { in.readInt(); } catch (SocketTimeoutException e) { timedOut = true; }
         check(timedOut, "nothing before flush(): the read times out");
         o.flush();
-        phs.setSoTimeout(3000);
+        phs.setSoTimeout(10_000);   // a failure bound only (a pass takes ms): 3 s timed out once with 30 test JVMs at once (12-15)
         int len = in.readInt(); byte[] b5 = new byte[len]; in.readFully(b5);
         check(len == 5 && Arrays.equals(b5, hello), "one frame after flush()");
         byte[] big = rnd(8 << 20, 9);
@@ -252,11 +262,11 @@ public class DirectStreamTest {
         if (phone.get() == null) return;
         Socket ps2 = phone.get().socket(), ms2 = mac.socket();
         ps2.getOutputStream().write(ascii("hello mac")); ps2.getOutputStream().flush();
-        ms2.setSoTimeout(3000);
+        ms2.setSoTimeout(10_000);
         byte[] nine = new byte[9]; new DataInputStream(ms2.getInputStream()).readFully(nine);
         check(new String(nine, StandardCharsets.UTF_8).equals("hello mac"), "the phone's first bytes reach the Mac (no Mac address needed before)");
         ms2.getOutputStream().write(ascii("hi")); ms2.getOutputStream().flush();
-        ps2.setSoTimeout(3000);
+        ps2.setSoTimeout(10_000);
         byte[] two = new byte[2]; new DataInputStream(ps2.getInputStream()).readFully(two);
         check(new String(two, StandardCharsets.UTF_8).equals("hi"), "and the Mac answers on the address they came from");
         phone.get().close(); mac.close();
@@ -411,7 +421,7 @@ public class DirectStreamTest {
         DirectStream.Shim[] shims = {new DirectStream.Shim(0, 0, 0, 4300, 20), new DirectStream.Shim(0.01, 0, 0, 4301, 20), new DirectStream.Shim(0, 0.02, 150, 4302, 20)};
         for (int k = 0; k < 3; k++) {
             DirectStream[] v = pair(shims[k]);
-            long[] r = screen(v[1], v[0], 5000);
+            long[] r = screen(v[1], v[0], 2000);      // 84 frames (5 s until 12-15): the same median, p95 and drop bars
             String what = String.format("Phone Screen 42 fps, about 5 Mbit/s, 20 ms each way, %s: frame age %d ms median, %d ms p95 (%d of %d frames dropped)",
                     names[k], r[0], r[1], r[3], r[2]);
             System.out.println("     DirectStreamTest: " + what);
@@ -435,7 +445,7 @@ public class DirectStreamTest {
         List<Long> ages = java.util.Collections.synchronizedList(new ArrayList<>());
         Thread rd = new Thread(() -> {
             try {
-                rx.socket().setSoTimeout(3000);
+                rx.socket().setSoTimeout(1000);       // the end of the run: 1 s of quiet (3 s until 12-15)
                 DataInputStream in = new DataInputStream(rx.socket().getInputStream());
                 while (true) { int n = in.readInt(); long t = in.readLong(); in.readFully(new byte[n - 8]); ages.add((System.nanoTime() - t) / 1_000_000); }
             } catch (Exception ignored) { }
@@ -459,7 +469,7 @@ public class DirectStreamTest {
             long left = t0 + slot * 1_000_000_000L / 42 - System.nanoTime();
             if (left > 0) Thread.sleep(left / 1_000_000, (int) (left % 1_000_000));
         }
-        rd.join(4000);
+        rd.join(2000);
         List<Long> v = new ArrayList<>(ages);
         java.util.Collections.sort(v);
         // Frames not made while paused count as not shown: the Mac sees made − dropped.
@@ -497,7 +507,7 @@ public class DirectStreamTest {
         rs.onNote = note::set;
         rs.onNoteRefused = () -> refused.set(true);
         rs.sendNote(ascii("answer"));
-        rs.setSoTimeout(3000);
+        rs.setSoTimeout(10_000);
         byte[] four = new byte[4];
         new DataInputStream(rs.getInputStream()).readFully(four);
         check(new String(four, StandardCharsets.UTF_8).equals("link"), "link bytes only in the stream");

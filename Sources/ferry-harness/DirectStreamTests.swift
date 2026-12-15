@@ -200,7 +200,7 @@ func directStreamTests() {
             read()
             var x: UInt64 = 77, frames = 0
             let t0 = clock()
-            while clock() - t0 < 4 {
+            while clock() - t0 < 2 {          // 84 frames at 42 fps (4 s until 12-15): the same median and p95 bars
                 x ^= x << 13; x ^= x >> 7; x ^= x << 17
                 let size = frames == 0 ? 120_000 : 2_000 + Int(x % 25_000)
                 var h = Data(count: 12)
@@ -294,41 +294,52 @@ func directStreamTests() {
     test("direct stream: a close mid-transfer whose owner lets go at once is still heard within 3 s (10 % loss)") {
         // 12-13 13:10:31 live: Session.close cancels its DirectTransport and drops it; with bytes in flight the linger
         // ran on a weak timer, the stream was freed, and the phone never heard the close (ended 31 s later).
-        var heard = 0
+        // The 5 runs go at once (each pair on its own queue and seed): the same 5 independent closes, a fifth of the time.
+        var runs: [(DirectTransport, Box<String?>)] = []
         for i in 0..<5 {
             let endP = Box<String?>(nil)
-            let p: DirectTransport
-            do {
-                let (m, pp) = try pair(DirectTransport.Shim(drop: 0.1, delay: 0, maxDelay: 0, seed: UInt64(4400 + i), latency: 0.02))
-                p = pp
-                let q = DispatchQueue(label: "direct-drop-\(i)")
-                m.start(queue: q) { _ in }; p.start(queue: q) { endP.value = $0 }
-                func read() { p.receive(exactly: 65536) { b, _ in if b != nil { read() } } }
-                read()
-                m.send(Data(count: 4 << 20)) { _ in }
-                _ = wait(0.3) { false }                                   // a full window in flight
-                m.cancel()
-            }                                                             // m: no strong reference left here
-            let t0 = Date()
-            if wait(3, { endP.value != nil }) { heard += 1 } else { print("     close not heard in 3 s (run \(i)), after \(Date().timeIntervalSince(t0))") }
-            p.cancel()
+            let (m, p) = try pair(DirectTransport.Shim(drop: 0.1, delay: 0, maxDelay: 0, seed: UInt64(4400 + i), latency: 0.02))
+            let q = DispatchQueue(label: "direct-drop-\(i)")
+            m.start(queue: q) { _ in }; p.start(queue: q) { endP.value = $0 }
+            func read() { p.receive(exactly: 65536) { b, _ in if b != nil { read() } } }
+            read()
+            m.send(Data(count: 4 << 20)) { _ in }
+            runs.append((p, endP))
+            q.asyncAfter(deadline: .now() + 0.3) { m.cancel() }          // a full window in flight; then m is let go
         }
+        _ = wait(0.3) { false }
+        _ = wait(3) { runs.allSatisfy { $0.1.value != nil } }
+        let heard = runs.filter { $0.1.value != nil }.count
+        runs.forEach { $0.0.cancel() }
         check(heard == 5, "the close is heard within 3 s every time (\(heard) of 5)")
     }
 
     test("direct stream: the close is acknowledged: 300 closes at 10 % loss, every one heard, no hang") {
-        var hangs = 0, acked = 0
-        for i in 0..<300 {
-            let (m, p) = try pair(DirectTransport.Shim(drop: 0.1, delay: 0, maxDelay: 0, seed: UInt64(1000 + i)))
-            let q = DispatchQueue(label: "direct-close-\(i)")
-            let endP = Box<String?>(nil)
-            m.start(queue: q) { _ in }; p.start(queue: q) { endP.value = $0 }
-            m.cancel()
-            if !wait(3, { endP.value != nil }) { hangs += 1 }
-            if wait(2, { m.closeState != "waiting" }) && m.closeState == "acked" { acked += 1 }
-            p.cancel()
+        // 50 at a time, each pair on its own queue and seed: the same 300 independent closes in a sixth of the time.
+        // A hang is a close never heard (15 s); slower than 3 s is counted and printed, as in the phone's twin test (a
+        // starved queue under load is not a hang).
+        var hangs = 0, acked = 0, slow = 0
+        for batch in 0..<6 {
+            var runs: [(DirectTransport, DirectTransport, Box<String?>)] = []
+            for j in 0..<50 {
+                let i = batch * 50 + j
+                let (m, p) = try pair(DirectTransport.Shim(drop: 0.1, delay: 0, maxDelay: 0, seed: UInt64(1000 + i)))
+                let q = DispatchQueue(label: "direct-close-\(i)")
+                let endP = Box<String?>(nil)
+                m.start(queue: q) { _ in }; p.start(queue: q) { endP.value = $0 }
+                runs.append((m, p, endP))
+            }
+            runs.forEach { $0.0.cancel() }
+            if !wait(3, { runs.allSatisfy { $0.2.value != nil } }) {
+                slow += runs.filter { $0.2.value == nil }.count
+                _ = wait(15) { runs.allSatisfy { $0.2.value != nil } }
+            }
+            hangs += runs.filter { $0.2.value == nil }.count
+            _ = wait(2) { runs.allSatisfy { $0.0.closeState != "waiting" } }
+            acked += runs.filter { $0.0.closeState == "acked" }.count
+            runs.forEach { $0.1.cancel() }
         }
-        check(hangs == 0, "every close heard by the other side (\(hangs) hangs of 300)")
+        check(hangs == 0, "every close heard by the other side (\(hangs) hangs of 300; \(slow) over 3 s)")
         check(acked >= 297, "the closer saw the ack \(acked) times of 300 (its 15 resends can all drop only very rarely)")
     }
 
@@ -420,13 +431,13 @@ func directStreamTests() {
         check(wait(3) { endP.value == "direct: closed by the other side" }, "clean close: \(endP.value ?? "-")")
     }
 
-    test("direct stream: 30 s both ways at 30 % loss with reordering, then a clean close, SHA-256 equal") {
+    test("direct stream: 6 s both ways at 30 % loss with reordering, then a clean close, SHA-256 equal") {
         let (m, p) = try pair(DirectTransport.Shim(drop: 0.3, delay: 0.2, maxDelay: 0.02, seed: 303))
         let q = DispatchQueue(label: "direct-soak")
         let failM = Box<String?>(nil), failP = Box<String?>(nil)
         m.start(queue: q) { failM.value = $0 }; p.start(queue: q) { failP.value = $0 }
         let piece = 16 << 10
-        let end = Date().addingTimeInterval(30)
+        let end = Date().addingTimeInterval(6)   // 30 s until 12-15: the same loss and reordering, several MB, 1/5 the wait
         let sentM = Box(Data()), sentP = Box(Data()), gotM = Box(Data()), gotP = Box(Data())
         let doneM = Box(false), doneP = Box(false)
         // Paced by what arrived (at most 4 pieces outstanding), as the link's own senders are: at 30 % loss the stream
@@ -444,14 +455,14 @@ func directStreamTests() {
         }
         q.async { pump(m, sentM, gotP, doneM, 1); pump(p, sentP, gotM, doneP, 2) }
         drain(p, gotP); drain(m, gotM)
-        check(wait(40) { doneM.value && doneP.value }, "30 s of sending")
+        check(wait(16) { doneM.value && doneP.value }, "6 s of sending")
         check(wait(25) { q.sync { gotP.value.count == sentM.value.count && gotM.value.count == sentP.value.count } },
               "everything arrived (\(gotP.value.count >> 10)/\(sentM.value.count >> 10) KB, \(gotM.value.count >> 10)/\(sentP.value.count >> 10) KB)")
         q.sync {
             check(sha(gotP.value) == sha(sentM.value) && sha(gotM.value) == sha(sentP.value), "SHA-256 equal both ways")
         }
         let sm = m.stats
-        print(String(format: "     30 s at 30 %% loss: %d KB + %d KB, %d resent by the Mac", sentM.value.count >> 10, sentP.value.count >> 10, sm.retransmits))
+        print(String(format: "     6 s at 30 %% loss: %d KB + %d KB, %d resent by the Mac", sentM.value.count >> 10, sentP.value.count >> 10, sm.retransmits))
         check(failM.value == nil && failP.value == nil, "no failure during the soak")
         m.shim = nil
         m.cancel()

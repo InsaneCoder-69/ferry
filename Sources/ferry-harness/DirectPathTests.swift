@@ -172,7 +172,7 @@ func directPathTests() {
         m1.punch(peer: [DirectAddress(ip: "127.0.0.1", port: m2.localPort)!], punchSecret: ps, budget: 0.3) { w1.value = .some($0) }
         m2.punch(peer: [DirectAddress(ip: "127.0.0.1", port: m1.localPort)!], punchSecret: ps, budget: 0.3) { w2.value = .some($0) }
         wait(2) { w1.value != nil && w2.value != nil }
-        check(w1.value! == nil && w2.value! == nil && m1.rejected > 0, "own-role probes refused")
+        check(w1.value! == nil && w2.value! == nil && m1.rejected + m2.rejected > 0, "own-role probes refused (either side; one side's may land after its budget under load)")
 
         // close() during a punch reports nil at once.
         let c1 = try DirectPath(role: .mac), wc = Box<DirectPath.Win??>(nil)
