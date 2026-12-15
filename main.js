@@ -305,8 +305,8 @@
 
     async screen() {
       caption('Your phone, in a Mac window.', 'Click the apps in the Mac window and the phone follows; tap the phone and the window follows. No USB debugging, no Developer options. Push the pointer off the Mac\'s right edge and it carries on onto the phone.', 'Go on, click an app.');
-      setLink('wifi'); $('ferryWin').classList.add('dim');
-      const w = win('mirror', 'Phone Screen', `<div class="pscreen" id="mirror"></div>`, { left: '30%', top: '8%', height: '86%', aspectRatio: '9 / 20' });
+      setLink('wifi');
+      const w = win('mirror', 'Phone Screen', `<div class="pscreen" id="mirror"></div>`, { left: '55%', top: '9%', height: '86%', aspectRatio: '9 / 20' });
       const mirror = w.querySelector('#mirror');
       const st = { app: 'grid', playing: false };
       const apps = [['messages', 'Messages', '✉︎', '#3ddc84'], ['photos', 'Photos', '▦', 'linear-gradient(135deg,#ffb84d,#e4572e)'], ['music', 'Music', '♪', '#ff5c8a'], ['maps', 'Maps', '◎', '#4c9aff'],
@@ -449,7 +449,7 @@
   let started = false;
   new IntersectionObserver(es => es.forEach(e => {
     inView = e.isIntersecting;
-    if (inView && !started) { started = true; html(phoneLayer, HOME); select('messages'); }
+    if (inView && !started) { started = true; if (!chose) select('messages'); }
   }), { threshold: .35 }).observe(stageEl);
   html(phoneLayer, HOME);
 
