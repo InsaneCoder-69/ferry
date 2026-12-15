@@ -192,10 +192,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             linkIsland.onStop = { TransferBoard.shared.cancelAll() }
             // With the link running, Ferry is a Dock app only while one of its windows is open.
             // 12-15 owner: the menu bar button "works only on the home screen". The log showed the menu opening and
-            // closing by itself within 0.4–0.8 s with a full-screen app in front, and Ferry ran as a regular Dock app
-            // with no window all day (it went Dock-less only when the file browser's window closed, which with the
-            // link on never opens). macOS 27 doesn't keep a status item's menu open over another app's full-screen space
-            // for a regular app; Dock-less (accessory) apps such as Docker are fine. So: Dock-less whenever no Ferry
+            // "open" for under a second, three clicks in a row, with a full-screen app in front, while Ferry ran as a
+            // regular Dock app with no window all day (it went Dock-less only when the file browser's window closed,
+            // which with the link on never opens). Suspected (not yet confirmed by a click): macOS 27 doesn't show a
+            // regular app's status-item menu over another app's full-screen space; Dock-less apps such as Docker
+            // work. So: Dock-less whenever no Ferry
             // window is on screen, from launch on; a Dock app again the moment a window shows.
             let nc = NotificationCenter.default
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification, NSWindow.didMiniaturizeNotification,
