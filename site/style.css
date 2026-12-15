@@ -393,3 +393,6 @@ h1 .dot { color: var(--accent); }
 .ficon { touch-action: none; }
 .h-app { font-size: max(11.5px, 4.4cqw); }
 .p-grid button { font-size: max(11.5px, 4.2cqw); }
+/* Phone apps sit under the phone's status bar, as on a real phone. */
+.pstatus { position: relative; z-index: 4; }
+.p-app { padding-top: max(34px, 14cqw); }
