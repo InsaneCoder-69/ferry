@@ -124,8 +124,12 @@ cp "$W/base.apk" "$W/unsigned.apk"
 (cd "$W/dex" && zip -q ../unsigned.apk classes*.dex)
 "$BT/zipalign" -f 4 "$W/unsigned.apk" "$W/aligned.apk"
 KS="$HOME/.android/debug.keystore"
-[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
-    -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+# A fresh machine (GitHub's Linux runners, 12-15) has no ~/.android: make it, and show keytool's error if it fails.
+if [ ! -f "$KS" ]; then
+  mkdir -p "$(dirname "$KS")"
+  keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
+      -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US" > "$W/keytool.log" 2>&1 || { cat "$W/keytool.log" >&2; exit 1; }
+fi
 # P0.2: a release key is used only when named (never in the repo); else the debug key, so CI keeps working.
 if [ -n "${FERRY_RELEASE_KS:-}" ]; then
   "$BT/apksigner" sign --ks "$FERRY_RELEASE_KS" --ks-pass env:FERRY_RELEASE_KS_PASS --ks-key-alias "${FERRY_RELEASE_ALIAS:-ferry}" --out "$OUT" "$W/aligned.apk"
