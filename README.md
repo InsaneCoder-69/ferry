@@ -50,7 +50,9 @@ Pair once. After that the phone and the Mac find each other by themselves, over 
 |---|---|
 | Notifications | The phone's notifications as Mac banners; reply and dismiss from the banner. Do Not Disturb follows both ways |
 | Calls and contacts | Incoming-call banner with Answer and Decline; search the phone's contacts and call or text them from the Mac |
-| Ring | Find your phone |
+| Ring | Find your phone from the Mac, or your Mac from the phone (works over Bluetooth too, with no shared Wi-Fi) |
+| Media | What plays on the phone shows in the Mac's Now Playing, and the Mac's media keys and headset buttons control it; the phone can play, pause and skip on the Mac |
+| Battery | The phone's battery on the Mac, and the Mac's battery on the phone, with one low-battery alert |
 | Phone's page | Open on the Mac the web page the phone has open |
 | Your Devices | See and remove paired phones and Macs; a lost Mac can be forgotten from the phone |
 
@@ -59,7 +61,7 @@ Pair once. After that the phone and the Mac find each other by themselves, over 
 | Feature | How |
 |---|---|
 | Hotspot | One click: the phone turns its hotspot on and the Mac joins it, nothing typed |
-| Wired Internet | The phone's internet over the USB cable |
+| Wired Internet | The phone's internet over the USB cable. The menu bar shows when the cable is carrying the Mac's internet, with live download and upload speed; the Mac's Wi-Fi stays joined, so a pulled cable falls back to it |
 
 **Automatic**
 
@@ -69,6 +71,8 @@ Pair once. After that the phone and the Mac find each other by themselves, over 
 | Far apart | Phone at home, Mac at work: they still reach each other. They try a direct path first, then a small relay; the Mac can wake a sleeping phone |
 | Starts by itself | Ferry opens at login and the phone reconnects on its own: about a minute after the Mac powers on, everything works |
 | Setup in one list | Both apps list what's left to set up, why, and one button each. Nothing is asked before it's needed |
+
+Built with [Claude Code](https://claude.com/claude-code): most commits carry a Claude co-author line. The Mac app isn't notarized (macOS asks you to "Open Anyway" once) and the phone app comes from a file, so Play Protect may ask to scan it. [Get it](#get-it) says what to expect.
 
 Ferry never pretends to be an iPhone and uses no Apple account: each feature goes through Ferry's own link, or a standard door macOS opens to any device.
 

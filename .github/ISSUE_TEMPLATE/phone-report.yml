@@ -1,0 +1,49 @@
+name: Phone compatibility report
+description: Tell us how Ferry works on your phone and Mac, good or bad.
+title: "Phone report: <maker> <model>, Android <version>"
+labels: ["phone report"]
+body:
+  - type: input
+    id: phone
+    attributes:
+      label: Phone maker and model
+      placeholder: e.g. Samsung Galaxy S24, Pixel 8, Nothing Phone (2)
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version (and the maker's skin, if you know it)
+      placeholder: e.g. Android 15, One UI 7
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac model and macOS version
+      placeholder: e.g. MacBook Air M2, macOS 26.2
+    validations:
+      required: true
+  - type: input
+    id: ferry
+    attributes:
+      label: Ferry version (Mac and phone)
+      placeholder: e.g. 2.1.1 / 2.1.1
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What worked
+      options:
+        - label: Pairing
+        - label: Notifications and reply
+        - label: Clipboard both ways
+        - label: Files both ways
+        - label: Phone Screen
+        - label: Texts and calls
+        - label: Wired Internet or hotspot
+        - label: Far apart (mobile data)
+  - type: textarea
+    id: notes
+    attributes:
+      label: What didn't work, or anything else
+      description: Ferry's menu → Save Log for a Bug Report… gives a log with names and addresses removed; attach it if you can.

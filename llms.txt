@@ -1,6 +1,6 @@
 # Ferry
 
-> Ferry connects an Android phone to a Mac: the Android–Mac ecosystem, like Apple's Continuity for iPhone. Notifications with reply, SMS texts, calls, clipboard, files both ways, recent photos, the phone's screen mirrored and controlled from the Mac, the phone's hotspot and wired internet, Quick Share receiving, and a walk-away lock. Works by USB cable, the same Wi-Fi, Bluetooth, or far apart over mobile data through an end-to-end encrypted relay. Free, open source (MIT), no account, no telemetry. Mac app under 5 MB, native Swift for Apple silicon (macOS 13+); phone app about 1 MB (Android 13+, any maker).
+> Ferry connects an Android phone to a Mac: the Android–Mac ecosystem, like Apple's Continuity for iPhone. Notifications with reply, SMS texts, calls, clipboard, files both ways, recent photos, the phone's screen mirrored and controlled from the Mac, the phone's hotspot and wired internet (USB tethering with live speed), media controls both ways, ring the phone or the Mac, each device's battery on the other, Quick Share sending and receiving, and a walk-away lock. Works by USB cable, the same Wi-Fi, Bluetooth, or far apart over mobile data through an end-to-end encrypted relay. Free, open source (MIT), no account, no telemetry. Mac app under 5 MB, native Swift for Apple silicon (macOS 13+); phone app about 1 MB (Android 13+, any maker).
 
 - Install on the Mac: `curl -fsSL https://raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.sh | bash`
 - Phone app: Ferry.apk from https://github.com/InsaneCoder-69/ferry/releases/latest
