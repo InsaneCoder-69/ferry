@@ -162,12 +162,13 @@ updated can't read the new list format: they keep their links but stop following
 - Android accepts an update only when it is signed with the installed app's key.
 - The updater never asks for a downgrade.
 - A mismatch is reported to the Mac as `update_result.key` (`Updater.java`).
+- The Mac's update check (12-15, `Updater.swift`, `LinkCore/UpdateCheck.swift`) only reads GitHub's latest-release answer: a plain version above the running one is offered, pre-releases and odd tags never are, and only a release page on this repo is ever opened. Update runs `install.sh`, which installs only a `Ferry.app` matching the pinned designated requirement, so a swapped download is refused. The check sends a `User-Agent: Ferry/<version>` and nothing else; it can be turned off.
 - The root helper serves only the Ferry app, checked by code signature: identifier plus certificate hash. For an ad-hoc build it also requires the path `/Applications/Ferry.app` (`ferry-netd/main.swift`, `peerAllowed`).
 
 **Gaps:**
 - **Med: debug-signed phone app.** The phone app is debug-signed today (MASTER-PLAN 1.1). Whoever holds that machine's debug keystore (password `android`) can sign an update the phone will accept silently.
   - The release key exists (D8), and `build.sh` uses it when `FERRY_RELEASE_KS` is set.
-- **Low:** `install.sh` is fetched from GitHub's `main` branch. Anyone who can push to the repo can change what new installs run. This is normal for curl-pipe installers.
+- **Low:** `install.sh` is fetched from GitHub's `main` branch, by new installs and by the Mac's Update button. Anyone who can push to the repo can change what they run. This is normal for curl-pipe installers.
 - **Low: ad-hoc builds.** For an ad-hoc build of the Mac app (built from source without the self-signed identity), the helper's check rests on the `/Applications/Ferry.app` path. That folder is usually writable by the user, so any process running as the user could put its own ad-hoc-signed app there and ask the helper to change routes and DNS. Release builds use the self-signed certificate check instead. Whether every release build is signed that way is unverified.
 
 ## Fix before release

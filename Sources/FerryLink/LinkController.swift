@@ -195,6 +195,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
     var lastQuickShare: String?
     let center = UNUserNotificationCenter.current()
+    let updater = Updater()        // owner 12-15: a new release is announced on the Mac (daily GitHub check)
     var lockWhenAway: Bool {
         get { UserDefaults.standard.bool(forKey: "lockWhenAway") }
         set {
@@ -1032,6 +1033,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         item.autosaveName = "FerryLink"     // keeps the spot the user ⌘-drags it to (next to the clock is hidden last)
         registerHotKey()
+        updater.onResult = { [weak self] r, manual in self?.updateResult(r, manual: manual) }
+        updater.start()
         rebuildMenu()
         linkLog("Ferry link started; paired phones: \(store.pairs.count)")
         StallWatch.start()
@@ -3824,6 +3827,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
         if let w = wiredLine.text { m.addItem(NSMenuItem(title: w, action: nil, keyEquivalent: "")) }
         let open = NSMenuItem(title: "Open Ferry", action: #selector(showHub), keyEquivalent: "0"); open.target = self; m.addItem(open)
+        if let a = updater.available {
+            let up = NSMenuItem(title: "Update to Ferry \(a.version)…", action: #selector(confirmUpdate), keyEquivalent: ""); up.target = self
+            up.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+            m.addItem(up)
+        }
         if on {
             for k in liveOrder { if let l = live[k] {
                 let i = NSMenuItem(title: l.line, action: nil, keyEquivalent: "")
@@ -3901,6 +3909,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.addItem(ri)
         if relayBase != nil { farMenuItems().forEach(m.addItem) }         // P3.4 / P3.5 opt-in, with its data cost
         m.addItem(.separator())
+        let ua = NSMenuItem(title: "Check for Updates Automatically", action: #selector(toggleUpdateCheck), keyEquivalent: ""); ua.target = self
+        ua.state = updater.on ? .on : .off
+        ua.toolTip = "Once a day Ferry asks GitHub whether a newer Ferry is out, and tells you. Nothing about you or your phone is sent."
+        m.addItem(ua)
+        m.addItem(.separator())
+        let uc = NSMenuItem(title: "Check for Updates…", action: #selector(checkUpdatesNow), keyEquivalent: ""); uc.target = self
+        m.addItem(uc)
         let lg = NSMenuItem(title: "Save Log for a Bug Report…", action: #selector(saveLogForBugReport), keyEquivalent: ""); lg.target = self
         lg.toolTip = "Saves what Ferry did recently, with names, addresses, numbers and anything in quotes removed. Nothing is sent: you choose where it goes."
         m.addItem(lg)
@@ -3908,6 +3923,46 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         hint.keyEquivalentModifierMask = [.control, .option]; m.addItem(hint)
         m.addItem(NSMenuItem(title: "Quit Ferry", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         return m
+    }
+
+    // MARK: updates (owner 12-15)
+
+    @objc func toggleUpdateCheck() { updater.on.toggle(); linkLog("update check: \(updater.on ? "on" : "off")"); rebuildMenu() }
+    @objc func checkUpdatesNow() { updater.check(manual: true) }
+
+    func updateResult(_ r: UpdateCheck.Release?, manual: Bool) {
+        rebuildMenu()
+        if let r {
+            if manual { return confirmUpdate() }
+            let c = UNMutableNotificationContent()
+            c.title = "Ferry \(r.version) is out"
+            c.body = "Click to update. Ferry quits, installs it and opens again; your phone's app follows by itself."
+            c.userInfo = ["update": r.version]
+            center.add(UNNotificationRequest(identifier: "update-\(r.version)", content: c, trigger: nil))
+            return
+        }
+        guard manual else { return }
+        let a = NSAlert()
+        if updater.available == nil, UserDefaults.standard.object(forKey: "updateCheckedAt") != nil {
+            a.messageText = "Ferry is up to date"; a.informativeText = "You have Ferry \(updater.current), the newest version."
+        } else {
+            a.messageText = "Couldn't check for updates"; a.informativeText = "GitHub didn't answer. Check your internet connection and try again."
+        }
+        NSApp.activate(ignoringOtherApps: true); a.runModal()
+    }
+
+    @objc func confirmUpdate() {
+        guard let r = updater.available else { return }
+        let a = NSAlert()
+        a.messageText = "Update to Ferry \(r.version)?"
+        a.informativeText = "Ferry quits, downloads the new version from GitHub, checks its signature and opens again. It takes about a minute. Your phone's app updates from the Mac after that."
+        a.addButton(withTitle: "Update"); a.addButton(withTitle: "Later"); a.addButton(withTitle: "What's New")
+        NSApp.activate(ignoringOtherApps: true)
+        switch a.runModal() {
+        case .alertFirstButtonReturn: updater.install()
+        case .alertThirdButtonReturn: if let u = URL(string: r.page) { NSWorkspace.shared.open(u) }
+        default: break
+        }
     }
 
     // MARK: notifications
@@ -3943,6 +3998,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             } else {
                 quickShare.respond(qs, accept: r.actionIdentifier == "ACCEPT")
             }
+        } else if r.notification.request.content.userInfo["update"] != nil {
+            DispatchQueue.main.async { self.confirmUpdate() }
         } else if let j = r.notification.request.content.userInfo["join"] as? String {
             family.answer(j, action: r.actionIdentifier)
         } else if let url = r.notification.request.content.userInfo["openURL"] as? String, let u = URL(string: url) {
