@@ -527,7 +527,7 @@ Grouping for the owner (one break per group, exact steps and minutes told in adv
     - It goes over the cable link, so the rest keeps working, and Needs you shows: "Copying over the cable link (about 14 MB/s) so everything else keeps working. Faster lane: about 3× faster, but other features pause until the copy ends."
     - It has a "Use the faster lane" button. That moves the copy to the phone's file mode, and the status says other features pause.
     - The cable link comes back when the copy ends or fails. It uses the fast lane's own path (`usb_files`); there is no new phone prompt.
-  - **E. Wired Internet status.** While the tether is the Mac's primary route (State:/Network/Global/IPv4 PrimaryInterface equals the tether's utun), the menu bar icon becomes a cable and the menu says "Internet: from your phone over the cable". It is checked every 5 s and clears when the tether stops.
+  - **E. Wired Internet status.** While the tether is the Mac's primary route (State:/Network/Global/IPv4 PrimaryInterface equals the tether's utun), the menu bar icon becomes a cable and the menu says "Internet: from your phone over the cable". It is checked every 5 s and clears when the tether stops. 12-15: every second while on, with live ↓/↑ speed in the menu, the menu bar title and the window's Wired Internet tile; Wi-Fi stays joined on standby (owner decision, decision.md).
 - 12-13 13:45–14:57 IST, own runs (sendfile hook, 1 GB test file, realme 0.4.199/0.4.200, owner present):
   - ✅ fast lane 1 GB in 26 s (41.3 / 40.8 / 40.5 MB/s, 3 runs) vs cable link 15.5 MB/s. realme runs USB 2.0 here.
   - Fixed on the way: update APK took the File transfer route into Download (never installed); a name already in

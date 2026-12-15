@@ -959,6 +959,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         wired.start()
         refreshLoginCache()
+        // 12-15 review: a click that never opens the menu leaves no "menu: opened" line; log the press itself, so one
+        // try tells "no press reached Ferry" from "pressed, never opened" from "opened and shut at once".
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
+            if let self, let w = self.item.button?.window, e.window === w {
+                linkLog("menu: button pressed, in front: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")")
+            }
+            return e
+        }
         startUsbWatch()
         wakePhone()
         // The phone ignores a wake while it still holds the old session (a quick quit-and-reopen): say it again shortly.
@@ -1389,7 +1397,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if why == "pending" { tetherHoldUntil = Date().addingTimeInterval(30) }
             else if on { tetherHoldUntil = Date().addingTimeInterval(15); if !wired.enabled { wired.enabled = true; rebuildMenu() } }
             else {
-                tetherHoldUntil = .distantPast
+                tetherHoldUntil = .distantPast; rebuildMenu()          // "switching…" ends with the phone's answer
                 if why == "not plugged in" { post(id: "wired", title: "Plug your phone into this Mac", body: "Wired Internet needs the phone connected with a USB cable that carries data.") }
             }
         case "usb":
@@ -2620,6 +2628,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Wi-Fi stays joined on standby the whole time (owner 12-15), so the Mac's own internet falls back at once.
     private var leavingTether = false
     private func turnWiredOffSmoothly() {
+        if leavingTether { return }                    // already turning off: a second click must not cut it short
         let onTether = session.map { $0.transportKind == "wifi" && !wired.phoneAddress.isEmpty && $0.peerHost == wired.phoneAddress } ?? false
         func finish(_ how: String) {
             leavingTether = false
@@ -2628,19 +2637,24 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             rebuildMenu()
             session?.send(["t": "tether", "on": false])
         }
-        guard onTether, let ip = Self.wifiIPv4(), !leavingTether else { return finish(onTether ? "no Wi-Fi address to move the link to" : "link not on the tether") }
-        leavingTether = true
-        linkLog("wired: moving the link to Wi-Fi first (\(ip)), then the cable stops")
-        session?.send(["t": "cable_ip", "ip": ip])
+        guard onTether, let ip = Self.wifiIPv4() else { return finish(onTether ? "no Wi-Fi address to move the link to" : "link not on the tether") }
+        leavingTether = true; rebuildMenu()
         let start = Date()
+        phoneOnSameWifi { [weak self] same in
+            guard let self, self.leavingTether else { return }
+            // The phone closes its link before dialing the new address: only worth it when it can reach this Mac's Wi-Fi.
+            guard same else { return finish("the phone isn't on this Mac's Wi-Fi") }
+            linkLog("wired: moving the link to Wi-Fi first (\(ip)), then the cable stops")
+            self.session?.send(["t": "cable_ip", "ip": ip])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { check() }
+        }
         func check() {
             guard leavingTether else { return }
             let moved = session.map { $0.peerHost != wired.phoneAddress } ?? false
             if moved { return finish(String(format: "link moved to Wi-Fi in %.1f s", Date().timeIntervalSince(start))) }
-            if Date().timeIntervalSince(start) > 4 { return finish("the link did not move in 4 s") }
+            if Date().timeIntervalSince(start) > 5 { return finish("the link did not move in 5 s") }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { check() }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { check() }
     }
     /// This Mac's IPv4 address on its Wi-Fi, if joined.
     static func wifiIPv4() -> String? {
@@ -2676,8 +2690,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case .failed(let w): engine = "failed"; why = w
         case .off: engine = "off"; why = nil
         }
-        return WiredStatus.phase(engine: engine, enabled: wired.enabled, asked: Date() < tetherHoldUntil,
-                                 primary: wiredLine.badge, cableDropped: gateNoted, failure: why)
+        // "Switching…" only while there is a phone to answer: with no link the ask went nowhere.
+        return WiredStatus.phase(engine: engine, enabled: wired.enabled, asked: Date() < tetherHoldUntil && session != nil,
+                                 primary: wiredLine.badge, cableDropped: gateNoted, failure: why, leaving: leavingTether)
     }
     /// Live speed through the phone (bytes per second, down and up), while Wired Internet is on.
     private(set) var wiredRate: (down: Double, up: Double)?
@@ -3563,7 +3578,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let f = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
         b.attributedTitle = NSAttributedString(string: t, attributes: [.font: f])
         b.imagePosition = t.isEmpty ? .imageOnly : .imageLeading
+        // Letters and the decimal point still differ in width ("KB" vs "MB"): while a title shows, the item only grows,
+        // never shrinks, so it can't slide under the pointer; with no title it goes back to the icon's own size.
+        if t.isEmpty { titleWidth = 0; item.length = NSStatusItem.variableLength }
+        else { titleWidth = max(titleWidth, ceil(b.intrinsicContentSize.width)); item.length = titleWidth }
     }
+    private var titleWidth: CGFloat = 0
     private var shownTitle = "" 
 
     // MARK: Focus

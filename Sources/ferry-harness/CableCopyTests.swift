@@ -62,6 +62,9 @@ func cableCopyTests() {
         check(W.phase(engine: "on", enabled: true, asked: false, primary: false, cableDropped: false) == .otherRoute, "up but not primary: said")
         check(W.phase(engine: "failed", enabled: true, asked: false, primary: false, cableDropped: false, failure: "x") == .failed("x"), "failed: the reason")
         check(W.isOn(.on) && W.isOn(.otherRoute) && !W.isOn(.switching), "on means the engine runs")
+        check(W.phase(engine: "on", enabled: true, asked: false, primary: true, cableDropped: false, leaving: true) == .leaving, "turning off: said, still on")
+        check(W.phase(engine: "off", enabled: false, asked: false, primary: false, cableDropped: false, leaving: true) == .off, "once off, off")
+        check(W.isOn(.leaving) && W.menuTitle(.leaving, down: nil, up: nil).contains("moving the link to Wi-Fi"), "leaving: the menu says what happens")
         let widths = [0, 999, 512_000, 999_499, 999_500, 2_100_000, 12_340_000, 250_000_000].map { W.speed(Double($0)).count }
         check(Set(widths) == [9], "speed always nine wide: \(widths)")
         check(W.speed(2_100_000).hasSuffix("2.1 MB/s") && W.speed(512_000).hasSuffix("512 KB/s"), "units: \(W.speed(2_100_000)) \(W.speed(512_000))")

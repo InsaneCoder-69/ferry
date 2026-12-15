@@ -165,12 +165,16 @@ public enum WiredStatus {
     /// in one word for the menu, the Ferry window's tile and the menu bar.
     public enum Phase: Equatable {
         case off, switching, on, needsPassword, cableDropped, failed(String)
+        /// Turning off: the link moves to Wi-Fi first, then the cable stops (a few seconds at most).
+        case leaving
         /// otherRoute: on, but the Mac's internet still goes another way (not the primary route yet).
         case otherRoute
     }
 
     /// From the engine's state: asked: a turn-on was asked (Mac or phone) and not answered yet.
-    public static func phase(engine: String, enabled: Bool, asked: Bool, primary: Bool, cableDropped: Bool, failure: String? = nil) -> Phase {
+    public static func phase(engine: String, enabled: Bool, asked: Bool, primary: Bool, cableDropped: Bool, failure: String? = nil,
+                             leaving: Bool = false) -> Phase {
+        if leaving && engine == "on" { return .leaving }
         switch engine {
         case "on": return primary ? .on : .otherRoute
         case "starting": return .switching
@@ -200,6 +204,7 @@ public enum WiredStatus {
             return "Wired Internet: on   ↓ " + trim(speed(d)) + "  ↑ " + trim(speed(u))
         case .otherRoute: return "Wired Internet: up, the Mac's internet still goes another way"
         case .switching: return "Wired Internet: switching to the cable…"
+        case .leaving: return "Wired Internet: turning off, moving the link to Wi-Fi…"
         case .needsPassword: return "Wired Internet: needs your password once…"
         case .cableDropped: return "Wired Internet: the cable dropped (re-plug it)"
         case .failed(let why): return "Wired Internet: \(why)"
@@ -213,6 +218,7 @@ public enum WiredStatus {
         case .on: return down.map { "On · ↓ " + trim(speed($0)) } ?? "On: the Mac's internet is the cable"
         case .otherRoute: return "Up, not yet the Mac's internet"
         case .switching: return "Switching to the cable…"
+        case .leaving: return "Turning off…"
         case .needsPassword: return "Needs your password once"
         case .cableDropped: return "Cable dropped: re-plug it"
         case .failed: return "Didn't start: click to retry"
@@ -220,7 +226,7 @@ public enum WiredStatus {
         }
     }
 
-    public static func isOn(_ p: Phase) -> Bool { p == .on || p == .otherRoute }
+    public static func isOn(_ p: Phase) -> Bool { p == .on || p == .otherRoute || p == .leaving }
 
     private static func trim(_ s: String) -> String { s.trimmingCharacters(in: CharacterSet(charactersIn: "\u{2007}")) }
 }

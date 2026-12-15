@@ -44,6 +44,8 @@ public final class WiredInternet {
     private var session: RndisSession?
     /// Whether a phone was offering its internet on the last look (a new offer turns Wired Internet back on).
     private var wasSharing = false
+    /// When the phone's current tether offer first appeared (early failures are retried, not held).
+    private var firstSeen: (serial: String, at: Date)?
     private var helperDeclined = false
     private var installing = false
     /// The phone's address on the cable network while Wired Internet is on (main thread).
@@ -94,6 +96,7 @@ public final class WiredInternet {
                 return
             }
             if case .failed = state, RndisSession.lastFailedSerial == found.serial { found.release(); return }
+            if firstSeen?.serial != found.serial { firstSeen = (found.serial, Date()) }
             guard NetHelper.installed else {
                 found.release()
                 if NetHelper.refusesUs {
@@ -118,6 +121,11 @@ public final class WiredInternet {
                 let gw = s.gateway
                 DispatchQueue.main.async { self.phoneAddress = gw; self.onUp?(gw) }
             } catch {
+                // 12-15: tries now start on the USB change itself, maybe before the phone's tethering is ready. A failure in
+                // the first 8 s is tried again on the next look instead of holding until the cable is re-plugged.
+                if let f = firstSeen, f.serial == found.serial, Date().timeIntervalSince(f.at) < 8 {
+                    linkLog("wired internet: early try failed (\(error.localizedDescription)); trying again"); state = .off; return
+                }
                 RndisSession.lastFailedSerial = found.serial
                 state = .failed(error.localizedDescription)
             }
