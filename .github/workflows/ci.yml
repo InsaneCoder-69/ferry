@@ -127,11 +127,17 @@ jobs:
         run: docker pull -q swift:6.0-noble && LINKBENCH_DOCKER=swift:6.0-noble tools/linkbench/build.sh
       - name: Run every link (needs root for the network namespaces)
         run: sudo env "PATH=$PATH" "JAVA_HOME=$JAVA_HOME" tools/linkbench/bench/run-all.sh
+      # Only the logs (12-15): the run folder also holds the bench Mac's own files, written by root and readable by it
+      # alone (its device list among them), which failed the upload and shouldn't leave the runner anyway.
+      - name: Make the logs readable for the upload
+        if: always()
+        run: sudo find tools/linkbench/.work/run -name '*.log' -exec chmod a+r {} + 2>/dev/null || true
       - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: link-bench-logs
-          path: tools/linkbench/.work/run
+          path: tools/linkbench/.work/run/**/*.log
+          if-no-files-found: ignore
 
   # The phone app on an Android emulator (Linux runners have KVM; macOS runners can't run one), used like a person
   # first uses it, then 1500 random taps: android/ci/emulator-smoke.sh.
