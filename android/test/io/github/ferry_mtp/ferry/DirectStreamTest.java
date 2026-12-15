@@ -119,11 +119,11 @@ public class DirectStreamTest {
         // A hang is a close never heard. The bound is generous on purpose: the close is resent ~18 times over 1.5 s and the
         // receiver's socket keeps every copy queued, so a slow answer only means a starved receive thread (12-13: one
         // "hang" at 3 s with two test runs under full CPU load). Slow ones are counted and printed, not failed.
-        // 50 at a time (12-15; one by one until then): the same 300 independent closes, each its own pair and seed.
+        // 25 at a time (12-15; one by one until then): the same 300 independent closes, each its own pair and seed.
         int hangs = 0, acked = 0, slow = 0; long slowest = 0;
-        for (int batch = 0; batch < 6; batch++) {
-            DirectStream[][] cs = new DirectStream[50][];
-            for (int j = 0; j < 50; j++) cs[j] = pair(new DirectStream.Shim(0.1, 0, 0, 1000 + batch * 50 + j));
+        for (int batch = 0; batch < 12; batch++) {
+            DirectStream[][] cs = new DirectStream[25][];
+            for (int j = 0; j < 25; j++) cs[j] = pair(new DirectStream.Shim(0.1, 0, 0, 1000 + batch * 25 + j));
             long c0 = System.nanoTime();
             for (DirectStream[] c : cs) c[0].close();
             for (DirectStream[] c : cs) {

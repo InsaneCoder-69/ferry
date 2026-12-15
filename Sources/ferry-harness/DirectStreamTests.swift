@@ -315,14 +315,16 @@ func directStreamTests() {
     }
 
     test("direct stream: the close is acknowledged: 300 closes at 10 % loss, every one heard, no hang") {
-        // 50 at a time, each pair on its own queue and seed: the same 300 independent closes in a sixth of the time.
+        // 25 at a time, each pair on its own queue and seed: the same 300 independent closes, a passing batch takes ms.
+        // (50 at a time missed one close in 3 test runs at once: the close is resent for ~1.5 s, a starved receiver
+        // can miss every copy. That is CPU starvation, not loss, which is what this test is about.)
         // A hang is a close never heard (15 s); slower than 3 s is counted and printed, as in the phone's twin test (a
         // starved queue under load is not a hang).
         var hangs = 0, acked = 0, slow = 0
-        for batch in 0..<6 {
+        for batch in 0..<12 {
             var runs: [(DirectTransport, DirectTransport, Box<String?>)] = []
-            for j in 0..<50 {
-                let i = batch * 50 + j
+            for j in 0..<25 {
+                let i = batch * 25 + j
                 let (m, p) = try pair(DirectTransport.Shim(drop: 0.1, delay: 0, maxDelay: 0, seed: UInt64(1000 + i)))
                 let q = DispatchQueue(label: "direct-close-\(i)")
                 let endP = Box<String?>(nil)
@@ -431,13 +433,16 @@ func directStreamTests() {
         check(wait(3) { endP.value == "direct: closed by the other side" }, "clean close: \(endP.value ?? "-")")
     }
 
-    test("direct stream: 6 s both ways at 30 % loss with reordering, then a clean close, SHA-256 equal") {
+    // 11 s on every run: past the stream's 10 s timers (min-RTT refresh, reorder decay) under steady loss. The nightly
+    // run sets FERRY_HARNESS_SOAK=30, past the 20 s stuck check too (30 s on every run until 12-15).
+    let soak = TimeInterval(ProcessInfo.processInfo.environment["FERRY_HARNESS_SOAK"].flatMap { Int($0) } ?? 11)
+    test("direct stream: \(Int(soak)) s both ways at 30 % loss with reordering, then a clean close, SHA-256 equal") {
         let (m, p) = try pair(DirectTransport.Shim(drop: 0.3, delay: 0.2, maxDelay: 0.02, seed: 303))
         let q = DispatchQueue(label: "direct-soak")
         let failM = Box<String?>(nil), failP = Box<String?>(nil)
         m.start(queue: q) { failM.value = $0 }; p.start(queue: q) { failP.value = $0 }
         let piece = 16 << 10
-        let end = Date().addingTimeInterval(6)   // 30 s until 12-15: the same loss and reordering, several MB, 1/5 the wait
+        let end = Date().addingTimeInterval(soak)
         let sentM = Box(Data()), sentP = Box(Data()), gotM = Box(Data()), gotP = Box(Data())
         let doneM = Box(false), doneP = Box(false)
         // Paced by what arrived (at most 4 pieces outstanding), as the link's own senders are: at 30 % loss the stream
@@ -455,14 +460,14 @@ func directStreamTests() {
         }
         q.async { pump(m, sentM, gotP, doneM, 1); pump(p, sentP, gotM, doneP, 2) }
         drain(p, gotP); drain(m, gotM)
-        check(wait(16) { doneM.value && doneP.value }, "6 s of sending")
+        check(wait(soak + 10) { doneM.value && doneP.value }, "\(Int(soak)) s of sending")
         check(wait(25) { q.sync { gotP.value.count == sentM.value.count && gotM.value.count == sentP.value.count } },
               "everything arrived (\(gotP.value.count >> 10)/\(sentM.value.count >> 10) KB, \(gotM.value.count >> 10)/\(sentP.value.count >> 10) KB)")
         q.sync {
             check(sha(gotP.value) == sha(sentM.value) && sha(gotM.value) == sha(sentP.value), "SHA-256 equal both ways")
         }
         let sm = m.stats
-        print(String(format: "     6 s at 30 %% loss: %d KB + %d KB, %d resent by the Mac", sentM.value.count >> 10, sentP.value.count >> 10, sm.retransmits))
+        print(String(format: "     %d s at 30 %% loss: %d KB + %d KB, %d resent by the Mac", Int(soak), sentM.value.count >> 10, sentP.value.count >> 10, sm.retransmits))
         check(failM.value == nil && failP.value == nil, "no failure during the soak")
         m.shim = nil
         m.cancel()

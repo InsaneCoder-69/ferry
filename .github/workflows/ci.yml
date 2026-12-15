@@ -30,11 +30,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+      # A new Swift on the runner image starts a fresh cache (an old .build under a new compiler is not trusted).
+      - name: Swift version for the cache key
+        id: swift
+        run: echo "v=$(swift --version 2>&1 | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: .build
-          key: mac-debug-${{ hashFiles('Package.swift') }}-${{ github.sha }}
-          restore-keys: mac-debug-${{ hashFiles('Package.swift') }}-
+          key: mac-debug-${{ steps.swift.outputs.v }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
+          restore-keys: mac-debug-${{ steps.swift.outputs.v }}-${{ hashFiles('Package.swift') }}-
       - name: Unchanged files keep their old times (only changed ones compile)
         run: scripts/ci-mtimes.sh restore
       - name: Build (tests, the app and its helper; debug)
@@ -70,7 +74,8 @@ jobs:
           name: Ferry-fdroid.apk
           path: android/build/Ferry-fdroid.apk
 
-  # Nightly and by hand: the release build of the Mac app with the phone app inside, and the 5 MB gate.
+  # Nightly and by hand: the release build of the Mac app with the phone app inside, the 5 MB gate, and the Mac's
+  # tests on that release build with the long soak.
   release-build:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
@@ -90,6 +95,11 @@ jobs:
           kb=$(du -sk build/Ferry.app | cut -f1)
           echo "Ferry.app: ${kb} KB"
           [ "$kb" -lt 5120 ]
+      # The tests again, on the release build (push runs them in debug), with the 30 s soak past the stuck check.
+      - name: Tests on the release build, long soak
+        run: |
+          swift build -c release --product ferry-harness && swift build -c release --product mtpkit-selftest
+          FERRY_HARNESS_SOAK=30 scripts/ci-tests.sh "$(swift build -c release --show-bin-path)" 6
       - uses: actions/upload-artifact@v5
         with:
           name: Ferry.app
