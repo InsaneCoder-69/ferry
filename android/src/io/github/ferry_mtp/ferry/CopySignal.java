@@ -98,4 +98,12 @@ final class CopySignal {
     /** Made within maxAgeMs before now (both System.currentTimeMillis); a copy with no time is not "recent". */
     static boolean recent(long stamp, long now, long maxAgeMs) { return stamp > 0 && stamp <= now && now - stamp <= maxAgeMs; }
     static synchronized void resetForTest() { syncAt = 0; }
+
+    /** A phone copy held while there was no link (uptime ms): why it is not sent once the Mac is back, or null to send.
+     *  Older than 30 min: stale. A Mac copy that reached the phone after it: the newest copy wins, as on the Mac. */
+    static String heldClipSkip(long heldAt, long now, long macClipAt) {
+        if (now - heldAt > 30 * 60_000L) return "older than 30 min";
+        if (macClipAt > heldAt) return "the Mac copied something newer";
+        return null;
+    }
 }

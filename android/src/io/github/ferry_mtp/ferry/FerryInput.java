@@ -353,7 +353,9 @@ public class FerryInput extends AccessibilityService {
     private boolean looksLikeCopy(AccessibilityEvent e) {
         int t = e.getEventType();
         boolean overlay = t == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && "com.android.systemui".contentEquals(String.valueOf(e.getPackageName()));
-        if (overlay && SystemClock.uptimeMillis() - overlaySeenAt < 3000) return false;   // it changes many times while it shows
+        // The overlay redraws for several seconds (seen: a second read 6 s after one Copy). One read per copy: none
+        // within 10 s of the overlay's first sign or of a read that a Copy tap already started.
+        if (overlay && SystemClock.uptimeMillis() - Math.max(overlaySeenAt, lastPull) < 10_000) return false;
         if (t != AccessibilityEvent.TYPE_VIEW_CLICKED && t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 && t != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED && !overlay) return false;
         StringBuilder b = new StringBuilder();

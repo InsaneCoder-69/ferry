@@ -62,6 +62,10 @@ public class CopySignalTest {
         check(CopySignal.recent(1_000, 61_000, 600_000) && !CopySignal.recent(1_000, 700_000, 600_000), "catch-up: only a recent copy");
         check(!CopySignal.recent(0, 5_000, 600_000) && !CopySignal.recent(9_000, 5_000, 600_000), "no time, or a time from before a restart: not recent");
 
+        // A copy made while apart, sent when the Mac is back.
+        check(CopySignal.heldClipSkip(1_000, 61_000, 0) == null, "held copy goes when the Mac is back");
+        check(CopySignal.heldClipSkip(1_000, 1_000 + 31 * 60_000L, 0) != null, "held copy older than 30 min stays");
+        check(CopySignal.heldClipSkip(1_000, 5_000, 2_000) != null && CopySignal.heldClipSkip(3_000, 5_000, 2_000) == null, "a newer Mac copy wins; an older one doesn't");
         System.out.println("CopySignalTest: " + (n - failed) + " of " + n + " checks passed");
         if (failed > 0) System.exit(1);
     }

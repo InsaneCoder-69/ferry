@@ -1138,9 +1138,9 @@ public class LinkService extends Service implements Link.Listener {
     void send(JSONX m) {
         Link l = link;
         if (l == null || l.closed) {
-            // A phone copy with no link and no Bluetooth to carry it: kept for when the Mac is back (like the Mac's own
-            // clipWaiting), so a copy made while apart still lands on the Mac by itself.
-            if ("clip".equals(m.optString("t")) && !BleChannel.usable()) {
+            // A phone copy with no link: kept for when the Mac is back (like the Mac's own clipWaiting), so a copy made
+            // while apart still lands on the Mac by itself. Also when Bluetooth may carry it now: that send can be lost.
+            if ("clip".equals(m.optString("t"))) {
                 heldClip = m.optString("text", null); heldClipAt = SystemClock.uptimeMillis();
                 FerryInput.log("clip: no link; held for when the Mac is back");
             }
@@ -1161,8 +1161,8 @@ public class LinkService extends Service implements Link.Listener {
             String now = heldClip; long at = heldClipAt;
             if (now == null || !now.equals(t) || link == null) return;
             heldClip = null;
-            if (SystemClock.uptimeMillis() - at > 30 * 60_000) { FerryInput.log("clip: held copy too old, not sent"); return; }
-            if (macClipAt > at) { FerryInput.log("clip: held copy not sent, the Mac copied something newer"); return; }
+            String why = CopySignal.heldClipSkip(at, SystemClock.uptimeMillis(), macClipAt);
+            if (why != null) { FerryInput.log("clip: held copy not sent: " + why); return; }
             FerryInput.log("clip: held copy sent now the Mac is back (" + now.length() + " chars)");
             send(json("clip").put2("text", now));
         }, 1500);

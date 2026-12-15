@@ -6,5 +6,5 @@
     android:accessibilityFlags="flagRetrieveInteractiveWindows|flagReportViewIds"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
-    android:isAccessibilityTool="false"
+    android:isAccessibilityTool="true"
     android:notificationTimeout="50" />
