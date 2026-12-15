@@ -959,14 +959,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         wired.start()
         refreshLoginCache()
-        // 12-15 review: a click that never opens the menu leaves no "menu: opened" line; log the press itself, so one
-        // try tells "no press reached Ferry" from "pressed, never opened" from "opened and shut at once".
-        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
-            if let self, let w = self.item.button?.window, e.window === w {
-                linkLog("menu: button pressed, in front: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")")
-            }
-            return e
-        }
         startUsbWatch()
         wakePhone()
         // The phone ignores a wake while it still holds the old session (a quick quit-and-reopen): say it again shortly.

@@ -190,11 +190,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             TransferBoard.shared.onFinish = { [weak self] sum in self?.linkIsland.finish(ok: sum.ok, title: sum.title, cancelled: sum.cancelledOnly) }
             // The island's Stop: every phone transfer on the link stops, on both devices (the USB island has its own Stop).
             linkIsland.onStop = { TransferBoard.shared.cancelAll() }
-            // With the link running, closing the window keeps Ferry in the menu bar (no Dock icon).
-            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: wc.window, queue: .main) { _ in
-                NSApp.setActivationPolicy(.accessory)
+            // With the link running, Ferry is a Dock app only while one of its windows is open.
+            // 12-15 owner: the menu bar button "works only on the home screen". The log showed the menu opening and
+            // closing by itself within 0.4–0.8 s with a full-screen app in front, and Ferry ran as a regular Dock app
+            // with no window all day (it went Dock-less only when the file browser's window closed, which with the
+            // link on never opens). macOS 27 doesn't keep a status item's menu open over another app's full-screen space
+            // for a regular app; Dock-less (accessory) apps such as Docker are fine. So: Dock-less whenever no Ferry
+            // window is on screen, from launch on; a Dock app again the moment a window shows.
+            let nc = NotificationCenter.default
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification, NSWindow.didMiniaturizeNotification,
+                         NSApplication.didResignActiveNotification] {
+                nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.syncDockPresence() }
             }
+            nc.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self?.syncDockPresence() }     // after it is gone
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.syncDockPresence() }
         }
+    }
+
+    /// Dock app (menu bar, Dock icon) while a Ferry window is open or minimised; Dock-less otherwise (link mode only).
+    func syncDockPresence() {
+        guard link != nil, !NSApp.isHidden else { return }       // hidden with ⌘H: its windows keep their Dock icon
+        let shown = NSApp.windows.contains { w in
+            !(w is NSPanel) && w.styleMask.contains(.titled) && w.level == .normal && (w.isVisible || w.isMiniaturized)
+        }
+        let want: NSApplication.ActivationPolicy = shown ? .regular : .accessory
+        guard NSApp.activationPolicy() != want else { return }
+        NSApp.setActivationPolicy(want)
+        linkLog("app: " + (shown ? "a window is open: in the Dock" : "no window open: menu bar only (no Dock icon)"))
     }
 
     func showFilesWindow() {
