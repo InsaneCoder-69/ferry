@@ -63,6 +63,13 @@ public final class WiredInternet {
         tick()
     }
 
+    /// 12-15: look now, and twice more shortly (a phone's RNDIS interfaces arrive a moment apart), instead of waiting up
+    /// to 2 s for the next look. Called on every USB change and when a turn-on is asked.
+    public func lookNow() {
+        tick()
+        for d in [0.4, 1.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { [weak self] in self?.tick() } }
+    }
+
     /// A phone currently offering RNDIS tethering on the cable (used by the cable link to leave it alone).
     public static func phoneIsSharing() -> Bool { RndisSession.find() != nil }
 

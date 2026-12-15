@@ -3,7 +3,9 @@ import Foundation
 /// P5.3 "Plain status": the Ferry window's status line for each link state: what works now, and how to get the rest.
 public enum LinkStatus {
     /// Linked: `kind` is the session's transport kind; `privateNet`: a Wi-Fi session over the phone's own network.
-    public static func linked(kind: String, privateNet: Bool, overData: Bool) -> String {
+    public static func linked(kind: String, privateNet: Bool, overData: Bool, onTether: Bool = false) -> String {
+        // 12-15: a link over Wired Internet is a Wi-Fi-kind session, but it runs on the cable: say so.
+        if kind == "wifi" && onTether { return "Connected by cable (Wired Internet): everything works" }
         switch kind {
         case "usb": return "Connected by cable: everything works"
         case "relay": return "Connected far apart, through the relay: messages, clipboard and small files work. Phone Screen and big files wait until the phone is on the same Wi-Fi or the cable"

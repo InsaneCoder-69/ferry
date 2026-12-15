@@ -14,14 +14,18 @@ public enum MenuModel {
         public var relaySet: Bool
         /// What plays on the phone (NowPlaying.Info.line), nil when nothing does; its state and what its player can do.
         public var nowPlaying: String?, mediaPlaying: Bool, mediaCan: [String]
+        /// 12-15: Wired Internet's line (WiredStatus.menuTitle) and whether it is on; nil: not offered (no phone paired).
+        public var wiredTitle: String?, wiredOn: Bool = false
         public init(paired: Bool, linked: Bool, phoneName: String = "", battery: String = "", kind: String? = nil, onTether: Bool = false,
                     needs: [String] = [], browserName: String? = nil, loginOn: Bool = false, lockOn: Bool = false, dndOn: Bool = false,
                     edgeOn: Bool = false, bigOverDataOn: Bool = false, relaySet: Bool = false,
-                    nowPlaying: String? = nil, mediaPlaying: Bool = false, mediaCan: [String] = []) {
+                    nowPlaying: String? = nil, mediaPlaying: Bool = false, mediaCan: [String] = [],
+                    wiredTitle: String? = nil, wiredOn: Bool = false) {
             self.paired = paired; self.linked = linked; self.phoneName = phoneName; self.battery = battery; self.kind = kind
             self.onTether = onTether; self.needs = needs; self.browserName = browserName; self.loginOn = loginOn; self.lockOn = lockOn
             self.dndOn = dndOn; self.edgeOn = edgeOn; self.bigOverDataOn = bigOverDataOn; self.relaySet = relaySet
             self.nowPlaying = nowPlaying; self.mediaPlaying = mediaPlaying; self.mediaCan = mediaCan
+            self.wiredTitle = wiredTitle; self.wiredOn = wiredOn
         }
     }
 
@@ -74,6 +78,8 @@ public enum MenuModel {
                            kind: .action, enabled: on && s.browserName != nil))
         }
         e.append(Entry(id: "sep2", title: "", kind: .separator, enabled: false))
+        // 12-15 owner: Wired Internet was two levels deep and showed no state; now one line with its state and speed.
+        if let w = s.wiredTitle { e.append(Entry(id: "wired", title: w, kind: .toggle(s.wiredOn), enabled: true)) }
         e.append(Entry(id: "login", title: "Open at Login", kind: .toggle(s.loginOn), enabled: true))
         if s.paired {
             e.append(Entry(id: "lock", title: "Lock Mac When Phone Leaves", kind: .toggle(s.lockOn), enabled: true))
@@ -100,4 +106,21 @@ public enum MenuIconState: Equatable {
     }
     /// The badge drawn at the bottom right: none, a hollow ring (not connected), a filled dot with a cable bar (wired).
     public var badge: String { switch self { case .linked: return "none"; case .notLinked, .unpaired: return "ring"; case .wired: return "cable" } }
+}
+
+/// 12-15: the text next to the menu bar icon. Fixed width for a given kind of content (figure-space padding), so the
+/// button doesn't resize every second and slide under the pointer.
+public enum MenuBarTitle {
+    public static func text(live: String?, wiredOn: Bool, wiredDown: Double?, switching: Bool) -> String {
+        if let l = live { return " " + pad(l) }
+        if wiredOn { return " ↓" + WiredStatus.speed(wiredDown ?? 0) }
+        if switching { return " cable…" }
+        return ""
+    }
+    /// "4:32" → " 4:32" (clocks under an hour five wide, "1:02:03" seven), "5%" → "  5%".
+    static func pad(_ s: String) -> String {
+        let width: Int
+        if s.hasSuffix("%") { width = 4 } else if s.filter({ $0 == ":" }).count == 2 { width = 8 } else if s.contains(":") { width = 5 } else { return s }
+        return String(repeating: "\u{2007}", count: max(0, width - s.count)) + s
+    }
 }

@@ -396,6 +396,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self.usbChangeQueued = false
             self.logUsbSeen()
             self.usbTick()
+            self.wired.lookNow()           // 12-15: the phone's tether is seen on the USB change, not on the next 2 s look
         }
     }
     private var usbChangeQueued = false
@@ -947,7 +948,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         refreshMacBeacon(allowPrompt: false)
         // Ferry just started (login, update, reboot): if the phone is near but not linked, ask it to try the link now.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.bleWake("Ferry started") }
-        wired.onChange = { [weak self] in self?.rebuildMenu(); self?.refreshWiredLine()
+        wired.onChange = { [weak self] in self?.wiredSpeedTicker(); self?.rebuildMenu(); self?.refreshWiredLine()
             for d in [1.0, 3.0] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { self?.refreshWiredLine() } } }
         wired.onUp = { [weak self] phoneIp in
             // The cable now carries IP, not the accessory link: wake the phone on its cable address so the Ferry link
@@ -957,6 +958,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self.askLinkOntoTether()       // C: a Wi-Fi session moves onto the cable too
         }
         wired.start()
+        refreshLoginCache()
         startUsbWatch()
         wakePhone()
         // The phone ignores a wake while it still holds the old session (a quick quit-and-reopen): say it again shortly.
@@ -2453,6 +2455,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             post(id: "login", title: "Ferry couldn't change Open at Login", body: "Turn it on or off in System Settings → General → Login Items.")
             SMAppService.openSystemSettingsLoginItems()
         }
+        refreshLoginCache()
         rebuildMenu()
     }
 
@@ -2570,7 +2573,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// C (P1.14): with Wired Internet on, a Wi-Fi session is asked to move onto the tether (the phone dials this address).
     private var tetherAskedAt = Date.distantPast
     func askLinkOntoTether() {
-        guard case .on(let mine) = wired.state, let s = session,
+        guard !leavingTether, case .on(let mine) = wired.state, let s = session,
               TetherMove.ask(kind: s.transportKind, peerHost: s.peerHost, phoneTether: wired.phoneAddress) else { return }
         // At most once a minute: a phone that can't reach this address comes back on Wi-Fi, and must not bounce.
         guard Date().timeIntervalSince(tetherAskedAt) > 60 else { return }
@@ -2594,18 +2597,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
               let v = SCDynamicStoreCopyValue(st, "State:/Network/Global/IPv4" as CFString) as? [String: Any] else { return nil }
         return v["PrimaryInterface"] as? String
     }
-    var wiredMenuTitle: String {
-        switch wired.state {
-        case .on(let a): return "Wired Internet from Phone: on (\(a))"
-        case .starting: return "Wired Internet from Phone: connecting…"
-        case .needsHelper: return "Wired Internet from Phone: needs your password once…"
-        case .failed(let why): return "Wired Internet from Phone: \(why)"
-        case .off:
-            if !wired.enabled { return "Wired Internet from Phone: off" }
-            if gateNoted { return "Wired Internet from Phone: not connected (USB cable dropped: re-plug it)" }
-            return "Wired Internet from Phone: not connected (click to turn on)"
-        }
-    }
     @objc func toggleWired() {
         if case .needsHelper = wired.state { wired.retry(); wired.installHelper(); return }
         if case .failed = wired.state { wired.retry(); return }
@@ -2613,16 +2604,108 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // phone again); only a click on a running one turns it off.
         switch wired.state {
         case .starting: return                              // already connecting: a click must not cancel it
-        case .on: wired.enabled = false; wired.stop("turned off from the menu")
+        case .on: return turnWiredOffSmoothly()
         default: wired.enabled = true
         }
+        // 12-15: the answer to the click comes first ("switching to the cable…" at once), then the phone is asked.
+        if wired.enabled { tetherHoldUntil = Date().addingTimeInterval(30); wired.lookNow() }
+        linkLog("wired: \(wired.enabled ? "turn-on" : "turn-off") asked on the Mac")
         rebuildMenu()
         // Asking the phone to turn its USB tethering on (or off) is the phone app's one tap; over the link we can ask it.
-        if wired.enabled { tetherHoldUntil = Date().addingTimeInterval(30) }
         session?.send(["t": "tether", "on": wired.enabled])
     }
+    /// 12-15 review: turning Wired Internet off while the link ran on the tether cost the link 58 s (12-14 13:44:10 →
+    /// 13:45:08: unreachable, relay, Bluetooth, then Wi-Fi). Make before break: the phone first moves the link to this
+    /// Mac's Wi-Fi address (the same "cable_ip" move, any private address), and only then is the tether taken down.
+    /// Wi-Fi stays joined on standby the whole time (owner 12-15), so the Mac's own internet falls back at once.
+    private var leavingTether = false
+    private func turnWiredOffSmoothly() {
+        let onTether = session.map { $0.transportKind == "wifi" && !wired.phoneAddress.isEmpty && $0.peerHost == wired.phoneAddress } ?? false
+        func finish(_ how: String) {
+            leavingTether = false
+            wired.enabled = false; wired.stop("turned off from the menu")
+            linkLog("wired: turned off (\(how))")
+            rebuildMenu()
+            session?.send(["t": "tether", "on": false])
+        }
+        guard onTether, let ip = Self.wifiIPv4(), !leavingTether else { return finish(onTether ? "no Wi-Fi address to move the link to" : "link not on the tether") }
+        leavingTether = true
+        linkLog("wired: moving the link to Wi-Fi first (\(ip)), then the cable stops")
+        session?.send(["t": "cable_ip", "ip": ip])
+        let start = Date()
+        func check() {
+            guard leavingTether else { return }
+            let moved = session.map { $0.peerHost != wired.phoneAddress } ?? false
+            if moved { return finish(String(format: "link moved to Wi-Fi in %.1f s", Date().timeIntervalSince(start))) }
+            if Date().timeIntervalSince(start) > 4 { return finish("the link did not move in 4 s") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { check() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { check() }
+    }
+    /// This Mac's IPv4 address on its Wi-Fi, if joined.
+    static func wifiIPv4() -> String? {
+        guard let name = CWWiFiClient.shared().interface()?.interfaceName else { return nil }
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return nil }
+        defer { freeifaddrs(head) }
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard String(cString: p.pointee.ifa_name) == name, let sa = p.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
+            var a = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &a, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
+            return String(cString: buf)
+        }
+        return nil
+    }
+
     /// Until then the cable is left alone: the phone is switching USB tethering on.
-    var tetherHoldUntil = Date.distantPast
+    var tetherHoldUntil = Date.distantPast { didSet { if tetherHoldUntil > Date() { scheduleSwitchingCheck() } } }
+    /// "Switching…" must end on its own when the hold runs out, even if nothing else changes.
+    private func scheduleSwitchingCheck() {
+        let at = tetherHoldUntil.timeIntervalSinceNow + 0.1
+        DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in self?.rebuildMenu() }
+    }
+
+    /// 12-15: what Wired Internet is doing, for the menu line, the Ferry window's tile and the menu bar title.
+    var wiredPhase: WiredStatus.Phase {
+        let engine: String, why: String?
+        switch wired.state {
+        case .on: engine = "on"; why = nil
+        case .starting: engine = "starting"; why = nil
+        case .needsHelper: engine = "needsHelper"; why = nil
+        case .failed(let w): engine = "failed"; why = w
+        case .off: engine = "off"; why = nil
+        }
+        return WiredStatus.phase(engine: engine, enabled: wired.enabled, asked: Date() < tetherHoldUntil,
+                                 primary: wiredLine.badge, cableDropped: gateNoted, failure: why)
+    }
+    /// Live speed through the phone (bytes per second, down and up), while Wired Internet is on.
+    private(set) var wiredRate: (down: Double, up: Double)?
+    private var wiredMeters = (down: RateMeter(), up: RateMeter())
+    private var wiredTimer: Timer?
+    /// Runs a 1 s speed reading while Wired Internet is on; stops when it ends.
+    func wiredSpeedTicker() {
+        let on: Bool = { if case .on = wired.state { return true }; return false }()
+        if on, wiredTimer == nil {
+            wiredMeters = (RateMeter(), RateMeter()); wiredRate = nil
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.wiredSpeedTick() }
+            RunLoop.main.add(t, forMode: .common)      // keeps ticking while the menu is open (event-tracking mode)
+            wiredTimer = t
+            wiredSpeedTick()
+        } else if !on, let t = wiredTimer {
+            t.invalidate(); wiredTimer = nil; wiredRate = nil; updateLiveTitle()
+        }
+    }
+    private func wiredSpeedTick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        wiredMeters.down.add(now: now, moved: Int64(clamping: wired.bytesIn))
+        wiredMeters.up.add(now: now, moved: Int64(clamping: wired.bytesOut))
+        if let d = wiredMeters.down.rate, let u = wiredMeters.up.rate { wiredRate = (d, u) }
+        refreshWiredLine()
+        updateLiveTitle()
+        if menuOpen { refreshOpenMenu() }
+        if isViewLoadedHub { hub.refreshWired() }
+    }
 
     /// Android won't let an app switch the hotspot on, so the phone is asked to (a notification, or its settings screen
     /// opened directly), and the Mac joins the network as soon as it appears. Hold ⌥ to re-enter the network details.
@@ -3468,10 +3551,20 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         rebuildMenu()
     }
     func updateLiveTitle() {
-        let s = liveOrder.reversed().compactMap { live[$0]?.short }.first
-        let t = session == nil ? "" : (s.map { " " + $0 } ?? "")
-        if item.button?.title != t { item.button?.title = t; item.button?.imagePosition = t.isEmpty ? .imageOnly : .imageLeading }
+        let s = session == nil ? nil : liveOrder.reversed().compactMap { live[$0]?.short }.first
+        // 12-15 owner: show that the cable carries the internet, at its real speed. A phone live activity (a timer,
+        // progress) still comes first while it lasts.
+        let p = wiredPhase
+        let t = MenuBarTitle.text(live: s, wiredOn: p == .on, wiredDown: wiredRate?.down, switching: p == .switching)
+        guard t != shownTitle, let b = item.button else { return }
+        shownTitle = t
+        // Digits all one width, padding in figure spaces: the button keeps its size while the number changes, so it
+        // never moves under the pointer (a click on a moving button can miss: suspected in the 12-15 review).
+        let f = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
+        b.attributedTitle = NSAttributedString(string: t, attributes: [.font: f])
+        b.imagePosition = t.isEmpty ? .imageOnly : .imageLeading
     }
+    private var shownTitle = "" 
 
     // MARK: Focus
 
@@ -3564,7 +3657,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// P5.3: how the phone is linked, in words, with what is limited on that link (Ferry window status line).
     var linkDescription: String {
         guard let s = session else { return "Not connected" }
-        return LinkStatus.linked(kind: s.transportKind, privateNet: privnet.isPrivate(s.peerHost), overData: bigOverData)
+        let tether = s.transportKind == "wifi" && !wired.phoneAddress.isEmpty && s.peerHost == wired.phoneAddress
+        return LinkStatus.linked(kind: s.transportKind, privateNet: privnet.isPrivate(s.peerHost), overData: bigOverData, onTether: tether)
     }
     var loginItemOn: Bool { SMAppService.mainApp.status == .enabled }
     /// The browser "Open … Page on Phone" would read, if any (Ferry window button).
@@ -3625,18 +3719,54 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let tether = k == "wifi" && !wired.phoneAddress.isEmpty && session?.peerHost == wired.phoneAddress
         return MenuModel.State(paired: hasPairedPhone, linked: session != nil, phoneName: phoneName, battery: battery, kind: k, onTether: tether,
                                needs: needsYou.map(\.text), browserName: lastBrowserId.flatMap { Self.browsers[$0]?.name },
-                               loginOn: SMAppService.mainApp.status == .enabled, lockOn: lockWhenAway, dndOn: phoneFocus,
+                               loginOn: loginOnCached, lockOn: lockWhenAway, dndOn: phoneFocus,
                                edgeOn: UniversalControl.enabled, bigOverDataOn: bigOverData, relaySet: relayBase != nil,
-                               nowPlaying: phoneMedia.now?.line, mediaPlaying: phoneMedia.now?.playing ?? false, mediaCan: phoneMedia.now?.can ?? [])
+                               nowPlaying: phoneMedia.now?.line, mediaPlaying: phoneMedia.now?.playing ?? false, mediaCan: phoneMedia.now?.can ?? [],
+                               wiredTitle: hasPairedPhone || WiredStatus.isOn(wiredPhase) ? WiredStatus.menuTitle(wiredPhase, down: wiredRate?.down, up: wiredRate?.up) : nil,
+                               wiredOn: WiredStatus.isOn(wiredPhase))
+    }
+    /// SMAppService's status is a call to another process: read off the main thread, so opening the menu never waits on it.
+    private var loginOnCached = false
+    func refreshLoginCache() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let on = SMAppService.mainApp.status == .enabled
+            DispatchQueue.main.async { [weak self] in self?.loginOnCached = on }
+        }
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === moreSub {
+            let src = moreMenu(), items = src.items
+            src.removeAllItems(); menu.removeAllItems(); items.forEach(menu.addItem)
+            return
+        }
         guard menu === mainMenu else { return }
+        let t0 = ProcessInfo.processInfo.systemUptime
         menu.removeAllItems()
         for e in MenuModel.entries(menuState) { menu.addItem(menuItem(e)) }
+        menuBuildMs = (ProcessInfo.processInfo.systemUptime - t0) * 1000
     }
-    public func menuWillOpen(_ menu: NSMenu) { if menu === mainMenu { menuOpen = true } }
-    public func menuDidClose(_ menu: NSMenu) { if menu === mainMenu { menuOpen = false } }
+    // 12-15 review: the owner's clicks on the menu bar button sometimes do nothing with IINA or Claude in front, and the
+    // log could not tell "the click never reached Ferry" from "the menu opened and shut". Now every open and close is
+    // logged with the app in front, how long after the click it opened and how long building it took.
+    private var menuBuildMs = 0.0, menuOpenedAt = 0.0
+    public func menuWillOpen(_ menu: NSMenu) {
+        guard menu === mainMenu else { return }
+        menuOpen = true
+        let now = ProcessInfo.processInfo.systemUptime
+        menuOpenedAt = now
+        let click = NSApp.currentEvent.map { String(format: "%.0f ms after the click", (now - $0.timestamp) * 1000) } ?? "no click event"
+        linkLog(String(format: "menu: opened, %@, built in %.1f ms, in front: %@", click, menuBuildMs,
+                       NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"))
+    }
+    public func menuDidClose(_ menu: NSMenu) {
+        guard menu === mainMenu else { return }
+        menuOpen = false
+        linkLog(String(format: "menu: closed after %.1f s", ProcessInfo.processInfo.systemUptime - menuOpenedAt))
+        refreshLoginCache()
+    }
+    /// The "More" submenu, filled only when it opens (it is the slow part: devices, hotspot, settings).
+    private let moreSub = NSMenu()
 
     /// While open: same entries → titles and states change in place; a different list waits for the next open.
     private func refreshOpenMenu() {
@@ -3658,7 +3788,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             "lock": (#selector(toggleLock), ""), "dnd": (#selector(togglePhoneFocus), ""), "edge": (#selector(toggleUniversal), ""),
             "bigdata": (#selector(toggleBigOverData), ""), "open": (#selector(showHub), "0"), "log": (#selector(saveLogForBugReport), ""),
             "quit": (#selector(NSApplication.terminate(_:)), "q"),
-            "npToggle": (#selector(mediaToggle), ""), "npNext": (#selector(mediaNext), ""), "npPrev": (#selector(mediaPrev), "")]
+            "npToggle": (#selector(mediaToggle), ""), "wired": (#selector(toggleWired), ""), "npNext": (#selector(mediaNext), ""), "npPrev": (#selector(mediaPrev), "")]
         let a = actions[e.id]
         let i = NSMenuItem(title: e.title, action: a?.0, keyEquivalent: a?.1 ?? "")
         i.identifier = .init(e.id)
@@ -3667,7 +3797,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         switch e.kind {
         case .toggle(let on): i.state = on ? .on : .off
         case .needs: i.action = #selector(showHub)        // the hub's Needs you box has the button for it
-        case .more: i.submenu = moreMenu()
+        case .more: moreSub.delegate = self; moreSub.autoenablesItems = true; i.submenu = moreSub
         default: break
         }
         if e.id == "bigdata" { i.toolTip = FarGuard.costLine() }
@@ -3723,10 +3853,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             hs.toolTip = "Asks the phone to turn on its hotspot and joins it. Hold ⌥ to change the network name or password."
             m.addItem(hs)
         }
-        let wi = NSMenuItem(title: wiredMenuTitle, action: #selector(toggleWired), keyEquivalent: ""); wi.target = self
-        if case .on = wired.state { wi.state = .on } else { wi.state = .off }
-        wi.toolTip = "Uses your phone's internet over the USB cable, like wired Ethernet. On the phone: Ferry → Share internet with Mac (or turn on USB tethering)."
-        m.addItem(wi)
         m.addItem(.separator())
         let f = NSMenuItem(title: "Browse Phone Files (USB)…", action: #selector(openFiles), keyEquivalent: ""); f.target = self; m.addItem(f)
         let rp = NSMenuItem(title: "Recent Photos from Phone…", action: on ? #selector(openRecentPhotos) : nil, keyEquivalent: ""); rp.target = self
@@ -3741,7 +3867,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         m.addItem(.separator())
         let sh = NSMenuItem(title: "Settings", action: nil, keyEquivalent: ""); sh.isEnabled = false; m.addItem(sh)
         let li = NSMenuItem(title: "Open Ferry at Login", action: #selector(toggleLoginItem), keyEquivalent: ""); li.target = self
-        li.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        li.state = loginOnCached ? .on : .off
         li.toolTip = "Ferry starts quietly in the menu bar when you log in, so your phone stays linked after a restart."
         m.addItem(li)
         let l = NSMenuItem(title: "Lock Mac When Phone Leaves", action: #selector(toggleLock), keyEquivalent: ""); l.target = self

@@ -51,4 +51,40 @@ func cableCopyTests() {
         check(WiredStatus.line(wiredOn: true, tunName: "utun7", primaryInterface: "en0")?.contains("still goes another way (en0)") == true, "not primary: said plainly")
         check(WiredStatus.line(wiredOn: false, tunName: "utun7", primaryInterface: "utun7") == nil, "off: cleared")
     }
+    test("Wired Internet: state the person can see, live speed (owner 12-15)") {
+        typealias W = WiredStatus
+        check(W.phase(engine: "off", enabled: true, asked: true, primary: false, cableDropped: false) == .switching, "asked, not up yet: switching at once")
+        check(W.phase(engine: "off", enabled: true, asked: false, primary: false, cableDropped: false) == .off, "idle: off")
+        check(W.phase(engine: "off", enabled: false, asked: true, primary: false, cableDropped: false) == .off, "turned off wins over a stale ask")
+        check(W.phase(engine: "off", enabled: true, asked: false, primary: false, cableDropped: true) == .cableDropped, "cable dropped: said")
+        check(W.phase(engine: "starting", enabled: true, asked: false, primary: false, cableDropped: false) == .switching, "starting: switching")
+        check(W.phase(engine: "on", enabled: true, asked: false, primary: true, cableDropped: false) == .on, "primary: on")
+        check(W.phase(engine: "on", enabled: true, asked: false, primary: false, cableDropped: false) == .otherRoute, "up but not primary: said")
+        check(W.phase(engine: "failed", enabled: true, asked: false, primary: false, cableDropped: false, failure: "x") == .failed("x"), "failed: the reason")
+        check(W.isOn(.on) && W.isOn(.otherRoute) && !W.isOn(.switching), "on means the engine runs")
+        let widths = [0, 999, 512_000, 999_499, 999_500, 2_100_000, 12_340_000, 250_000_000].map { W.speed(Double($0)).count }
+        check(Set(widths) == [9], "speed always nine wide: \(widths)")
+        check(W.speed(2_100_000).hasSuffix("2.1 MB/s") && W.speed(512_000).hasSuffix("512 KB/s"), "units: \(W.speed(2_100_000)) \(W.speed(512_000))")
+        check(W.speed(-5).hasSuffix("0 KB/s"), "never negative")
+        check(W.menuTitle(.on, down: 2_100_000, up: 80_000) == "Wired Internet: on   ↓ 2.1 MB/s  ↑ 80 KB/s", "menu line: \(W.menuTitle(.on, down: 2_100_000, up: 80_000))")
+        check(W.menuTitle(.switching, down: nil, up: nil).contains("switching to the cable"), "switching said in the menu")
+        check(W.tileDetail(.on, down: 2_100_000) == "On · ↓ 2.1 MB/s", "tile: \(W.tileDetail(.on, down: 2_100_000))")
+        check(W.tileDetail(.off, down: nil).hasPrefix("Off"), "tile says off")
+        check(LinkStatus.linked(kind: "wifi", privateNet: false, overData: false, onTether: true).hasPrefix("Connected by cable"), "status line: the tether is the cable")
+        check(LinkStatus.linked(kind: "wifi", privateNet: false, overData: false) == "Connected over Wi-Fi: everything works", "plain Wi-Fi unchanged")
+    }
+    test("menu bar title keeps its width (12-15 review)") {
+        let a = MenuBarTitle.text(live: nil, wiredOn: true, wiredDown: 900, switching: false)
+        let b = MenuBarTitle.text(live: nil, wiredOn: true, wiredDown: 23_400_000, switching: false)
+        check(a.count == b.count, "wired speed: same width (\(a) / \(b))")
+        check(MenuBarTitle.text(live: "4:32", wiredOn: true, wiredDown: 1, switching: false).count
+              == MenuBarTitle.text(live: "14:32", wiredOn: false, wiredDown: nil, switching: false).count, "clock: same width")
+        check(MenuBarTitle.text(live: "5%", wiredOn: false, wiredDown: nil, switching: false).count
+              == MenuBarTitle.text(live: "100%", wiredOn: false, wiredDown: nil, switching: false).count, "percent: same width")
+        check(MenuBarTitle.text(live: nil, wiredOn: false, wiredDown: nil, switching: true) == " cable…", "switching shown at once")
+        check(MenuBarTitle.text(live: nil, wiredOn: false, wiredDown: nil, switching: false).isEmpty, "nothing: icon only")
+        let on = MenuModel.entries(.init(paired: true, linked: true, wiredTitle: "Wired Internet: on", wiredOn: true))
+        check(on.contains { $0.id == "wired" && $0.kind == .toggle(true) }, "wired is a top-level toggle")
+        check(!MenuModel.entries(.init(paired: false, linked: false)).contains { $0.id == "wired" }, "no phone, nothing to offer")
+    }
 }

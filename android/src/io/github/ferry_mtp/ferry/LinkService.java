@@ -255,6 +255,12 @@ public class LinkService extends Service implements Link.Listener {
         if (u != null && !u.closed) { usbRetries = 0; return; }
         // In File transfer the old accessory entry lingers but can't be opened; the next mode change brings it back.
         if (usbMtpAny) { usbRetries = 0; return; }
+        // 12-15 review: with USB tethering on, the cable carries IP and the link runs over it; the accessory can't open
+        // (12-14: 20 tries, all ENODEV). Stop until the next plug-in or mode change. USB_STATE's rndis/ncm: every Android.
+        if (FerryInput.usbTetherState(this) == 1) {
+            if (usbRetries > 0) FerryInput.log("usb: tethering is on, the cable link waits (the link runs over the tether)");
+            usbRetries = 0; return;
+        }
         if (++usbRetries > 20) { usbRetries = 0; return; }
         android.hardware.usb.UsbAccessory[] list = getSystemService(android.hardware.usb.UsbManager.class).getAccessoryList();
         FerryInput.log("usb: retry " + usbRetries + ", accessory " + (list != null && list.length > 0 ? "attached" : "gone"));

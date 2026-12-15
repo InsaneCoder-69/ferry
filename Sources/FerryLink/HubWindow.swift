@@ -85,6 +85,12 @@ final class HubTile: NSControl {
         }
         alphaValue = isEnabled ? 1 : 0.45
     }
+    /// 12-15: a tile that is also a switch shows what it is doing (Wired Internet: on and its speed, switching, off).
+    func show(detail d: String, on: Bool) {
+        if detail.stringValue != d { detail.stringValue = d; setAccessibilityHelp(d) }
+        detail.textColor = on ? .systemGreen : .secondaryLabelColor
+        icon.symbolConfiguration = .init(pointSize: 16, weight: on ? .bold : .semibold)
+    }
     override func mouseEntered(with e: NSEvent) { hovering = true }
     override func mouseExited(with e: NSEvent) { hovering = false }
     override func mouseDown(with e: NSEvent) {
@@ -129,6 +135,7 @@ final class HubWindowController: NSWindowController {
     private var phoneTiles: [HubTile] = []
     /// Ring and Clipboard also work with no link, over the Bluetooth side channel, while the Mac's beacon runs.
     private var bleTiles: [HubTile] = []
+    private var wiredTile: HubTile?
     private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch(), ucSwitch = NSSwitch(), dndSwitch = NSSwitch()
     private let needsBox = NSStackView()
     private let setupBox = NSStackView()
@@ -185,7 +192,8 @@ final class HubWindowController: NSWindowController {
             tile("Quick Share", "To any Android phone nearby", "dot.radiowaves.left.and.right", .systemOrange, #selector(LinkController.quickShareSend), phone: false),
             tile("Ring", "Find your phone", "bell.and.waves.left.and.right.fill", .systemOrange, #selector(LinkController.ring), phone: true),
             tile("Hotspot", "Join the phone's hotspot in one click", "personalhotspot", .systemOrange, #selector(LinkController.joinHotspot), phone: false),
-            tile("Wired Internet", "The phone's internet over the cable", "cable.connector", .systemOrange, #selector(LinkController.toggleWired), phone: false)])
+            { let t = tile("Wired Internet", "The phone's internet over the cable", "cable.connector", .systemOrange, #selector(LinkController.toggleWired), phone: false)
+              wiredTile = t; return t }()])
         let netRow = section("Your devices", [
             tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemPurple, #selector(LinkController.pair), phone: false),
             // 12-13 owner: "basic common sense to add pair and unpair": removing a phone was two menus deep.
@@ -395,6 +403,13 @@ final class HubWindowController: NSWindowController {
         refresh()
     }
 
+    /// The Wired Internet tile's live line (also every second while it runs, for the speed).
+    func refreshWired() {
+        guard let link, let t = wiredTile else { return }
+        let p = link.wiredPhase
+        t.show(detail: WiredStatus.tileDetail(p, down: link.wiredRate?.down), on: WiredStatus.isOn(p))
+    }
+
     func refresh() {
         guard let link else { return }
         let on = link.isConnected
@@ -419,6 +434,7 @@ final class HubWindowController: NSWindowController {
         lockSwitch.state = link.lockWhenAway ? .on : .off
         ucSwitch.state = UniversalControl.enabled ? .on : .off
         dndSwitch.state = link.phoneFocus ? .on : .off; dndSwitch.isEnabled = on
+        refreshWired()
         // P5.1: the Mac's own setup, one ordered list with a tick per step; hidden once every needed step is done.
         link.readMacNotifications()
         setupBox.arrangedSubviews.forEach { $0.removeFromSuperview() }

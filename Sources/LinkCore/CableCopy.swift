@@ -160,6 +160,69 @@ public enum WiredStatus {
     public static func badge(wiredOn: Bool, tunName: String?, primaryInterface: String?) -> Bool {
         wiredOn && tunName != nil && tunName == primaryInterface
     }
+
+    /// 12-15 owner: "zero signals that wired is working", "show real-time network speed". What Wired Internet is doing,
+    /// in one word for the menu, the Ferry window's tile and the menu bar.
+    public enum Phase: Equatable {
+        case off, switching, on, needsPassword, cableDropped, failed(String)
+        /// otherRoute: on, but the Mac's internet still goes another way (not the primary route yet).
+        case otherRoute
+    }
+
+    /// From the engine's state: asked: a turn-on was asked (Mac or phone) and not answered yet.
+    public static func phase(engine: String, enabled: Bool, asked: Bool, primary: Bool, cableDropped: Bool, failure: String? = nil) -> Phase {
+        switch engine {
+        case "on": return primary ? .on : .otherRoute
+        case "starting": return .switching
+        case "needsHelper": return .needsPassword
+        case "failed": return .failed(failure ?? "it didn't start")
+        default:
+            if !enabled { return .off }
+            if asked { return .switching }
+            return cableDropped ? .cableDropped : .off
+        }
+    }
+
+    /// "12.3 MB/s", " 512 KB/s": always nine characters wide (U+2007 figure spaces pad), so a title that shows it never
+    /// changes width with the number (a menu bar button that moves under the pointer is a missed click).
+    public static func speed(_ bytesPerSecond: Double) -> String {
+        let fig = "\u{2007}"
+        let b = max(0, bytesPerSecond)
+        let s = b >= 999_500 ? String(format: "%.1f MB/s", min(b / 1_000_000, 99.9)) : String(format: "%.0f KB/s", b / 1000)
+        return String(repeating: fig, count: max(0, 9 - s.count)) + s
+    }
+
+    /// The menu's top-level Wired Internet line.
+    public static func menuTitle(_ p: Phase, down: Double?, up: Double?) -> String {
+        switch p {
+        case .on:
+            guard let d = down, let u = up else { return "Wired Internet: on" }
+            return "Wired Internet: on   ↓ " + trim(speed(d)) + "  ↑ " + trim(speed(u))
+        case .otherRoute: return "Wired Internet: up, the Mac's internet still goes another way"
+        case .switching: return "Wired Internet: switching to the cable…"
+        case .needsPassword: return "Wired Internet: needs your password once…"
+        case .cableDropped: return "Wired Internet: the cable dropped (re-plug it)"
+        case .failed(let why): return "Wired Internet: \(why)"
+        case .off: return "Wired Internet"
+        }
+    }
+
+    /// The Ferry window tile's second line.
+    public static func tileDetail(_ p: Phase, down: Double?) -> String {
+        switch p {
+        case .on: return down.map { "On · ↓ " + trim(speed($0)) } ?? "On: the Mac's internet is the cable"
+        case .otherRoute: return "Up, not yet the Mac's internet"
+        case .switching: return "Switching to the cable…"
+        case .needsPassword: return "Needs your password once"
+        case .cableDropped: return "Cable dropped: re-plug it"
+        case .failed: return "Didn't start: click to retry"
+        case .off: return "Off · click to use the phone's internet over the cable"
+        }
+    }
+
+    public static func isOn(_ p: Phase) -> Bool { p == .on || p == .otherRoute }
+
+    private static func trim(_ s: String) -> String { s.trimmingCharacters(in: CharacterSet(charactersIn: "\u{2007}")) }
 }
 
 /// C. Wired Internet on: the link belongs on the tether (the cable), not on Wi-Fi. The Mac wakes the phone on the tether
