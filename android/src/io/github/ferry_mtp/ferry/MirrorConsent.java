@@ -1,15 +1,16 @@
 package io.github.ferry_mtp.ferry;
 
 /**
- * Android asks for consent every time an app captures the screen. That answer is the person's: Ferry presses Start on
- * it only when they turned "Start screen sharing without asking" on in Ferry's phone app (off by default), and only for
- * a few seconds right after the Mac asked. Pure logic for the host tests (MirrorConsentTest).
+ * Android asks for consent every time an app captures the screen. Owner's decision (12-13, restored 12-15): once the
+ * one switch ("Ferry: use from Mac") is on, the Mac uses the phone with no prompts, so Ferry presses Start on that box
+ * by default, and only for a few seconds right after a paired Mac asked. The person can turn it off on the phone
+ * ("Start screen sharing without asking"). Pure logic for the host tests (MirrorConsentTest).
  */
 final class MirrorConsent {
     private MirrorConsent() {}
     static final String PREF = "autoAcceptMirror";
-    /** Off until the person turns it on, on the phone. */
-    static final boolean DEFAULT = false;
+    /** On: continuity works by itself. Off on the phone if the person wants to answer Android's box themselves. */
+    static final boolean DEFAULT = true;
     /** How long after the Mac's request the prompt may be answered for them: long enough for the box to appear. */
     static final long WINDOW_MS = 8_000;
 

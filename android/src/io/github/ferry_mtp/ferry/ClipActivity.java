@@ -77,8 +77,10 @@ public class ClipActivity extends Activity {
                 FerryInput.log("clip: the copy is marked sensitive, not sent");
                 return SKIPPED;
             }
-            if (!LinkService.newerThanLastSync(pd.getTimestamp())) return SKIPPED;
-            if (maxAgeMs > 0 && !CopySignal.recent(pd.getTimestamp(), android.os.SystemClock.elapsedRealtime(), maxAgeMs)) return SKIPPED;
+            // Ferry's own copy of the Mac's clipboard: never sent back.
+            if ("From Mac".contentEquals(pd.getLabel() == null ? "" : pd.getLabel())) { FerryInput.log("clip: skipped, it came from the Mac"); return SKIPPED; }
+            if (!LinkService.newerThanLastSync(pd.getTimestamp())) { FerryInput.log("clip: skipped, not newer than the last one synced"); return SKIPPED; }
+            if (maxAgeMs > 0 && !CopySignal.recent(pd.getTimestamp(), System.currentTimeMillis(), maxAgeMs)) { FerryInput.log("clip: skipped, older than " + maxAgeMs / 60_000 + " min"); return SKIPPED; }
         }
         ClipData c = cm.getPrimaryClip();
         ClipData.Item it = c != null && c.getItemCount() > 0 ? c.getItemAt(0) : null;

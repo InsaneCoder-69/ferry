@@ -37,11 +37,11 @@ codesign --verify --strict "$tmp/x/Ferry.app" || die "Ferry.app failed its signa
 # FERRY_REQUIREMENT overrides it only for a local test zip (FERRY_ZIP as a path or file://), never for a download.
 REQ='identifier "io.github.ferry-mtp.Ferry" and certificate leaf = H"1bcbad6e83265a60d1d7dab1376c23b1dbacd25f"'
 case "$URL" in /*|file://*) REQ="${FERRY_REQUIREMENT:-$REQ}" ;; esac
-codesign --verify --strict -R="=$REQ" "$tmp/x/Ferry.app" \
+codesign --verify --strict -R="$REQ" "$tmp/x/Ferry.app" \
   || die "Ferry.app is signed, but not with the Ferry project's identity. Not installed."
 NETD="$tmp/x/Ferry.app/Contents/Helpers/ferry-netd"
 if [ -e "$NETD" ]; then
-  codesign --verify --strict -R='=certificate leaf = H"1bcbad6e83265a60d1d7dab1376c23b1dbacd25f"' "$NETD" 2>/dev/null \
+  codesign --verify --strict -R='certificate leaf = H"1bcbad6e83265a60d1d7dab1376c23b1dbacd25f"' "$NETD" 2>/dev/null \
     || { case "$URL" in /*|file://*) [ -n "${FERRY_REQUIREMENT:-}" ] ;; *) false ;; esac; } \
     || die "Ferry's network helper is not signed with the Ferry project's identity. Not installed."
 fi

@@ -331,7 +331,8 @@ public class FerryInput extends AccessibilityService {
 
     private static long lastPull;
     private final Runnable pull = () -> {
-        if (!LinkService.linked() && !BleChannel.usable()) return;      // no link: Bluetooth may still carry the text
+        // No link: the copy is still read; LinkService sends it over Bluetooth, or holds it for when the Mac is back.
+        if (LinkService.instance == null) return;
         lastPull = SystemClock.uptimeMillis();
         try {
             startActivity(new Intent(this, ClipActivity.class).setAction(ClipActivity.ACTION_PULL)
@@ -341,7 +342,7 @@ public class FerryInput extends AccessibilityService {
 
     private void pullClipSoon() {
         // No cable or Wi-Fi link: Bluetooth may still carry the text (same rule as the pull itself).
-        if ((!LinkService.linked() && !BleChannel.usable()) || SystemClock.uptimeMillis() - lastPull < 800) return;
+        if (LinkService.instance == null || SystemClock.uptimeMillis() - lastPull < 800) return;   // not paired / Ferry off
         // Android's own "Copied" popup after Ferry put the Mac's copy on the clipboard: nothing new to send.
         if (SystemClock.uptimeMillis() - LinkService.macClipAt < 2500) return;
         h.removeCallbacks(pull); h.postDelayed(pull, 350);         // let the app finish writing the clipboard
@@ -351,13 +352,15 @@ public class FerryInput extends AccessibilityService {
      *  (CopySignal, tested in CopySignalTest). For a tap whose event carries no text, the tapped view's own text and id. */
     private boolean looksLikeCopy(AccessibilityEvent e) {
         int t = e.getEventType();
+        boolean overlay = t == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && "com.android.systemui".contentEquals(String.valueOf(e.getPackageName()));
+        if (overlay && SystemClock.uptimeMillis() - overlaySeenAt < 3000) return false;   // it changes many times while it shows
         if (t != AccessibilityEvent.TYPE_VIEW_CLICKED && t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                && t != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return false;
+                && t != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED && !overlay) return false;
         StringBuilder b = new StringBuilder();
         for (CharSequence c : e.getText()) b.append(c).append(' ');
         if (e.getContentDescription() != null) b.append(e.getContentDescription());
         String srcText = null, viewId = null;
-        if (t == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+        if (t == AccessibilityEvent.TYPE_VIEW_CLICKED || overlay) {
             try {
                 AccessibilityNodeInfo n = e.getSource();
                 if (n != null) {
@@ -369,9 +372,12 @@ public class FerryInput extends AccessibilityService {
         }
         String copyWord = null;
         try { copyWord = android.content.res.Resources.getSystem().getString(android.R.string.copy); } catch (Exception ignored) { }
-        return CopySignal.looksLikeCopy(t, String.valueOf(e.getPackageName()), e.getClassName() == null ? null : e.getClassName().toString(),
-                b.toString(), srcText, viewId, copyWord);
+        boolean copy = CopySignal.looksLikeCopy(t, String.valueOf(e.getPackageName()), e.getClassName() == null ? null : e.getClassName().toString(),
+                b.toString(), overlay ? null : srcText, viewId, copyWord);
+        if (copy && overlay) overlaySeenAt = SystemClock.uptimeMillis();
+        return copy;
     }
+    private static long overlaySeenAt;
 
     // ------------------------------------------------------------------ file mode for the Mac's fast lane
     //

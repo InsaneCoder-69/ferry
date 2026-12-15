@@ -129,10 +129,10 @@ final class MacSideBridge: NSObject {
               let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
         for ps in list {
             guard let d = IOPSGetPowerSourceDescription(info, ps)?.takeUnretainedValue() as? [String: Any] else { continue }
-            let internal = (d[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType
+            let isInternalBattery = (d[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType
             if let b = MacSide.battery(current: d[kIOPSCurrentCapacityKey] as? Int, max: d[kIOPSMaxCapacityKey] as? Int,
                                        charging: (d[kIOPSIsChargingKey] as? Bool ?? false) || (d[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue,
-                                       isInternal: internal) { return b }
+                                       isInternal: isInternalBattery) { return b }
         }
         return nil
     }

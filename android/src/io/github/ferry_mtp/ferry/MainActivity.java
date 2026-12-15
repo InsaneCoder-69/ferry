@@ -187,7 +187,7 @@ public class MainActivity extends Activity {
         footer.addView(label("MORE"));
         Button lg = item("Share a log for a bug report", R.drawable.ui_log, pal.text2, pal.text, true, v -> shareLog());
         footer.addView(lg, itemLp());
-        // The screen-share consent is the person's: Ferry answers it for them only after they turn this on (off by default).
+        // Screen-share consent: Ferry answers it by default (owner's no-prompts decision); the person can turn that off here.
         Button ma = item(mirrorAutoLabel(), R.drawable.ui_screen, pal.blue, pal.text, false, v -> toggleMirrorAuto((Button) v));
         ma.setContentDescription(mirrorAutoSpoken());
         footer.addView(ma, itemLp());

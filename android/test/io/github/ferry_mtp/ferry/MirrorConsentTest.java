@@ -6,7 +6,7 @@ public class MirrorConsentTest {
     static void check(boolean ok, String what) { n++; if (!ok) { bad++; System.out.println("MirrorConsentTest FAIL " + what); } }
 
     public static void main(String[] a) {
-        check(!MirrorConsent.DEFAULT, "off by default");
+        check(MirrorConsent.DEFAULT, "on by default (owner's no-prompts decision)");
         check(MirrorConsent.WINDOW_MS <= 10_000, "window is short (at most 10 s)");
         check(MirrorConsent.armUntil(false, 1_000) == 0, "off: never armed");
         check(MirrorConsent.armUntil(true, 1_000) == 1_000 + MirrorConsent.WINDOW_MS, "on: armed for the window");

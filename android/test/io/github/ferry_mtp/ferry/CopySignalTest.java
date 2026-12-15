@@ -36,6 +36,16 @@ public class CopySignalTest {
         check(!CopySignal.looksLikeCopy(CopySignal.NOTIFICATION, "com.app", null, "New message", null, null, null), "an ordinary toast");
         check(!CopySignal.looksLikeCopy(2048, "com.app", null, "Copied", null, null, null), "other event types");
 
+        // Seen on the Android 16 emulator, 12-15: the text toolbar's Copy has the same text and description, and the
+        // overlay's window event is bare while its view is "clipboard_ui". Both were missed before.
+        check(CopySignal.looksLikeCopy(CopySignal.CLICKED, "com.google.android.contacts", "android.widget.LinearLayout", "Copy Copy", null, null, "Copy"), "Copy said twice (text + description)");
+        check(CopySignal.looksLikeCopy(CopySignal.CLICKED, "com.app", null, "Copy link Copy link", null, null, "Copy"), "Copy link said twice");
+        check(!CopySignal.looksLikeCopy(CopySignal.CLICKED, "com.app", null, "Copy Cut", null, null, "Copy"), "two different words are not doubled");
+        check(CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.android.systemui", "android.view.ViewGroup", "Clipboard", null, "com.android.systemui:id/clipboard_ui", null), "the overlay's view");
+        check(CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.android.systemui", null, "", null, "com.android.systemui:id/clipboard_overlay_view", null), "a maker's overlay id");
+        check(!CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.android.systemui", null, "", null, "com.android.systemui:id/notification_panel", null), "other System UI views");
+        check(!CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.app", null, "Clipboard", null, "com.app:id/clipboard_ui", null), "an app's own clipboard view");
+
         // Which copy is newest: the Mac's copy landing on the phone at t=100 means an older phone copy (t=90) isn't sent
         // when Ferry opens, and a newer one (t=120) is, once.
         CopySignal.resetForTest();

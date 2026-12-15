@@ -76,8 +76,8 @@ public class LinkService extends Service implements Link.Listener {
     static volatile String lastClip;
     /** When Ferry last put something from the Mac on the phone's clipboard (uptime ms). */
     static volatile long macClipAt;
-    /** elapsedRealtime of the newest clipboard copy sent to or received from the Mac (Android stamps each copy with
-     *  that clock: ClipDescription.getTimestamp). An automatic send only goes when the phone's copy is newer. */
+    /** Wall-clock time of the newest clipboard copy sent to or received from the Mac (Android stamps each copy with
+     *  System.currentTimeMillis: ClipDescription.getTimestamp). An automatic send only goes when the phone's copy is newer. */
     static void clipSynced(long stamp) { CopySignal.synced(stamp); }
     /** A copy stamped 0 (an app that set no time) counts as new, as before. */
     static boolean newerThanLastSync(long stamp) { return CopySignal.isNew(stamp); }
@@ -1035,6 +1035,7 @@ public class LinkService extends Service implements Link.Listener {
         statusRedraws = 0;
         stopDiscovery();
         BleChannel.link(true);                  // the link carries everything now: Bluetooth closes
+        sendHeldClip();                         // a copy made while apart
         setStatus(FarGuard.connectedLine(l.macName, l.kind(), prefs(this).getBoolean(FarGuard.PREF, false)));
         sendInfo();
         sendBatteryMode();
@@ -1136,8 +1137,35 @@ public class LinkService extends Service implements Link.Listener {
 
     void send(JSONX m) {
         Link l = link;
-        if (l == null || l.closed) { BleChannel.offer(m); return; }     // only clip, notif and their answers pass
+        if (l == null || l.closed) {
+            // A phone copy with no link and no Bluetooth to carry it: kept for when the Mac is back (like the Mac's own
+            // clipWaiting), so a copy made while apart still lands on the Mac by itself.
+            if ("clip".equals(m.optString("t")) && !BleChannel.usable()) {
+                heldClip = m.optString("text", null); heldClipAt = SystemClock.uptimeMillis();
+                FerryInput.log("clip: no link; held for when the Mac is back");
+            }
+            BleChannel.offer(m);                                        // only clip, notif and their answers pass
+            return;
+        }
         sender.execute(() -> { try { l.send(m); } catch (Exception e) { Log.w(TAG, "send failed: " + e); l.close(); } });
+    }
+
+    private static volatile String heldClip;
+    private static volatile long heldClipAt;
+    /** A held phone copy goes when a session opens: if under 30 min old, and only if no Mac copy reached the phone
+     *  since (the newest copy wins, as on the Mac). A short wait lets the Mac's own held copy arrive first. */
+    private void sendHeldClip() {
+        String t = heldClip;
+        if (t == null) return;
+        main.postDelayed(() -> {
+            String now = heldClip; long at = heldClipAt;
+            if (now == null || !now.equals(t) || link == null) return;
+            heldClip = null;
+            if (SystemClock.uptimeMillis() - at > 30 * 60_000) { FerryInput.log("clip: held copy too old, not sent"); return; }
+            if (macClipAt > at) { FerryInput.log("clip: held copy not sent, the Mac copied something newer"); return; }
+            FerryInput.log("clip: held copy sent now the Mac is back (" + now.length() + " chars)");
+            send(json("clip").put2("text", now));
+        }, 1500);
     }
 
     // ---------------------------------------------------------------- discovery (Bonjour)
@@ -1264,7 +1292,7 @@ public class LinkService extends Service implements Link.Listener {
                     boolean ok = true;
                     try {
                         getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("From Mac", text));
-                        clipSynced(android.os.SystemClock.elapsedRealtime());   // the Mac's copy is now the newest
+                        clipSynced(System.currentTimeMillis());   // the Mac's copy is now the newest
                     }
                     catch (Exception e) { ok = false; Log.w(TAG, "clip set failed", e); }
                     try { send(json("clip_ok").put2("ok", ok).put2("n", text.length())); } catch (Exception ignored) { }
@@ -1626,7 +1654,7 @@ public class LinkService extends Service implements Link.Listener {
         main.post(() -> {
             ClipData c = ClipData.newUri(getContentResolver(), "From Mac", u);
             getSystemService(ClipboardManager.class).setPrimaryClip(c);
-            clipSynced(android.os.SystemClock.elapsedRealtime());
+            clipSynced(System.currentTimeMillis());
             FerryInput.log("clip from Mac: file " + f.getName() + " (" + f.length() + " bytes)");
         });
     }
