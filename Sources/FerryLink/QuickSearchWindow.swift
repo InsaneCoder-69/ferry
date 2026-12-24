@@ -1,13 +1,20 @@
 import AppKit
 import LinkCore
 
+/// Borderless Spotlight-style panel that can still become key for immediate typing and closes cleanly on Esc.
+private final class SpotlightPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+    override func cancelOperation(_ sender: Any?) { close() }
+}
+
 /// Spotlight-style Cross-Device Quick Search panel (zero background indexing RAM).
 /// Lazily queries 5 live sources ONLY while open: Clipboard History, session-cached Phone Apps,
 /// on-demand Contacts (never persisted), on-demand Messages threads, and debounced Phone Files (`Download/`),
 /// plus matching quick Actions as secondary results. Purges every fetched list immediately on close.
-final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     struct Result {
-        let kind: String      // "App", "Contact", "Message", "File", "Clipboard", "Action"
+        let kind: String      // "App", "Contact", "Message", "File", "Clip", "Action"
         let symbol: String
         let tint: NSColor
         let title: String
@@ -45,8 +52,10 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
     private var results: [Result] = []
     private var loadedContacts = false
     private var loadedThreads = false
+    private var isClosing = false
 
-    private let search = NSSearchField()
+    private let search = NSTextField()
+    private let closeBtn = NSButton()
     private let table = NSTableView()
     private let emptyLabel = NSTextField(labelWithString: "")
     private let hintLabel = NSTextField(labelWithString: "↑↓ Move · ↵ Open · Esc Close")
@@ -56,85 +65,166 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
         self.onClosed = onClosed
         self.apps = handlers.cachedApps()
 
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 420),
-                            styleMask: [.titled, .closable, .fullSizeContentView, .utilityWindow],
-                            backing: .buffered, defer: false)
+        let panel = SpotlightPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 430),
+            styleMask: [.borderless],
+            backing: .buffered, defer: false
+        )
         panel.title = "Quick Search"
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.isMovableByWindowBackground = true
-        panel.isFloatingPanel = true
-        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
         panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .floating
+        panel.isFloatingPanel = true
+        panel.isMovableByWindowBackground = true
+        panel.isReleasedWhenClosed = false
         super.init(window: panel)
         panel.delegate = self
 
-        let blur = NSVisualEffectView()
+        let blur = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 600, height: 430))
         blur.material = .hudWindow
         blur.blendingMode = .behindWindow
         blur.state = .active
         blur.wantsLayer = true
-        blur.layer?.cornerRadius = 14
+        blur.layer?.cornerRadius = 16
         blur.layer?.masksToBounds = true
+        blur.layer?.borderWidth = 0.75
+        blur.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+
+        // Header row: magnifying glass · borderless text field (no double NSSearchField icon!) · crisp working close button.
+        let headerRow = NSView()
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let lens = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Search") ?? NSImage())
+        lens.contentTintColor = .secondaryLabelColor
+        lens.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        lens.translatesAutoresizingMaskIntoConstraints = false
 
         search.placeholderString = "Search apps, contacts, messages, files & clips…"
         search.delegate = self
-        search.sendsSearchStringImmediately = true
+        search.isEditable = true
+        search.isSelectable = true
+        search.usesSingleLineMode = true
+        search.cell?.isScrollable = true
         search.font = .systemFont(ofSize: 18, weight: .regular)
         search.focusRingType = .none
         search.isBordered = false
         search.drawsBackground = false
+        search.lineBreakMode = .byTruncatingTail
+        search.translatesAutoresizingMaskIntoConstraints = false
+        search.setAccessibilityLabel("Quick Search")
+
+        closeBtn.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
+        closeBtn.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+        closeBtn.contentTintColor = .secondaryLabelColor
+        closeBtn.isBordered = false
+        closeBtn.target = self
+        closeBtn.action = #selector(closePanel)
+        closeBtn.toolTip = "Close Quick Search (Esc)"
+        closeBtn.setAccessibilityLabel("Close Quick Search")
+        closeBtn.translatesAutoresizingMaskIntoConstraints = false
+
+        headerRow.addSubview(lens)
+        headerRow.addSubview(search)
+        headerRow.addSubview(closeBtn)
 
         let div = NSBox()
         div.boxType = .separator
+        div.translatesAutoresizingMaskIntoConstraints = false
 
         let col = NSTableColumn(identifier: .init("r"))
         col.resizingMask = .autoresizingMask
-        table.addTableColumn(col); table.headerView = nil; table.rowHeight = 46
+        table.addTableColumn(col)
+        table.headerView = nil
+        table.rowHeight = 48
+        table.intercellSpacing = NSSize(width: 0, height: 2)
         table.backgroundColor = .clear
-        table.dataSource = self; table.delegate = self; table.style = .plain
-        table.doubleAction = #selector(openSelected); table.target = self
+        table.dataSource = self
+        table.delegate = self
+        table.style = .plain
+        table.doubleAction = #selector(openSelected)
+        table.target = self
         table.setAccessibilityLabel("Quick Search results")
 
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let footDiv = NSBox()
+        footDiv.boxType = .separator
+        footDiv.translatesAutoresizingMaskIntoConstraints = false
+
+        let footer = NSView()
+        footer.translatesAutoresizingMaskIntoConstraints = false
 
         emptyLabel.textColor = .secondaryLabelColor
-        emptyLabel.font = .systemFont(ofSize: 13)
-        emptyLabel.alignment = .center
+        emptyLabel.font = .systemFont(ofSize: 11)
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 
         hintLabel.textColor = .tertiaryLabelColor
         hintLabel.font = .systemFont(ofSize: 11)
         hintLabel.alignment = .right
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let footer = NSStackView(views: [emptyLabel, hintLabel])
-        footer.orientation = .horizontal
-        footer.distribution = .equalCentering
+        footer.addSubview(emptyLabel)
+        footer.addSubview(hintLabel)
 
-        let stack = NSStackView(views: [search, div, scroll, footer])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 12, right: 16)
-        search.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32).isActive = true
-        div.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32).isActive = true
-        scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32).isActive = true
-        footer.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32).isActive = true
+        blur.addSubview(headerRow)
+        blur.addSubview(div)
+        blur.addSubview(scroll)
+        blur.addSubview(footDiv)
+        blur.addSubview(footer)
 
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        blur.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: blur.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: blur.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: blur.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: blur.trailingAnchor)
+            headerRow.topAnchor.constraint(equalTo: blur.topAnchor, constant: 6),
+            headerRow.leadingAnchor.constraint(equalTo: blur.leadingAnchor, constant: 16),
+            headerRow.trailingAnchor.constraint(equalTo: blur.trailingAnchor, constant: -14),
+            headerRow.heightAnchor.constraint(equalToConstant: 48),
+
+            lens.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            lens.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            lens.widthAnchor.constraint(equalToConstant: 22),
+            lens.heightAnchor.constraint(equalToConstant: 22),
+
+            search.leadingAnchor.constraint(equalTo: lens.trailingAnchor, constant: 10),
+            search.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -8),
+            search.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+
+            closeBtn.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            closeBtn.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            closeBtn.widthAnchor.constraint(equalToConstant: 28),
+            closeBtn.heightAnchor.constraint(equalToConstant: 28),
+
+            div.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 2),
+            div.leadingAnchor.constraint(equalTo: blur.leadingAnchor, constant: 14),
+            div.trailingAnchor.constraint(equalTo: blur.trailingAnchor, constant: -14),
+
+            scroll.topAnchor.constraint(equalTo: div.bottomAnchor, constant: 6),
+            scroll.leadingAnchor.constraint(equalTo: blur.leadingAnchor, constant: 10),
+            scroll.trailingAnchor.constraint(equalTo: blur.trailingAnchor, constant: -10),
+            scroll.bottomAnchor.constraint(equalTo: footDiv.topAnchor, constant: -6),
+
+            footDiv.leadingAnchor.constraint(equalTo: blur.leadingAnchor, constant: 14),
+            footDiv.trailingAnchor.constraint(equalTo: blur.trailingAnchor, constant: -14),
+            footDiv.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -6),
+
+            footer.leadingAnchor.constraint(equalTo: blur.leadingAnchor, constant: 16),
+            footer.trailingAnchor.constraint(equalTo: blur.trailingAnchor, constant: -16),
+            footer.bottomAnchor.constraint(equalTo: blur.bottomAnchor, constant: -10),
+            footer.heightAnchor.constraint(equalToConstant: 18),
+
+            emptyLabel.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            hintLabel.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            hintLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
         ])
+
         panel.contentView = blur
         panel.initialFirstResponder = search
 
-        // Position in upper-center third (Spotlight placement).
         if let screen = NSScreen.main?.visibleFrame {
             let x = screen.midX - panel.frame.width / 2
             let y = screen.maxY - panel.frame.height - max(80, screen.height * 0.16)
@@ -149,6 +239,17 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
         runQuery()
     }
     required init?(coder: NSCoder) { nil }
+
+    @objc func closePanel() {
+        guard !isClosing else { return }
+        isClosing = true
+        window?.close()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        // Spotlight behavior: clicking outside dismisses cleanly.
+        closePanel()
+    }
 
     func gotApps(_ items: [AppStream.Entry]) {
         apps = items
@@ -231,7 +332,7 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
             return true
         }
         if sel == #selector(NSResponder.cancelOperation(_:)) {
-            window?.close()
+            closePanel()
             return true
         }
         return false
@@ -243,7 +344,6 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
         var out: [Result] = []
 
         if needle.isEmpty {
-            // Empty state: surface recent clips + top quick actions (no giant dump).
             for e in handlers.clipEntries().prefix(4) {
                 out.append(.init(kind: "Clip", symbol: "doc.on.clipboard", tint: .systemGreen,
                                  title: e.preview, detail: e.fromPhone ? "From phone" : "From Mac") {
@@ -254,7 +354,6 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
                 out.append(.init(kind: "Action", symbol: sym, tint: .systemBlue, title: title, detail: detail, action: fn))
             }
         } else {
-            // 1. Phone Apps (launch straight into Phone Screen)
             for app in apps where app.label.lowercased().contains(needle) || app.package.lowercased().contains(needle) {
                 out.append(.init(kind: "App", symbol: "square.grid.2x2.fill", tint: .systemIndigo,
                                  title: app.label, detail: "Open on Phone Screen") {
@@ -262,7 +361,6 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
                 })
                 if out.count >= 8 { break }
             }
-            // 2. Contacts (live, never stored)
             let digits = needle.filter(\.isNumber)
             var cCount = 0
             for c in contacts {
@@ -275,7 +373,6 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
                     cCount += 1; if cCount >= 6 { break }
                 }
             }
-            // 3. Messages threads
             var mCount = 0
             for th in threads where th.name.lowercased().contains(needle) || th.addr.lowercased().contains(needle) || th.text.lowercased().contains(needle) {
                 out.append(.init(kind: "Message", symbol: "message.fill", tint: .systemTeal,
@@ -284,14 +381,12 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
                 })
                 mCount += 1; if mCount >= 6 { break }
             }
-            // 4. Phone Files (Download/)
             for f in files.prefix(6) {
                 out.append(.init(kind: "File", symbol: "doc.fill", tint: .systemOrange,
                                  title: f.name, detail: "Phone · \(TransferBoard.mb(Int64(f.size))) · save to Downloads") {
                     self.handlers.openFile(f)
                 })
             }
-            // 5. Clipboard history
             var clipCount = 0
             for e in handlers.clipEntries() where e.text.lowercased().contains(needle) {
                 out.append(.init(kind: "Clip", symbol: "doc.on.clipboard", tint: .systemPurple,
@@ -300,7 +395,6 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
                 })
                 clipCount += 1; if clipCount >= 5 { break }
             }
-            // 6. Matching Actions (secondary)
             for (sym, title, detail, fn) in handlers.actions()
             where title.lowercased().contains(needle) || detail.lowercased().contains(needle) {
                 out.append(.init(kind: "Action", symbol: sym, tint: .systemBlue, title: title, detail: detail, action: fn))
@@ -327,41 +421,68 @@ final class QuickSearchWindowController: NSWindowController, NSWindowDelegate, N
         let row = table.selectedRow
         guard row >= 0 && row < results.count else { return }
         let action = results[row].action
-        window?.close()
+        closePanel()
         action()
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { results.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let r = results[row]
+        let cell = NSView()
+
         let iv = NSImageView(image: NSImage(systemSymbolName: r.symbol, accessibilityDescription: r.kind) ?? NSImage())
         iv.contentTintColor = r.tint
-        iv.widthAnchor.constraint(equalToConstant: 20).isActive = true
-        iv.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        iv.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        iv.translatesAutoresizingMaskIntoConstraints = false
 
         let title = NSTextField(labelWithString: r.title)
-        title.font = .systemFont(ofSize: 13, weight: .medium)
+        title.font = .systemFont(ofSize: 13.5, weight: .medium)
         title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         let sub = NSTextField(labelWithString: r.detail)
-        sub.font = .systemFont(ofSize: 11)
+        sub.font = .systemFont(ofSize: 11.5)
         sub.textColor = .secondaryLabelColor
         sub.lineBreakMode = .byTruncatingTail
+        sub.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         let text = NSStackView(views: [title, sub])
-        text.orientation = .vertical; text.alignment = .leading; text.spacing = 1
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 1
+        text.translatesAutoresizingMaskIntoConstraints = false
 
         let badge = NSTextField(labelWithString: r.kind.uppercased())
-        badge.font = .systemFont(ofSize: 9, weight: .semibold)
-        badge.textColor = r.tint
+        badge.font = .systemFont(ofSize: 10, weight: .semibold)
+        badge.textColor = r.tint.withAlphaComponent(0.9)
         badge.alignment = .right
-        badge.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        badge.setContentHuggingPriority(.required, for: .horizontal)
+        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        badge.translatesAutoresizingMaskIntoConstraints = false
 
-        let h = NSStackView(views: [iv, text, badge])
-        h.orientation = .horizontal; h.spacing = 10; h.alignment = .centerY
-        h.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
-        return h
+        cell.addSubview(iv)
+        cell.addSubview(text)
+        cell.addSubview(badge)
+
+        NSLayoutConstraint.activate([
+            iv.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
+            iv.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            iv.widthAnchor.constraint(equalToConstant: 24),
+            iv.heightAnchor.constraint(equalToConstant: 24),
+
+            text.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 10),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -12),
+            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+
+            badge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+            badge.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            badge.widthAnchor.constraint(equalToConstant: 64)
+        ])
+        return cell
     }
 
     func windowWillClose(_ notification: Notification) {
+        isClosing = true
         fileTimer?.invalidate(); fileTimer = nil
         apps.removeAll(keepingCapacity: false)
         contacts.removeAll(keepingCapacity: false)

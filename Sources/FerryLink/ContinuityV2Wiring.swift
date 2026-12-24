@@ -807,6 +807,12 @@ extension LinkController {
             let wins = Array(v2.appWindows.values)
             for w in wins { w.window?.close() }
             linkLog("v2: closed \(wins.count) app windows")
+        } else if cmd == "qsopen" {
+            openQuickSearch()
+            linkLog("v2: quick search opened")
+        } else if cmd == "qsclose" {
+            v2.quickSearch?.closePanel()
+            linkLog("v2: quick search closed")
         } else if cmd == "sketch" {
             openSketchBlank()
         } else if cmd == "sidecarprobe" {

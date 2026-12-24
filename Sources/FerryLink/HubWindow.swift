@@ -213,8 +213,12 @@ final class HubWindowController: NSWindowController {
         let continuityRow = section("Continuity", [
             tile("Android Apps", "Launch apps on Phone Screen", "square.grid.2x2.fill", .systemIndigo, #selector(LinkController.openAppLauncher), phone: true),
             tile("Quick Search", "Search apps, contacts & files", "magnifyingglass", .systemTeal, #selector(LinkController.openQuickSearch), phone: false),
-            tile("Sketch", "Capture & mark up on phone", "pencil.tip.crop.circle", .systemPink, #selector(LinkController.openSketchOnPhone), phone: true),
-            tile("Folder Sync", "Sync a folder both ways", "arrow.triangle.2.circlepath.circle.fill", .systemCyan, #selector(LinkController.runFolderSync), phone: true)])
+            { let t = tile("Markup", "Circle Mac screen on phone", "pencil.tip.crop.circle", .systemPink, #selector(LinkController.openSketchOnPhone), phone: true)
+              t.toolTip = "Drag a box around your Mac screen, draw or highlight with your finger on the phone, tap Send, then press ⌘V to paste anywhere."
+              return t }(),
+            { let t = tile("Folder Sync", "Keep a folder synced both ways", "arrow.triangle.2.circlepath.circle.fill", .systemCyan, #selector(LinkController.runFolderSync), phone: true)
+              t.toolTip = "Private two-way synced folder between your Mac and Download/FerrySync on your phone — edits stay mirrored automatically without any cloud."
+              return t }()])
         // "Share This Mac's Wi-Fi with Phone" stays in the menu only: reading a Wi-Fi password needs the Mac's administrator
         // password, and the phone is nearly always on this Wi-Fi already (Ferry links over it).
 
