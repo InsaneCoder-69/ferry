@@ -229,7 +229,7 @@ This section covers how the Mac and the phone authenticate to the relay when the
 - **Holding.** A class 0 or class 2 frame for an absent side is held for up to 60 s. A class 1 frame is dropped, because an address is only useful live.
   - When a side opens a new socket, the frames it sent on its old one that are still held are dropped: they are the tail of an ended session and would break the next handshake.
   - Frames held for that side (such as the other side's hello) are delivered, oldest first (`relay/src/hold.js`, checked by `node relay/test/held.mjs`).
-- **Known limit: every link byte is class 2 today.** The relay transports (`RelayTransport.swift`, `RelaySocket.java`) carry the link as a byte stream, so they can't tell a wake from a mailbox item. At 70 % account usage the whole relay link is therefore shed, not only mailbox items. The fix is for the link to give a class with each frame (`send(_:class:)`). Planned, not built.
+- **Frame classes.** Handshake, stale-session markers and keepalive pings use class 0 (`RelayTransport.sendControl` on the Mac, `RelaySocket.sendControl` on Android) so they are shed last (past 97 % of the account's day). Address exchanges use class 1 (shed past 85 %). Encrypted mailbox traffic (clipboard, notifications, texts, small files) uses class 2 (shed first past 70 %).
 - **Shedding.** The relay counts in 1/20 of a Cloudflare request: a connection is 20, an incoming message is 1. The count resets at 00:00 UTC.
   - A room may send 2,000 frames a day.
   - Of the account's 100,000 requests a day, past 70 % class 2 is refused, past 85 % class 1 too, and past 97 % connections and wakes as well.

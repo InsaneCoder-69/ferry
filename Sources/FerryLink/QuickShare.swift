@@ -141,7 +141,7 @@ final class QuickShareConnection {
     var clientPin: ((String) -> Void)?, clientProgress: ((Double) -> Void)?, clientDone: ((String?) -> Void)?
     private var isClient: Bool { clientDone != nil }
     private var clientFinishRaw = Data()
-    private struct Outgoing { let url: URL; let pid: Int64; let size: Int64; let handle: FileHandle }
+    private struct Outgoing { let url: URL; let pid: Int64; let size: Int64; var handle: FileHandle? }
     private var sendQueue: [Outgoing] = []
     private var textPid: Int64 = 0
     private var totalOut: Int64 = 0, sentOut: Int64 = 0
@@ -208,8 +208,12 @@ final class QuickShareConnection {
     private func send(_ d: Data, then: (() -> Void)? = nil) {
         var n = UInt32(d.count).bigEndian
         conn.send(content: Data(bytes: &n, count: 4) + d, completion: .contentProcessed { [weak self] e in
-            guard let self, e == nil, let then else { return }
-            self.owner.queue.async(execute: then)
+            guard let self else { return }
+            if let e {
+                self.owner.queue.async { self.close("send failed: \(e.localizedDescription)") }
+                return
+            }
+            if let then { self.owner.queue.async(execute: then) }
         })
     }
 
@@ -252,7 +256,7 @@ final class QuickShareConnection {
             for url in outgoing {
                 let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
                 let pid = Int64.random(in: 1...Int64.max)
-                sendQueue.append(Outgoing(url: url, pid: pid, size: size, handle: try FileHandle(forReadingFrom: url)))
+                sendQueue.append(Outgoing(url: url, pid: pid, size: size, handle: nil))
                 totalOut += size
                 let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                 let type: UInt64 = mime.hasPrefix("image/") ? 1 : mime.hasPrefix("video/") ? 2 : mime.hasPrefix("audio/") ? 4
@@ -282,13 +286,22 @@ final class QuickShareConnection {
 
     private func sendNextChunk() {
         guard !closed else { return }
-        guard let f = sendQueue.first else {
+        guard var f = sendQueue.first else {
             clientProgress?(1)
             state = .done
             return disconnect()
         }
-        let chunk = (try? f.handle.read(upToCount: 512 * 1024)) ?? Data()
-        let offset = Int64((try? f.handle.offset()) ?? 0) - Int64(chunk.count)
+        if f.handle == nil {
+            guard let h = try? FileHandle(forReadingFrom: f.url) else {
+                finishError = "couldn't read \(f.url.lastPathComponent)"
+                return disconnect()
+            }
+            f.handle = h
+            sendQueue[0] = f
+        }
+        guard let h = f.handle else { return disconnect() }
+        let chunk = (try? h.read(upToCount: 512 * 1024)) ?? Data()
+        let offset = Int64((try? h.offset()) ?? 0) - Int64(chunk.count)
         let last = offset + Int64(chunk.count) >= f.size
         sentOut += Int64(chunk.count)
         clientProgress?(totalOut > 0 ? Double(sentOut) / Double(totalOut) : 1)
@@ -300,7 +313,7 @@ final class QuickShareConnection {
         }
         if !chunk.isEmpty { sendOffline(frame(offset, 0, chunk), then: last ? nil : { [weak self] in self?.sendNextChunk() }) }
         if last || chunk.isEmpty {
-            try? f.handle.close()
+            try? h.close()
             sendQueue.removeFirst()
             sendOffline(frame(f.size, 1, nil)) { [weak self] in self?.sendNextChunk() }
             linkLog("quick share: sent \(f.url.lastPathComponent) (\(f.size) bytes)")
@@ -317,7 +330,7 @@ final class QuickShareConnection {
             serverInitRaw = d
             guard let m = PBMessage(d), m.int(1) == 3, let si = m.msg(2), si.int(1) == 1, si.int(3) == 100,
                   let pk = si.msg(4), let ec = pk.msg(2), let x = ec.bytes(1), let y = ec.bytes(2) else { throw Err("bad server init") }
-            let peer = try P256.KeyAgreement.PublicKey(x963Representation: Data([4]) + pad32(x) + pad32(y))
+            let peer = try P256.KeyAgreement.PublicKey(x963Representation: Data([4]) + (try pad32(x)) + (try pad32(y)))
             let shared = try key.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) }
             deriveKeys(dhs: shared)
             clientPin?(pin)
@@ -352,10 +365,10 @@ final class QuickShareConnection {
             send(serverInitRaw)
             state = .sentServerInit
         case .sentServerInit:
-            guard Data(SHA512.hash(data: d)) == commitment else { throw Err("client finish does not match its commitment") }
+            guard !commitment.isEmpty, Self.ctEqual(Data(SHA512.hash(data: d)), commitment) else { throw Err("client finish does not match its commitment") }
             guard let m = PBMessage(d), m.int(1) == 4, let pk = m.msg(2)?.msg(1), let ec = pk.msg(2),
                   let x = ec.bytes(1), let y = ec.bytes(2) else { throw Err("bad client finish") }
-            let peer = try P256.KeyAgreement.PublicKey(x963Representation: Data([4]) + pad32(x) + pad32(y))
+            let peer = try P256.KeyAgreement.PublicKey(x963Representation: Data([4]) + (try pad32(x)) + (try pad32(y)))
             let shared = try key.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) }
             deriveKeys(dhs: shared)
             state = .gotFinish
@@ -372,7 +385,12 @@ final class QuickShareConnection {
         }
     }
 
-    private func pad32(_ d: Data) -> Data { d.count >= 32 ? d.suffix(32) : Data(count: 32 - d.count) + d }
+    private func pad32(_ d: Data) throws -> Data {
+        if d.count == 32 { return d }
+        if d.count == 33, d[d.startIndex] == 0 { return Data(d.dropFirst()) }
+        guard d.count < 32 else { throw Err("invalid EC coordinate length \(d.count)") }
+        return Data(count: 32 - d.count) + d
+    }
 
     private func deriveKeys(dhs: Data) {
         let secret = SymmetricKey(data: SHA256.hash(data: dhs))
@@ -436,9 +454,16 @@ final class QuickShareConnection {
         if state == .initial || state == .gotRequest || state == .sentServerInit || state == .gotFinish { send(f) } else { sendOffline(f) }
     }
 
+    private static func ctEqual(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for (x, y) in zip(a, b) { diff |= x ^ y }
+        return diff == 0
+    }
+
     private func decrypt(_ d: Data) throws {
         guard let sm = PBMessage(d), let hb = sm.bytes(1), let sig = sm.bytes(2) else { throw Err("bad secure message") }
-        guard Data(HMAC<SHA256>.authenticationCode(for: hb, using: recvMac)) == sig else { throw Err("bad signature") }
+        guard Self.ctEqual(Data(HMAC<SHA256>.authenticationCode(for: hb, using: recvMac)), sig) else { throw Err("bad signature") }
         guard let hbm = PBMessage(hb), let iv = hbm.msg(1)?.bytes(5), let body = hbm.bytes(2) else { throw Err("bad header") }
         guard let d2d = PBMessage(try cbc(kCCDecrypt, decKey, iv, body)), let frame = d2d.bytes(1) else { throw Err("bad d2d message") }
         recvSeq += 1
@@ -460,7 +485,11 @@ final class QuickShareConnection {
             guard offset == f.got, f.got + Int64(body.count) <= f.size else { throw Err("bad file chunk offset") }
             let tid = "qsr:\(ObjectIdentifier(self).hashValue):\(pid)"
             if f.got == 0 { TransferBoard.shared.start(tid, name: f.url.lastPathComponent, size: f.size, toPhone: false) }
-            if !body.isEmpty { f.handle?.write(body); f.got += Int64(body.count); TransferBoard.shared.add(tid, bytes: Int64(body.count)) }
+            if !body.isEmpty {
+                do { try f.handle?.write(contentsOf: body) }
+                catch { throw Err("could not write file: \(error.localizedDescription)") }
+                f.got += Int64(body.count); TransferBoard.shared.add(tid, bytes: Int64(body.count))
+            }
             if flags & 1 == 1 { TransferBoard.shared.end(tid, ok: true) }
             if flags & 1 == 1 {
                 try? f.handle?.close(); f.handle = nil
@@ -507,13 +536,27 @@ final class QuickShareConnection {
         guard let m else { throw Err("empty introduction") }
         let fileMeta = m.msgs(1), textMeta = m.msgs(2)
         var parts: [String] = []
+        var totalIncoming: Int64 = 0
+        let maxSingle: Int64 = 50 * 1024 * 1024 * 1024
         for f in fileMeta {
             guard let pid = f.int(3) else { continue }
             let name = (f.string(1) ?? "file") as NSString
             let size = f.int(4) ?? 0
+            guard size >= 0, size <= maxSingle, totalIncoming <= Int64.max - size else {
+                sendSharing { v in v.varint(1, 2); v.msg(3) { $0.varint(1, 3) } }      // NOT_ENOUGH_SPACE
+                return disconnect()
+            }
+            totalIncoming += size
             let url = Self.unique(name.lastPathComponent)
             files[pid] = Incoming(url: url, size: size, handle: nil, got: 0)
             parts.append("\(url.lastPathComponent) (\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)))")
+        }
+        if totalIncoming > 0, let dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first,
+           let vals = try? dl.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let free = vals.volumeAvailableCapacityForImportantUsage, totalIncoming > free {
+            linkLog("quick share: refused \(totalIncoming) bytes (only \(free) free)")
+            sendSharing { v in v.varint(1, 2); v.msg(3) { $0.varint(1, 3) } }          // NOT_ENOUGH_SPACE
+            return disconnect()
         }
         if let t = textMeta.first, let pid = t.int(4) {
             let isURL = t.int(3) == 2
@@ -578,7 +621,7 @@ final class QuickShareConnection {
         conn.cancel()
         // Anything not complete is removed: no half-written file is left looking finished.
         for (_, f) in files { try? f.handle?.close(); if f.handle != nil || state == .receiving { try? FileManager.default.removeItem(at: f.url) } }
-        for o in sendQueue { try? o.handle.close() }
+        for o in sendQueue { try? o.handle?.close() }
         TransferBoard.shared.endAll(prefix: "qsr:\(ObjectIdentifier(self).hashValue):", ok: false)
         let err = isClient ? (finishError ?? error ?? (state == .done ? nil : "the phone ended the transfer"))
                            : (error ?? (files.isEmpty ? nil : "transfer interrupted"))

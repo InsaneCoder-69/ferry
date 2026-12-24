@@ -70,7 +70,14 @@ public class LinkService extends Service implements Link.Listener {
     /** Texts from the Mac never wait behind a file transfer on fileSender. */
     private final ExecutorService smsWork = Executors.newSingleThreadExecutor();
     private int savedAlarmVolume = -1;
+    private HandlerThread workerThread;
     private Handler worker;
+    private volatile java.net.DatagramSocket wakeSocket;
+    private volatile Thread pauseWatchThread;
+    private volatile boolean pauseWatchStop;
+    private final Object pauseLock = new Object();
+    private android.net.ConnectivityManager.NetworkCallback netCallback;
+    private final java.util.List<BroadcastReceiver> dynamicReceivers = new java.util.ArrayList<>();
     private volatile Link link;
     /** The last clipboard text that crossed the link (either way): never send it back. */
     static volatile String lastClip;
@@ -280,7 +287,7 @@ public class LinkService extends Service implements Link.Listener {
             SharedPreferences pr = prefs(this);
             try {
                 l.keyring = keyring(this);
-                l.openUsb(p, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, Base64.decode(pr.getString("lt", ""), Base64.DEFAULT));
+                l.openUsb(p, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, Base64.decode(getSecret(pr, "lt"), Base64.DEFAULT));
             } catch (Exception e) { FerryInput.log("usb: handshake failed: " + e); l.close(); usbLink = null; main.postDelayed(this::retryUsb, 2000); return; }
             FerryInput.log("usb: link up");
             usbRetries = 0;
@@ -328,6 +335,17 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("link", MODE_PRIVATE); }
+    static boolean isSecretKey(String k) {
+        return k != null && (k.equals("lt") || k.startsWith("lt:") || k.equals("kr_priv")
+                || k.equals("pushToken") || k.equals("pushEndpoint") || k.equals("upToken"));
+    }
+    static String getSecret(SharedPreferences p, String key) {
+        String v = SecretBox.get(p, key);
+        return v == null ? "" : v;
+    }
+    static void putSecret(SharedPreferences.Editor e, String key, String value) {
+        SecretBox.put(e, key, value);
+    }
     static boolean isPaired(Context c) { return prefs(c).contains("lt"); }
 
     @Override public void onCreate() {
@@ -345,63 +363,58 @@ public class LinkService extends Service implements Link.Listener {
         nm.createNotificationChannel(new NotificationChannel(CH_XFER, "File transfers in progress", NotificationManager.IMPORTANCE_LOW));
         startForeground(1, ongoing("Connecting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         HandlerThread t = new HandlerThread("link"); t.start();
+        workerThread = t;
         worker = new Handler(t.getLooper());
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         fs.start();
-        // 12-13 (P1.6): a new copy (after an update, the realme's usual flip) looks at once, link or not, so the prompt
+        // 12-13 (P1.6): a new copy (after an update, the usual OEM flip) looks at once, link or not, so the prompt
         // can put it back before the Mac ever waits; it used to wait for the next session or unlock.
         main.postDelayed(() -> checkBattery(false), 1500);
-        // USB as the phone sees it, sent to the Mac's log when it changes (to explain a cable that drops).
+        // Single USB_STATE receiver: logs settled USB mode, tracks File transfer picks, and updates usbPlugged.
         usbSettledAt = 0;
-        registerReceiver(new android.content.BroadcastReceiver() {
+        BroadcastReceiver usbStateRx = new BroadcastReceiver() {
             String last = "", logged = "";
             long pickPendingUntil = 0;
             Runnable logState = () -> { };
             @Override public void onReceive(Context c, Intent i) {
+                boolean connected = i.getBooleanExtra("connected", false);
+                if (connected != usbStateOn) {
+                    usbStateOn = connected;
+                    Log.i(TAG, "usb state: connected=" + usbStateOn);
+                    setUsbPlugged(usbStateOn);
+                }
                 android.os.Bundle b = i.getExtras(); if (b == null) return;
-                StringBuilder t = new StringBuilder();
+                StringBuilder sb = new StringBuilder();
                 for (String k : new String[]{"connected", "configured", "accessory", "adb", "mtp", "ptp", "unlocked"})
-                    if (b.getBoolean(k)) t.append(k).append(' ');
-                String now = t.toString().trim();
+                    if (b.getBoolean(k)) sb.append(k).append(' ');
+                String now = sb.toString().trim();
                 if (now.equals(last)) return;
-                // The person picked File transfer on the phone: straight from the cable link (accessory) to file mode,
-                // with no unplug between (Ferry leaving the link passes through "adb" only; a re-plug through unplugged).
-                // File transfer counts only with its data unlocked (UsbManager.USB_DATA_UNLOCKED). Some phones keep the
-                // MTP function with data locked as their "Charging" / default mode (realme, 12-13: picking Charging
-                // left "mtp" without "unlocked", so the pick never ended and the link stayed on Wi-Fi).
-                boolean files = b.getBoolean("mtp") && b.getBoolean("unlocked") && b.getBoolean("connected");
+                boolean files = b.getBoolean("mtp") && b.getBoolean("unlocked") && connected;
                 if (last.contains("accessory") && files) {
                     FerryInput.log("usb: File transfer picked on the phone");
                     userPickedFiles = true;
                     send(json("usb_user_files"));
-                }
-                // A pick made while the phone still showed locked file mode (data unlocks a moment later).
-                else if (!userPickedFiles && files && last.contains("mtp") && !last.contains("unlocked") && pickPendingUntil > SystemClock.elapsedRealtime()) {
+                } else if (!userPickedFiles && files && last.contains("mtp") && !last.contains("unlocked") && pickPendingUntil > SystemClock.elapsedRealtime()) {
                     FerryInput.log("usb: File transfer picked on the phone (data unlocked)");
                     userPickedFiles = true;
                     send(json("usb_user_files"));
-                }
-                // And left file mode again without an unplug (Charging, No data transfer…): done with files.
-                else if (userPickedFiles && !files && !b.getBoolean("accessory") && b.getBoolean("connected")) {
+                } else if (userPickedFiles && !files && !b.getBoolean("accessory") && connected) {
                     FerryInput.log("usb: File transfer ended on the phone");
                     send(json("usb_user_files_off"));
                 }
-                // Straight from the cable link to locked file mode: a pick may still unlock in a moment.
                 if (last.contains("accessory") && b.getBoolean("mtp") && !files) pickPendingUntil = SystemClock.elapsedRealtime() + 8000;
                 if (!files) userPickedFiles = false;
-                // When the phone's USB last came up configured outside the cable link (its default mode), for the
-                // fast lane's pick: see FerryInput.usbFiles.
-                boolean settled = b.getBoolean("connected") && b.getBoolean("configured") && !b.getBoolean("accessory");
+                boolean settled = connected && b.getBoolean("configured") && !b.getBoolean("accessory");
                 usbSettledAt = settled ? SystemClock.elapsedRealtime() : 0;
                 last = now; usbMtp = files; usbMtpAny = b.getBoolean("mtp");
-                // Android sends a burst (connected, then configured, then the function) within a second: one line for
-                // where it settles, 600 ms after the last change.
                 String line = "usb state: " + (now.isEmpty() ? "unplugged" : now);
                 main.removeCallbacks(logState);
                 logState = () -> { if (!line.equals(logged)) { logged = line; FerryInput.log(line); } };
                 main.postDelayed(logState, 600);
             }
-        }, new IntentFilter("android.hardware.usb.action.USB_STATE"));
+        };
+        registerReceiver(usbStateRx, new IntentFilter("android.hardware.usb.action.USB_STATE"), RECEIVER_EXPORTED);
+        dynamicReceivers.add(usbStateRx);
         nightLoad();
         if (!getSystemService(android.os.PowerManager.class).isInteractive()) screenOffAt = SystemClock.elapsedRealtime();
         IntentFilter sf = new IntentFilter(Intent.ACTION_SCREEN_ON);
@@ -410,7 +423,7 @@ public class LinkService extends Service implements Link.Listener {
         MirrorService.restoreBrightness(this);
         if (isPaired(this)) worker.post(this::connectLoop);
         // Wi-Fi back (or a new network): try at once instead of waiting out the backoff.
-        getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+        netCallback = new android.net.ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(android.net.Network n) {
                 Log.i(TAG, "network available");
                 if (linkDown() && downAtElapsed != 0) FerryInput.log("network: back", true);
@@ -430,12 +443,15 @@ public class LinkService extends Service implements Link.Listener {
                 nightLost();
                 Link l = link; if (l != null) l.close();
             }
-        });
-        registerReceiver(new BroadcastReceiver() {
+        };
+        getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(netCallback);
+        BroadcastReceiver retryRx = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) { if (linkDown()) { reconnectNow("timer", false); BleChannel.tick(); } }
-        }, new IntentFilter(ACTION_RETRY), RECEIVER_NOT_EXPORTED);
+        };
+        registerReceiver(retryRx, new IntentFilter(ACTION_RETRY), RECEIVER_NOT_EXPORTED);
+        dynamicReceivers.add(retryRx);
         // P4.6: Bluetooth turned on: the beacon comes back by itself with the last token; off: the Mac is told at once.
-        registerReceiver(new BroadcastReceiver() {
+        BroadcastReceiver btRx = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
                 int st = i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1);
                 byte[] tok = presenceToken;
@@ -447,10 +463,12 @@ public class LinkService extends Service implements Link.Listener {
                     if (!linkDown()) startPresence(tok, "bluetooth off");
                 }
             }
-        }, new IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED), RECEIVER_EXPORTED);
+        };
+        registerReceiver(btRx, new IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED), RECEIVER_EXPORTED);
+        dynamicReceivers.add(btRx);
         IntentFilter pf = new IntentFilter(android.os.PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
         pf.addAction(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED); pf.addAction(Intent.ACTION_POWER_CONNECTED);
-        registerReceiver(new BroadcastReceiver() {
+        BroadcastReceiver pwrRx = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
                 android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
                 String a = String.valueOf(i.getAction());
@@ -462,23 +480,20 @@ public class LinkService extends Service implements Link.Listener {
                     FerryInput.log("battery saver: " + (pm.isPowerSaveMode() ? "on" : "off"), true);
                 } else reconnectNow("charger plugged in", true);
             }
-        }, pf, RECEIVER_EXPORTED);
+        };
+        registerReceiver(pwrRx, pf, RECEIVER_EXPORTED);
+        dynamicReceivers.add(pwrRx);
         main.postDelayed(this::keepalive, 25_000);
         main.postDelayed(this::cableWatch, 1000);
+        startPauseWatch();
         startWakeListener();
         android.content.IntentFilter uf = new android.content.IntentFilter(android.hardware.usb.UsbManager.ACTION_USB_ACCESSORY_DETACHED);
-        registerReceiver(new android.content.BroadcastReceiver() {
+        BroadcastReceiver usbDetachRx = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) { Link u = usbLink; if (u != null) { Log.i(TAG, "usb accessory detached"); u.close(); } }
-        }, uf, RECEIVER_EXPORTED);
+        };
+        registerReceiver(usbDetachRx, uf, RECEIVER_EXPORTED);
+        dynamicReceivers.add(usbDetachRx);
         checkUsbAccessory();
-        // Tell the Mac when the phone is plugged into a computer, so it can switch it to the cable link.
-        registerReceiver(new android.content.BroadcastReceiver() {
-            @Override public void onReceive(Context c, Intent i) {
-                usbStateOn = i.getBooleanExtra("connected", false);
-                Log.i(TAG, "usb state: connected=" + usbStateOn);
-                setUsbPlugged(usbStateOn);
-            }
-        }, new IntentFilter("android.hardware.usb.action.USB_STATE"), RECEIVER_EXPORTED);
     }
     /** elapsedRealtime of the last USB change that left the phone configured outside the cable link; 0 otherwise. */
     static volatile long usbSettledAt = 0;
@@ -523,17 +538,47 @@ public class LinkService extends Service implements Link.Listener {
         java.util.List<byte[]> keys = new java.util.ArrayList<>();
         for (java.util.Map.Entry<String, ?> e : p.getAll().entrySet())
             if ((e.getKey().equals("lt") || e.getKey().startsWith("lt:")) && e.getValue() instanceof String)
-                try { keys.add(Base64.decode((String) e.getValue(), Base64.DEFAULT)); } catch (Exception ignored) { }
+                try {
+                    String s = getSecret(p, e.getKey());
+                    if (!s.isEmpty()) keys.add(Base64.decode(s, Base64.DEFAULT));
+                } catch (Exception ignored) { }
         if (!WakeTag.ok(w, keys, System.currentTimeMillis())) { logRefusedWake("tag doesn't verify (or clocks over 5 min apart)"); return false; }
-        long now = SystemClock.elapsedRealtime();
+        long wallNow = System.currentTimeMillis();
         synchronized (seenWakeNonces) {
-            for (java.util.Iterator<Long> it = seenWakeNonces.values().iterator(); it.hasNext(); ) if (now - it.next() > 11 * 60_000) it.remove();
+            if (seenWakeNonces.isEmpty()) loadWakeNonces(p, wallNow);
+            for (java.util.Iterator<Long> it = seenWakeNonces.values().iterator(); it.hasNext(); ) if (wallNow - it.next() > 11 * 60_000L) it.remove();
             if (seenWakeNonces.containsKey(w.nonceHex)) { logRefusedWake("a repeat"); return false; }
-            seenWakeNonces.put(w.nonceHex, now);
+            seenWakeNonces.put(w.nonceHex, wallNow);
+            while (seenWakeNonces.size() > 64) {
+                java.util.Iterator<String> it = seenWakeNonces.keySet().iterator();
+                if (it.hasNext()) { it.next(); it.remove(); }
+            }
+            saveWakeNonces(p);
         }
+        long now = SystemClock.elapsedRealtime();
         if (!p.getBoolean("wakeTag2Seen", false)) p.edit().putBoolean("wakeTag2Seen", true).apply();
         if (now - acceptedWakeLogged > 60_000) { acceptedWakeLogged = now; FerryInput.log("wake: signed " + (w.privnet ? "privnet " : "") + "wake verified"); }
         return true;
+    }
+    private void loadWakeNonces(SharedPreferences p, long wallNow) {
+        String raw = p.getString("wakeNonces", "");
+        if (raw == null || raw.isEmpty()) return;
+        for (String item : raw.split(",")) {
+            int sep = item.indexOf(':');
+            if (sep <= 0) continue;
+            try {
+                long ts = Long.parseLong(item.substring(sep + 1));
+                if (wallNow - ts <= 11 * 60_000L && ts <= wallNow + 60_000L) seenWakeNonces.put(item.substring(0, sep), ts);
+            } catch (NumberFormatException ignored) { }
+        }
+    }
+    private void saveWakeNonces(SharedPreferences p) {
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, Long> e : seenWakeNonces.entrySet()) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(e.getKey()).append(':').append(e.getValue());
+        }
+        p.edit().putString("wakeNonces", sb.toString()).apply();
     }
     private long refusedWakeLogged, acceptedWakeLogged;
     private void logRefusedWake(String why) {
@@ -545,7 +590,8 @@ public class LinkService extends Service implements Link.Listener {
     private void startWakeListener() {
         Thread t = new Thread(() -> {
             try (java.net.DatagramSocket ds = new java.net.DatagramSocket(WAKE_PORT)) {
-                byte[] buf = new byte[64];
+                wakeSocket = ds;
+                byte[] buf = new byte[128];
                 while (!ds.isClosed()) {
                     java.net.DatagramPacket pk = new java.net.DatagramPacket(buf, buf.length);
                     ds.receive(pk);
@@ -646,16 +692,34 @@ public class LinkService extends Service implements Link.Listener {
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public void onDestroy() {
-        main.removeCallbacks(batteryRecheck);           // review 12-12: a destroyed copy kept re-checking for 15 min
+        stopNow = true;
+        pauseWatchStop = true;
+        main.removeCallbacksAndMessages(null);
         instance = null;
         PrivNet.shutdown();
+        cancelRetryAlarm();
         if (link != null) link.close();
-        unregisterReceiver(battery);
+        java.net.DatagramSocket ws = wakeSocket; wakeSocket = null;
+        if (ws != null) try { ws.close(); } catch (Exception ignored) { }
+        Thread pw = pauseWatchThread; pauseWatchThread = null;
+        if (pw != null) pw.interrupt();
+        if (netCallback != null) {
+            try { getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(netCallback); } catch (Exception ignored) { }
+            netCallback = null;
+        }
+        try { unregisterReceiver(battery); } catch (Exception ignored) { }
         try { unregisterReceiver(screen); } catch (Exception ignored) { }
+        for (BroadcastReceiver rx : dynamicReceivers) { try { unregisterReceiver(rx); } catch (Exception ignored) { } }
+        dynamicReceivers.clear();
         stopDiscovery();
         if (smsObserver != null) { try { getContentResolver().unregisterContentObserver(smsObserver); } catch (Exception ignored) { } smsObserver = null; }
+        if (workerThread != null) { workerThread.quitSafely(); workerThread = null; }
+        fs.shutdown();
+        sender.shutdown();
+        fileSender.shutdown();
         smsWork.shutdown();
         xferCtl.shutdown();
+        laneWorker.shutdown();
         super.onDestroy();
     }
 
@@ -670,8 +734,9 @@ public class LinkService extends Service implements Link.Listener {
             l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, code, null);
             String oldMac = prefs(this).getString("macId", null);
             if (oldMac != null && !oldMac.equals(l.macId)) Companion.forget(this);   // a different Mac: offer the new one
-            prefs(this).edit().putString("lt", Base64.encodeToString(l.newSecret, Base64.NO_WRAP))
-                    .putString("host", host).putString("macId", l.macId).putString("macName", l.macName).apply();
+            SharedPreferences.Editor pe = prefs(this).edit();
+            putSecret(pe, "lt", Base64.encodeToString(l.newSecret, Base64.NO_WRAP));
+            pe.putString("host", host).putString("macId", l.macId).putString("macName", l.macName).apply();
             if (kr != null) kr.savePairing(l.macId, l.newSecret);
             Log.i(TAG, "paired with " + l.macName);
             session(l);
@@ -689,6 +754,29 @@ public class LinkService extends Service implements Link.Listener {
     /** This phone's device keyring (identity key + member list, in the "link" prefs); null if the key can't be made. */
     /** SECURITY.md fix 5: the person drops this phone's trust in every Mac (lost or stolen Mac): the pairing secrets,
      *  the keyring identity and list, and the companion association. Pairing again with a code starts fresh. */
+    static void forgetMac(Context c, String macId) {
+        if (macId == null || macId.isEmpty()) return;
+        Keyring kr = keyring(c);
+        if (kr != null) kr.removeMac(macId);
+        SharedPreferences p = prefs(c);
+        boolean wasActive = macId.equals(p.getString("macId", null));
+        SharedPreferences.Editor e = p.edit().remove("lt:" + macId);
+        if (wasActive) e.remove("lt").remove("macId").remove("macName").remove("host");
+        e.apply();
+        LinkService s = instance;
+        if (wasActive) {
+            Companion.forget(c);
+            if (s != null) {
+                Link cur = s.link;
+                if (cur != null) new Thread(cur::close, "ferry-forget-one").start();
+                s.setStatus("Removed Mac. Pair another Mac or choose one to continue.");
+            }
+        } else if (s != null && kr != null) {
+            s.send(json("keyring").put2("list", kr.text()));
+        }
+        FerryInput.log("forgot one paired Mac (the person's choice)");
+    }
+
     static void forgetAllMacs(Context c) {
         SharedPreferences p = prefs(c);
         SharedPreferences.Editor e = p.edit();
@@ -707,8 +795,14 @@ public class LinkService extends Service implements Link.Listener {
         if (keyringInstance == null) try {
             SharedPreferences p = prefs(c);
             keyringInstance = new Keyring(new Keyring.Store() {
-                public String get(String k) { return p.getString(k, null); }
-                public void put(String k, String v) { if (v == null) p.edit().remove(k).apply(); else p.edit().putString(k, v).apply(); }
+                public String get(String k) { return isSecretKey(k) ? SecretBox.get(p, k) : p.getString(k, null); }
+                public void put(String k, String v) {
+                    SharedPreferences.Editor e = p.edit();
+                    if (v == null) e.remove(k);
+                    else if (isSecretKey(k)) putSecret(e, k, v);
+                    else e.putString(k, v);
+                    e.apply();
+                }
             }, phoneIdOf(c), Build.MANUFACTURER + " " + Build.MODEL);
         } catch (Exception e) { Log.w(TAG, "keyring unavailable: " + e); }
         return keyringInstance;
@@ -726,8 +820,9 @@ public class LinkService extends Service implements Link.Listener {
             l.join(host, kr, (sas, mac) -> setStatus("Click Add on " + mac + " if it shows " + sas.substring(0, 3) + " " + sas.substring(3) + "."));
             String oldMac = prefs(this).getString("macId", null);
             if (oldMac != null && !oldMac.equals(l.macId)) Companion.forget(this);   // a different Mac: offer the new one
-            prefs(this).edit().putString("lt", Base64.encodeToString(l.newSecret, Base64.NO_WRAP))
-                    .putString("host", host).putString("macId", l.macId).putString("macName", l.macName).apply();
+            SharedPreferences.Editor pe = prefs(this).edit();
+            putSecret(pe, "lt", Base64.encodeToString(l.newSecret, Base64.NO_WRAP));
+            pe.putString("host", host).putString("macId", l.macId).putString("macName", l.macName).apply();
             FerryInput.log("keyring: " + l.macName + " added this phone to its Ferry devices");
             setStatus("Added. Connecting to " + l.macName + "…");
         } catch (Exception e) {
@@ -750,7 +845,10 @@ public class LinkService extends Service implements Link.Listener {
         String text = m.optString("list");
         Keyring.KList l = Keyring.KList.parse(text);
         if (k == null || l == null) return;
-        if (k.merge(l, prefs(this).getString("macId", null))) FerryInput.log("keyring: " + k.list().live().size() + " devices now (version " + k.list().version() + ")");
+        Link active = link;
+        String senderMac = (active != null && active.macId != null && !active.macId.isEmpty())
+                ? active.macId : prefs(this).getString("macId", null);
+        if (k.merge(l, senderMac)) FerryInput.log("keyring: " + k.list().live().size() + " devices now (version " + k.list().version() + ")");
         for (Keyring.Member a : k.lastArrivals)                 // trust gap: a device that came in a list, not a confirm
             FerryInput.log("keyring: " + a.kind + " " + a.name + " (key " + a.fp().substring(0, 8) + ") arrived in the Mac's list");
         // Removed once, then paired again with a code: a new key joins this phone to the devices again.
@@ -810,7 +908,7 @@ public class LinkService extends Service implements Link.Listener {
         boolean fresh = freshStart(now, PROCESS_START);
         if (fresh) relayNextTry = now + FRESH_RETRY_MS;
         else { relayNextTry = now + relayWait; relayWait = Math.min(relayWait * 2, 30 * 60_000); }
-        byte[] lt = Base64.decode(p.getString("lt", ""), Base64.DEFAULT);
+        byte[] lt = Base64.decode(getSecret(p, "lt"), Base64.DEFAULT);
         Link l = new Link();
         try {
             l.keyring = keyring(this);
@@ -857,7 +955,7 @@ public class LinkService extends Service implements Link.Listener {
         directBusy = true;
         new Thread(() -> {
             try {
-                byte[] lt = Base64.decode(prefs(this).getString("lt", ""), Base64.DEFAULT);
+                byte[] lt = Base64.decode(getSecret(prefs(this), "lt"), Base64.DEFAULT);
                 DirectAttempt a = new DirectAttempt(lt, relay.noteTx, relay.noteRx, rs::sendNote,
                         DirectPath.Stun.DEFAULT_HOST, DirectPath.Stun.DEFAULT_PORT, null, 2000);
                 DirectStream ds = a.answer(note);
@@ -878,7 +976,7 @@ public class LinkService extends Service implements Link.Listener {
         }, "ferry-direct").start();
     }
 
-    private void sendInfo() {
+    void sendInfo() {
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
                 .put2("input", FerryInput.on()).put2("inputPaused", FerryInput.pausedForPayment(this)).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
                 .put2("companion", Companion.state(this)).put2("direct", directOn(this) ? 1 : null));      // P3.5: offers welcome
@@ -896,7 +994,7 @@ public class LinkService extends Service implements Link.Listener {
             try {
                 SharedPreferences p = prefs(this);
                 l.keyring = keyring(this);
-                l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(p.getString("lt", ""), Base64.DEFAULT));
+                l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(getSecret(p, "lt"), Base64.DEFAULT));
             } catch (Exception e) { l.close(); probing = false; return; }
             probing = false;
             Link old;
@@ -928,7 +1026,7 @@ public class LinkService extends Service implements Link.Listener {
         LinkService s = instance;
         if (s == null) return;
         SharedPreferences p = prefs(c);
-        s.send(json("push_token").put2("fcm", p.getString("pushToken", "")).put2("up", p.getString("pushEndpoint", "")));
+        s.send(json("push_token").put2("fcm", getSecret(p, "pushToken")).put2("up", getSecret(p, "pushEndpoint")));
     }
 
     static void ensure(Context c) {
@@ -966,7 +1064,7 @@ public class LinkService extends Service implements Link.Listener {
             // Retries while the Mac is away keep one calm line: no flicker between "Connecting…" and an error every few seconds.
             if (failingSince == 0) setStatus("Connecting to " + p.getString("macName", "Mac") + "…");
             l.keyring = keyring(this);
-            l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(p.getString("lt", ""), Base64.DEFAULT));
+            l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, null, Base64.decode(getSecret(p, "lt"), Base64.DEFAULT));
             backoff = 1000; macQuit = false; failingSince = 0;
             if (downAtElapsed != 0 && failedTries > 0) {
                 long down = SystemClock.elapsedRealtime() - downAtElapsed, awake = SystemClock.uptimeMillis() - downAtUptime;
@@ -1084,14 +1182,63 @@ public class LinkService extends Service implements Link.Listener {
 
     /** A cable link whose Mac pings every second and has gone quiet for 3 s is dead (the Mac's port dropped the phone's
      *  data with the cable still in): end it so Wi-Fi takes over now, without waiting for a Wi-Fi wake that can be lost. */
+    // 12-16 diagnostic (cable sessions end 20-27 s in; the phone notices 30-39 s late): does Ferry's process stop running?
+    // Two clocks: elapsedRealtime runs in deep sleep, uptimeMillis does not. A late tick with uptime late too = the process
+    // was frozen while the phone ran; with only elapsed late = the CPU was asleep. A thread of its own vs the main thread
+    // tells a frozen process from a busy main thread.
+    private long mainTickUp = android.os.SystemClock.uptimeMillis(), mainTickEl = android.os.SystemClock.elapsedRealtime(), mainExpect = 1000;
+    private volatile long linkSetAt;
+    private volatile Object linkSeen;
+    private void startPauseWatch() {
+        pauseWatchStop = false;
+        Thread t = new Thread(() -> {
+            long up = android.os.SystemClock.uptimeMillis(), el = android.os.SystemClock.elapsedRealtime();
+            while (!pauseWatchStop && !stopNow) {
+                try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+                long up2 = android.os.SystemClock.uptimeMillis(), el2 = android.os.SystemClock.elapsedRealtime();
+                notePause("watch thread", up2 - up - 1000, el2 - el - 1000);
+                up = up2; el = el2;
+            }
+        }, "ferry-pausewatch");
+        t.setDaemon(true);
+        pauseWatchThread = t;
+        t.start();
+    }
+    private void notePause(String who, long upGap, long elGap) {
+        if (elGap < 3000) return;            // gaps are lateness past the planned tick
+        Link u = link;
+        long setAt;
+        synchronized (pauseLock) {
+            if (u != linkSeen) { linkSeen = u; linkSetAt = android.os.SystemClock.elapsedRealtime(); }
+            setAt = linkSetAt;
+        }
+        String what = upGap >= elGap - 1500 ? "process frozen while the phone ran" : upGap < 1500 ? "CPU asleep" : "partly asleep";
+        android.app.ActivityManager.RunningAppProcessInfo pi = new android.app.ActivityManager.RunningAppProcessInfo();
+        android.app.ActivityManager.getMyMemoryState(pi);
+        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        FerryInput.log(String.format(java.util.Locale.ROOT,
+                "pause: Ferry's %s ran %.1f s late (awake part %.1f s: %s); link %s%s, Mac last heard %.1f s ago; screen %s, importance %d, idle %b",
+                who, elGap / 1000.0, upGap / 1000.0, what, u == null ? "none" : u.kind() + (u.closed ? " closed" : ""),
+                u == null ? "" : String.format(java.util.Locale.ROOT, " (%.0f s old)", (android.os.SystemClock.elapsedRealtime() - setAt) / 1000.0),
+                u == null ? -1.0 : (android.os.SystemClock.elapsedRealtime() - u.lastRx) / 1000.0,
+                pm != null && pm.isInteractive() ? "on" : "off", pi.importance, pm != null && pm.isDeviceIdleMode()));
+    }
+
     private void cableWatch() {
         Link u = link;
+        synchronized (pauseLock) {
+            if (u != linkSeen) { linkSeen = u; linkSetAt = android.os.SystemClock.elapsedRealtime(); }
+        }
+        long up = android.os.SystemClock.uptimeMillis(), el = android.os.SystemClock.elapsedRealtime();
+        notePause("main thread", up - mainTickUp - mainExpect, el - mainTickEl - mainExpect);
+        mainTickUp = up; mainTickEl = el;
         boolean onCable = u != null && !u.closed && u.overUsb;
         if (onCable && u.fastPings && android.os.SystemClock.elapsedRealtime() - u.lastRx > 3000) {
             FerryInput.log("usb: the Mac went quiet on the cable for 3 s; ending it so Wi-Fi takes over", true);
             u.close();
         }
-        main.postDelayed(this::cableWatch, onCable ? 1000 : 5000);
+        mainExpect = onCable ? 1000 : 5000;
+        main.postDelayed(this::cableWatch, mainExpect);
     }
 
     static final long RELAY_SILENT_MS = 330_000;     // the Mac's relay ping is every 300 s (Link.swift)
@@ -1201,8 +1348,9 @@ public class LinkService extends Service implements Link.Listener {
                     if (sec == null) return;
                     FerryInput.log("keyring: " + prefs(LinkService.this).getString("macName", "this phone's Mac") + " isn't answering; using "
                             + family.get(id) + " instead");
-                    prefs(LinkService.this).edit().putString("lt", Base64.encodeToString(sec, Base64.NO_WRAP)).putString("macId", id)
-                            .putString("macName", family.get(id)).apply();
+                    SharedPreferences.Editor fe = prefs(LinkService.this).edit();
+                    putSecret(fe, "lt", Base64.encodeToString(sec, Base64.NO_WRAP));
+                    fe.putString("macId", id).putString("macName", family.get(id)).apply();
                 }
                 String h = pickHost(s);
                 Log.i(TAG, "found " + s.getServiceName() + " at " + h);
@@ -1230,13 +1378,14 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     /** Prefer the Mac's IPv4 LAN address: a global IPv6 address from Bonjour can sit on another network and only time out. */
-    private static String pickHost(NsdServiceInfo s) {
+    static String pickHost(NsdServiceInfo s) {
         java.util.List<java.net.InetAddress> all = new java.util.ArrayList<>();
         if (Build.VERSION.SDK_INT >= 34) all.addAll(s.getHostAddresses());
         else if (s.getHost() != null) all.add(s.getHost());
         for (java.net.InetAddress a : all) if (a instanceof java.net.Inet4Address) return a.getHostAddress();
         for (java.net.InetAddress a : all) if (a.isLinkLocalAddress() || a.isSiteLocalAddress()) return a.getHostAddress();
-        return all.isEmpty() ? s.getHost().getHostAddress() : all.get(0).getHostAddress();
+        if (!all.isEmpty()) return all.get(0).getHostAddress();
+        return s.getHost() != null ? s.getHost().getHostAddress() : "";
     }
 
     private void stopDiscovery() {
@@ -1373,7 +1522,7 @@ public class LinkService extends Service implements Link.Listener {
             case "dismiss": NotifListener.dismiss(m.optString("key")); break;
             case "media": MediaBridge.command(m.optString("cmd"), m.optLong("pos", -1)); break;   // Mac media keys, menu, Control Center
             case "focus_set": NotifListener.setFocus(m.optBoolean("on")); break;
-            case "photos_list": fileSender.execute(() -> RecentPhotos.list(this, m.optInt("n", 24))); break;
+            case "photos_list": fileSender.execute(() -> RecentPhotos.list(this, m.optInt("n", 24), m.optInt("offset", 0))); break;
             case "photos_ask": main.post(() -> RecentPhotos.ask(this)); break;
             case "sms_threads": fileSender.execute(() -> SmsThreads.threads(this, m.optInt("n", 40))); break;
             case "sms_messages": { long tid = m.optLong("thread"); int k = m.optInt("n", 60); fileSender.execute(() -> SmsThreads.messages(this, tid, k)); break; }
@@ -1461,10 +1610,10 @@ public class LinkService extends Service implements Link.Listener {
                 send(json("wifi_a").put2("ip", wifiIp()).put2("can", why.isEmpty()).put2("why", why).put2("auto", FerryInput.canTapUsbFiles()));
                 break;
             }
-            case "test_keep_screen": {     // test (owner's request): hold the screen on, dimmed, for "min" minutes (0 = let go)
+            case "test_keep_screen": {     // test (owner's request): hold the screen on, dimmed, capped at 60 min (0 = let go)
                 android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
                 if (keepScreen != null && keepScreen.isHeld()) keepScreen.release();
-                int min = m.optInt("min", 0);
+                int min = Math.max(0, Math.min(m.optInt("min", 0), 60));
                 if (min > 0) { keepScreen = pm.newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK, "ferry:keepscreen"); keepScreen.acquire(min * 60_000L); }
                 FerryInput.log("test: screen kept on for " + min + " min (locked=" + getSystemService(android.app.KeyguardManager.class).isKeyguardLocked()
                         + " screen=" + pm.isInteractive() + ")", true);
@@ -1712,8 +1861,11 @@ public class LinkService extends Service implements Link.Listener {
         v.put(MediaStore.Downloads.DISPLAY_NAME, name.replace('/', '_'));
         v.put(MediaStore.Downloads.IS_PENDING, 1);
         Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+        if (u == null) { Log.w(TAG, "can't create download entry for " + name); return; }
         synchronized (inLock) { try {
-            incoming.put(id, new java.io.BufferedOutputStream(getContentResolver().openOutputStream(u), 1 << 20));
+            java.io.OutputStream raw = getContentResolver().openOutputStream(u);
+            if (raw == null) throw new java.io.IOException("openOutputStream returned null");
+            incoming.put(id, new java.io.BufferedOutputStream(raw, 1 << 20));
             transferStarted();
             incomingNames.put(id, u.toString() + "\n" + name);
             incomingSize.put(id, new long[]{size, 0});
@@ -1721,7 +1873,10 @@ public class LinkService extends Service implements Link.Listener {
             Transfers.Item it = board.start("r:" + id, name, false, size, linkKind(), SystemClock.elapsedRealtime());
             it.wireId = id; it.rid = rid.isEmpty() ? null : rid;
             progress(id, "r:" + id, name, 0, size, false);
-        } catch (Exception e) { Log.w(TAG, "can't save " + name, e); } }
+        } catch (Exception e) {
+            try { getContentResolver().delete(u, null, null); } catch (Exception ignored) { }
+            Log.w(TAG, "can't save " + name, e);
+        } }
     }
 
     /** Half-files Ferry left in Downloads when its process died mid-transfer (none are open at start-up). */
@@ -2918,7 +3073,7 @@ public class LinkService extends Service implements Link.Listener {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         Intent stop = new Intent(this, LinkService.class).setAction(ACTION_CANCEL_XFER)
                 .setData(Uri.parse("ferry-transfer:" + key)).putExtra("key", key);   // one action per transfer, never mixed up
-        getSystemService(NotificationManager.class).notify(100 + id, new Notification.Builder(this, CH_XFER)
+        getSystemService(NotificationManager.class).notify("ferry-xfer", id, new Notification.Builder(this, CH_XFER)
                 .setSmallIcon(toMac ? android.R.drawable.stat_sys_upload : android.R.drawable.stat_sys_download)
                 .setContentTitle((toMac ? "Sending to " : "Receiving from ") + mac)
                 .setContentText(name + (size > 0 ? String.format(java.util.Locale.ROOT, " · %.1f of %.1f MB", done / 1e6, size / 1e6) : ""))
@@ -2930,7 +3085,7 @@ public class LinkService extends Service implements Link.Listener {
 
     private void cancelProgress(int id) {
         progressPct.remove(id);
-        if (progressShown.remove(id) != null) getSystemService(NotificationManager.class).cancel(100 + id);
+        if (progressShown.remove(id) != null) getSystemService(NotificationManager.class).cancel("ferry-xfer", id);
     }
 
     private void event(int id, String title, String text, PendingIntent tap) {

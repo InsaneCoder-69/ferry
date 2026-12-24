@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.ferry_mtp.ferry" android:versionCode="233" android:versionName="2.1.1">
+    package="io.github.ferry_mtp.ferry" android:versionCode="235" android:versionName="2.1.3">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
@@ -47,8 +47,19 @@
     <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
 
     <queries><package android:name="com.android.settings" /><intent><action android:name="android.settings.WIFI_ADD_NETWORKS" /></intent></queries>
-    <!-- Night standby hint: the makers' battery screens it may open (see NightCut.components). -->
-    <queries><package android:name="com.oplus.battery" /><package android:name="com.coloros.oppoguardelf" /><package android:name="com.miui.securitycenter" /><intent><action android:name="android.intent.action.POWER_USAGE_SUMMARY" /></intent></queries>
+    <!-- OEM battery / autostart screens that Ferry may inspect or open (see NightCut.components & MainActivity.oemKiller). -->
+    <queries>
+        <package android:name="com.oplus.battery" />
+        <package android:name="com.coloros.oppoguardelf" />
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.hihonor.systemmanager" />
+        <package android:name="com.samsung.android.lool" />
+        <intent><action android:name="android.intent.action.POWER_USAGE_SUMMARY" /></intent>
+    </queries>
     <!-- P3.6: find UnifiedPush distributor apps (both builds). -->
     <queries><intent><action android:name="org.unifiedpush.android.distributor.REGISTER" /></intent></queries>
 

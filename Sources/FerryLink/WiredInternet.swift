@@ -408,6 +408,7 @@ final class RndisSession {
     private var maxPkts = 1, maxXfer = 1514 + 44, align = 1
     private let outPacketSize: Int
     private let helper: NetHelper.Conn
+    private let tunLock = NSLock()
     private var tun: Int32 = -1
     private let counters: (Int, Int) -> Void
     private(set) var dead = false
@@ -420,7 +421,8 @@ final class RndisSession {
     private var leaseSeconds: UInt32 = 3600
     private var renewTimer: DispatchSourceTimer?
 
-    // DHCP exchange (only while starting or renewing)
+    // DHCP exchange (only while starting or renewing), synchronized across usbQ and IOUSBHost callbacks.
+    private let dhcpLock = NSLock()
     private var dhcpWait: DispatchSemaphore?
     private var dhcpXid: [UInt8] = []
     private var dhcpReply: (type: UInt8, yiaddr: [UInt8], opts: [UInt8: [UInt8]], src: [UInt8])?
@@ -541,7 +543,7 @@ final class RndisSession {
         for attempt in 0..<4 {
             let xid = (0..<4).map { _ in UInt8.random(in: 0...255) }
             let sem = DispatchSemaphore(value: 0)
-            usbQ.sync { dhcpXid = xid; dhcpReply = nil; dhcpWait = sem }
+            dhcpLock.withLock { dhcpXid = xid; dhcpReply = nil; dhcpWait = sem }
             var bootp: [UInt8] = [1, 1, 6, 0] + xid + [0, 0, renewing ? 0 : 0x80, 0]
             bootp += renewing ? myIp : [0, 0, 0, 0]
             bootp += [UInt8](repeating: 0, count: 12) + myMac + [UInt8](repeating: 0, count: 10 + 192)
@@ -555,10 +557,10 @@ final class RndisSession {
             let dstMac: [UInt8] = renewing ? phoneMac : [UInt8](repeating: 0xff, count: 6)
             sendFrames([dstMac + myMac + [0x08, 0x00] + ipv4(proto: 17, src: src, dst: dst, payload: udp)])
             if sem.wait(timeout: .now() + Double(1 + attempt)) == .success {
-                let r: (type: UInt8, yiaddr: [UInt8], opts: [UInt8: [UInt8]], src: [UInt8])? = usbQ.sync { dhcpWait = nil; return dhcpReply }
+                let r: (type: UInt8, yiaddr: [UInt8], opts: [UInt8: [UInt8]], src: [UInt8])? = dhcpLock.withLock { dhcpWait = nil; return dhcpReply }
                 if let r { return r }
             }
-            usbQ.sync { dhcpWait = nil }
+            dhcpLock.withLock { dhcpWait = nil }
             if dead { throw err("the cable was unplugged") }
         }
         return nil
@@ -620,27 +622,39 @@ final class RndisSession {
         let type = Int(f[12]) << 8 | Int(f[13])
         if type == 0x0800, f.count >= 34 {
             // DHCP replies to us while starting or renewing
-            if let w = dhcpWait, f[23] == 17, f.count >= 14 + 20 + 8 + 240 {
+            let dhcpState = dhcpLock.withLock { (dhcpWait, dhcpXid) }
+            if dhcpState.0 != nil, f[23] == 17, f.count >= 14 + 20 + 8 + 240 {
                 let ihl = Int(f[14] & 0x0f) * 4, u = 14 + ihl, b = u + 8
-                if f[u] == 0, f[u+1] == 67, f[u+2] == 0, f[u+3] == 68, b + 240 <= f.count, Array(f[b+4..<b+8]) == dhcpXid {
+                if f[u] == 0, f[u+1] == 67, f[u+2] == 0, f[u+3] == 68, b + 240 <= f.count, Array(f[b+4..<b+8]) == dhcpState.1 {
                     var opts: [UInt8: [UInt8]] = [:]
                     var i = b + 240
                     while i + 1 < f.count, f[i] != 255 { if f[i] == 0 { i += 1; continue }; let l = Int(f[i+1]); if i + 2 + l > f.count { break }; opts[f[i]] = Array(f[i+2..<i+2+l]); i += 2 + l }
-                    dhcpReply = (opts[53]?.first ?? 0, Array(f[b+16..<b+20]), opts, Array(f[6..<12]))
-                    w.signal()
+                    let reply = (opts[53]?.first ?? 0, Array(f[b+16..<b+20]), opts, Array(f[6..<12]))
+                    let wait = dhcpLock.withLock { () -> DispatchSemaphore? in
+                        guard dhcpWait != nil, dhcpXid == dhcpState.1 else { return nil }
+                        dhcpReply = reply
+                        return dhcpWait
+                    }
+                    wait?.signal()
                     return 0
                 }
             }
-            guard tun >= 0 else { return 0 }
+            let fd = tunLock.withLock { tun }
+            guard fd >= 0 else { return 0 }
             let ipLen = f.count - 14
             var af: UInt32 = UInt32(AF_INET).bigEndian
-            var iov = [iovec(iov_base: &af, iov_len: 4), iovec(iov_base: UnsafeMutableRawPointer(mutating: f.baseAddress! + 14), iov_len: ipLen)]
             // Blocking write; retried when the kernel is momentarily out of buffers, never dropped while running.
             var tries = 0
-            while writev(tun, &iov, 2) < 0 {
-                if (errno == ENOBUFS || errno == EAGAIN || errno == EINTR) && tries < 2000 && !stopping { tries += 1; usleep(50); continue }
-                return 0
+            let writeOk: Bool = withUnsafeMutableBytes(of: &af) { afBuf in
+                var iov = [iovec(iov_base: afBuf.baseAddress, iov_len: 4),
+                           iovec(iov_base: UnsafeMutableRawPointer(mutating: f.baseAddress! + 14), iov_len: ipLen)]
+                while writev(fd, &iov, 2) < 0 {
+                    if (errno == ENOBUFS || errno == EAGAIN || errno == EINTR) && tries < 2000 && !stopping { tries += 1; usleep(50); continue }
+                    return false
+                }
+                return true
             }
+            if !writeOk { return 0 }
             return ipLen
         }
         if type == 0x0806, f.count >= 42 {                         // ARP: answer "who has <our address>"
@@ -659,16 +673,18 @@ final class RndisSession {
     // MARK: Mac → Phone
 
     private func tunReadLoop() {
-        var pfd = pollfd(fd: tun, events: Int16(POLLIN), revents: 0)
+        let fd = tunLock.withLock { tun }
+        guard fd >= 0 else { return }
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         let cap = 1 << 16
         let buf = UnsafeMutableRawPointer.allocate(byteCount: cap, alignment: 16); defer { buf.deallocate() }
         while !dead && !stopping {
             let r = poll(&pfd, 1, 500)
-            if r <= 0 { continue }
+            if r <= 0 || dead || stopping { continue }
             // Gather what's waiting into one cable transfer (up to the phone's per-transfer limits).
             var batch: [[UInt8]] = [], bytes = 0
-            while batch.count < maxPkts {
-                let n = read(tun, buf, cap)
+            while batch.count < maxPkts && !dead && !stopping {
+                let n = read(fd, buf, cap)
                 if n <= 4 { break }
                 let family = buf.load(as: UInt32.self).bigEndian
                 if family == UInt32(AF_INET) {
@@ -723,7 +739,12 @@ final class RndisSession {
         renewTimer?.cancel(); renewTimer = nil
         _ = try? helper.call(["op": "down"])
         helper.close()                                             // the helper also removes everything when this closes
-        if tun >= 0 { close(tun); tun = -1 }
+        // Let tunReadLoop exit its poll before closing the fd so it never reads a recycled descriptor.
+        if let r = reader, r !== Thread.current {
+            for _ in 0..<15 where r.isExecuting { Thread.sleep(forTimeInterval: 0.05) }
+        }
+        let fdToClose = tunLock.withLock { let old = tun; tun = -1; return old }
+        if fdToClose >= 0 { close(fdToClose) }
         try? pipeIn.__abort(with: .synchronous); try? pipeOut.__abort(with: .synchronous)
         // RNDIS HALT, then let go of the interfaces
         let halt = le32(3) + le32(12) + le32(reqId)

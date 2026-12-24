@@ -14,6 +14,7 @@ public final class RelayTransport: LinkTransport {
     public static let busy = "far apart is busy today; nearby works"
     public static let maxMessage = 64 * 1024
     public static let busyCode = 4429
+    static let classWake: UInt8 = 0
     static let classMailbox: UInt8 = 2
     public static let classAddress: UInt8 = 1
     /// P3.5: a class-1 message (a sealed DirectNote) from the other side, on an internal queue. Never part of the link's
@@ -36,9 +37,16 @@ public final class RelayTransport: LinkTransport {
         if u.scheme == "wss" { return u.host != nil }
         guard u.scheme == "ws", let h = u.host else { return false }
         if h == "localhost" || h == "127.0.0.1" { return true }
-        let p = h.split(separator: ".").compactMap { Int($0) }
-        guard p.count == 4 else { return false }
-        return p[0] == 10 || (p[0] == 192 && p[1] == 168) || (p[0] == 172 && (16...31).contains(p[1]))
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        var octets: [Int] = []
+        octets.reserveCapacity(4)
+        for s in parts {
+            guard !s.isEmpty, s.allSatisfy({ $0.isASCII && $0.isNumber }), !(s.count > 1 && s.first == "0"),
+                  let v = Int(s), (0...255).contains(v) else { return false }
+            octets.append(v)
+        }
+        return octets[0] == 10 || (octets[0] == 192 && octets[1] == 168) || (octets[0] == 172 && (16...31).contains(octets[1]))
     }
     public var host: String? { nil }
     public let url: URL
@@ -50,6 +58,7 @@ public final class RelayTransport: LinkTransport {
     private let lock = NSLock()
     private var task: URLSessionWebSocketTask?
     private var buf = Data()
+    private var bufOffset = 0
     private var waiting: (n: Int, cb: (Data?, String?) -> Void)?
     private var queue: DispatchQueue?
     private var onFail: ((String) -> Void)?
@@ -102,7 +111,7 @@ public final class RelayTransport: LinkTransport {
 
     public func receive(exactly n: Int, _ cb: @escaping (Data?, String?) -> Void) {
         let dead: String? = lock.withLock {
-            if let d = deadWhy, buf.count < n { return d }
+            if let d = deadWhy, (buf.count - bufOffset) < n { return d }
             waiting = (n, cb); return nil
         }
         if let dead { return deliver { cb(nil, dead) } }
@@ -110,6 +119,7 @@ public final class RelayTransport: LinkTransport {
     }
 
     public func send(_ d: Data, done: @escaping (String?) -> Void) { send(d, class: Self.classMailbox, done: done) }
+    public func sendControl(_ d: Data, done: @escaping (String?) -> Void) { send(d, class: Self.classWake, done: done) }
 
     /// A frame the Mac sends when a frame of the phone's old session comes before its hello (12-12 live: the phone's
     /// old session was still open and never sent a new hello; both sides waited). A phone's open session can't open it
@@ -126,7 +136,7 @@ public final class RelayTransport: LinkTransport {
 
     public func endStalePeer() {
         var len = UInt32(Self.staleFrame.count).bigEndian
-        send(Data(bytes: &len, count: 4) + Self.staleFrame) { _ in }
+        send(Data(bytes: &len, count: 4) + Self.staleFrame, class: Self.classWake) { _ in }
     }
 
     /// P3.5: one class-1 message (a sealed DirectNote; at most 64 KB − 1), outside the link's byte stream.
@@ -216,7 +226,11 @@ public final class RelayTransport: LinkTransport {
         let reason = t.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         if t.closeCode.rawValue == Self.busyCode || reason == Self.busy { return Self.busy }
         if t.closeCode != .invalid { return "relay closed (\(t.closeCode.rawValue)\(reason.isEmpty ? "" : ": \(reason)"))" }
-        if let h = t.response as? HTTPURLResponse, h.statusCode == 401 { return "relay refused this pair's token" }
+        if let h = t.response as? HTTPURLResponse {
+            if h.statusCode == 401 { return "relay refused this pair's token" }
+            if h.statusCode == 429 { return Self.busy }
+            if (500...599).contains(h.statusCode) { return "relay temporarily unavailable (HTTP \(h.statusCode))" }
+        }
         return nil
     }
 
@@ -226,8 +240,18 @@ public final class RelayTransport: LinkTransport {
 
     private func pump() {
         let out: (DispatchQueue, (Data?, String?) -> Void, Data)? = lock.withLock {
-            guard let q = queue, let w = waiting, buf.count >= w.n else { return nil }
-            let d = Data(buf.prefix(w.n)); buf = Data(buf.dropFirst(w.n)); waiting = nil
+            guard let q = queue, let w = waiting, (buf.count - bufOffset) >= w.n else { return nil }
+            let start = buf.startIndex + bufOffset
+            let d = Data(buf[start..<(start + w.n)])
+            bufOffset += w.n
+            if bufOffset == buf.count {
+                buf.removeAll(keepingCapacity: buf.count <= 65536)
+                bufOffset = 0
+            } else if bufOffset >= 65536 && bufOffset * 2 >= buf.count {
+                buf.removeSubrange(buf.startIndex..<(buf.startIndex + bufOffset))
+                bufOffset = 0
+            }
+            waiting = nil
             return (q, w.cb, d)
         }
         if let (q, cb, d) = out { q.async { cb(d, nil) } }
@@ -239,7 +263,7 @@ public final class RelayTransport: LinkTransport {
             deadWhy = why
             // A reader waiting for more than is buffered gets the failure; buffered bytes stay readable (pump).
             var w: ((Data?, String?) -> Void)? = nil
-            if let ww = waiting, buf.count < ww.n { w = ww.cb; waiting = nil }
+            if let ww = waiting, (buf.count - bufOffset) < ww.n { w = ww.cb; waiting = nil }
             let f = onFail, p = pinger
             onFail = nil; pinger = nil
             return (queue, w, f, p)

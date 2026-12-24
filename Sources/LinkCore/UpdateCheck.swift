@@ -66,7 +66,7 @@ public enum UpdateCheck {
     /// running Ferry), then runs the same installer as the README, which checks the download's signature and opens it.
     public static func installCommand(log: String) -> String {
         let q = log.replacingOccurrences(of: "'", with: "'\\''")
-        return "for i in $(seq 1 120); do pgrep -xq Ferry || break; sleep 0.5; done; "
+        return "set -o pipefail; for i in $(seq 1 120); do pgrep -xq Ferry || break; sleep 0.5; done; "
             + "curl -fsSL \(installURL) | /bin/bash > '\(q)' 2>&1"
     }
 }

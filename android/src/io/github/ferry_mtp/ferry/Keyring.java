@@ -413,6 +413,22 @@ final class Keyring {
     /** Remembers a code pairing's LT under its Mac (LinkService.pair). */
     synchronized void savePairing(String macId, byte[] lt) { store.put("lt:" + macId, Base64.getEncoder().encodeToString(lt)); }
 
+    /** Removes one paired Mac (tombstones its key(s) in the keyring and deletes its code-pairing secret). */
+    synchronized boolean removeMac(String macId) {
+        if (macId == null || macId.isEmpty() || macId.equals(selfId)) return false;
+        boolean changed = false;
+        for (Member m : membersSnapshot()) {
+            if (m.id.equals(macId)) {
+                if (list.removed.add(m.fp())) changed = true;
+            }
+        }
+        if (store.get("lt:" + macId) != null) { store.put("lt:" + macId, null); changed = true; }
+        if (changed) save();
+        return changed;
+    }
+
+    private List<Member> membersSnapshot() { return new ArrayList<>(list.members.values()); }
+
     /** Lines for the Mac's log (test hook "keyring" → phone): ids, names, kinds and short fingerprints, never secrets. */
     synchronized List<String> describe() {
         List<String> out = new ArrayList<>();

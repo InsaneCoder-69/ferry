@@ -348,8 +348,21 @@ public final class KeyringSync {
                 dialing.insert(m.id)
                 let c = KeyringClient(transport: NWTransport(NWConnection(to: ep, using: Self.tcp())), queue: queue, keyring: keyring)
                 if keyring.list.member(id: m.id) == nil { c.secretsFor = keyring.farewellSecrets }
+                var finished = false
+                let timeout = DispatchWorkItem { [weak self, weak c] in
+                    guard let self, !finished else { return }
+                    finished = true
+                    c?.close()
+                    self.dialing.remove(m.id)
+                    if self.lastFail[m.id] != "timeout" { linkLog("keyring: couldn't compare lists with \(m.name): timeout") }
+                    self.lastFail[m.id] = "timeout"
+                }
+                queue.asyncAfter(deadline: .now() + 10, execute: timeout)
                 c.sync { [self] o in
                     queue.async { [self] in
+                        guard !finished else { return }
+                        finished = true
+                        timeout.cancel()
                         dialing.remove(m.id)
                         switch o {
                         case .ok: compared[m.id] = keyring.list.digest; lastFail[m.id] = nil

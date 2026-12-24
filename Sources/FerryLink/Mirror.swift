@@ -262,7 +262,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate {
     private func updateSubtitle() {
         let control = hid.available ? "Mouse and keyboard control the phone"
                     : airControl ? "Mouse and keyboard control the phone over Wi-Fi"
-                    : phoneAppOld ? "Update Ferry on your phone to control it: open Ferry-0.3.0.apk in Files → Downloads"
+                    : phoneAppOld ? "Update Ferry on your phone to control it (reconnect to auto-update, or install the latest Ferry.apk)"
                     : "To control it: on the phone turn on Accessibility → Ferry: use from Mac (one time)"
         window?.subtitle = (onPhoneNet ? "On the phone's own Wi-Fi until you close this" : phoneState) + " · " + control
     }

@@ -1026,7 +1026,15 @@ public class FerryInput extends AccessibilityService {
 
     private static boolean mentions(AccessibilityNodeInfo n, String s) {
         List<AccessibilityNodeInfo> l = n.findAccessibilityNodeInfosByText(s);
-        return l != null && !l.isEmpty();
+        if (l == null || l.isEmpty()) return false;
+        java.util.regex.Pattern word = java.util.regex.Pattern.compile(
+                "(?<![\\p{L}\\p{N}_])" + java.util.regex.Pattern.quote(s) + "(?![\\p{L}\\p{N}_])",
+                java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+        for (AccessibilityNodeInfo x : l) {
+            CharSequence t = x.getText(), d = x.getContentDescription();
+            if ((t != null && word.matcher(t).find()) || (d != null && word.matcher(d).find())) return true;
+        }
+        return false;
     }
 
     private static AccessibilityNodeInfo findStart(AccessibilityNodeInfo root) {
@@ -1370,6 +1378,33 @@ public class FerryInput extends AccessibilityService {
                 int s = Math.max(0, n.getTextSelectionStart());
                 int to = Math.max(0, Math.min(text(n).length(), s + (k.equals("left") ? -1 : 1)));
                 select(n, to, to);
+                break;
+            }
+            case "home_key": select(n, 0, 0); break;
+            case "end_key": { int len = text(n).length(); select(n, len, len); break; }
+            case "up": case "down": {
+                CharSequence t = text(n);
+                int s = Math.max(0, Math.min(t.length(), n.getTextSelectionStart()));
+                if (k.equals("up")) {
+                    int nl = t.toString().lastIndexOf('\n', Math.max(0, s - 1));
+                    select(n, nl >= 0 ? nl : 0, nl >= 0 ? nl : 0);
+                } else {
+                    int nl = t.toString().indexOf('\n', s);
+                    int to = nl >= 0 ? Math.min(t.length(), nl + 1) : t.length();
+                    select(n, to, to);
+                }
+                break;
+            }
+            case "tab": {
+                AccessibilityNodeInfo next = n.focusSearch(android.view.View.FOCUS_FORWARD);
+                if (next != null) next.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                else insert(n, "\t");
+                break;
+            }
+            case "pageup": case "pagedown": {
+                int act = k.equals("pageup") ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+                AccessibilityNodeInfo p = n;
+                while (p != null && !p.performAction(act)) p = p.getParent();
                 break;
             }
             default: break;

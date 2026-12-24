@@ -149,9 +149,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var lastCode: (code: String, at: Date)?
     /// Notifications replied to from this Mac, so the app's own "you replied" update doesn't banner.
     private var repliedAt: [String: Date] = [:]
+    /// Notification key -> content already shown on the Mac. Kept across launches in FIFO order so eviction drops the oldest.
+    var shownOrder: [String] = UserDefaults.standard.stringArray(forKey: "shownNotifsOrder") ?? []
     var shown: [String: String] = UserDefaults.standard.dictionary(forKey: "shownNotifs") as? [String: String] ?? [:] {
         didSet {
-            if shown.count > 400 { shown = Dictionary(uniqueKeysWithValues: shown.prefix(300).map { ($0.key, $0.value) }) }
+            if shown.count > 400 {
+                // Ensure every current key appears in shownOrder, then drop the oldest until 300 remain.
+                for k in shown.keys where !shownOrder.contains(k) { shownOrder.append(k) }
+                shownOrder.removeAll { shown[$0] == nil }
+                while shown.count > 300, !shownOrder.isEmpty { shown.removeValue(forKey: shownOrder.removeFirst()) }
+                if shown.count > 300 { shown = Dictionary(uniqueKeysWithValues: shown.prefix(300).map { ($0.key, $0.value) }) }
+                UserDefaults.standard.set(shownOrder, forKey: "shownNotifsOrder")
+            }
             UserDefaults.standard.set(shown, forKey: "shownNotifs")
         }
     }
@@ -228,6 +237,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Test hook (linkTestHook only): scripted Phone Files checks, run by the app.
     public var filesTestHook: ((String) -> Void)?
 
+    /// Pairing secret for a phone paired either by 6-digit code (`store`) or by keyring join (`family.keyring`).
+    private func phoneSecret(for id: String) -> Data? {
+        store.secret(for: id) ?? family.keyring.secret(for: id)
+    }
+
     public let fs = FsClient()
     /// 12-13 (P1.6): requests the phone doesn't answer while Android holds Ferry back wait and go once more (HeldBack).
     let heldBack = HeldBackGate()
@@ -241,7 +255,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         heldBack.onLine = { [weak self] l in self?.heldBackLine = l }
         heldBack.wake = { [weak self] in
             // A high-priority push lets Android run Ferry's network for a moment even while it's held back.
-            guard let self, self.relayBase != nil, self.wakeBase != nil, let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = self.store.secret(for: id) else { return }
+            guard let self, self.relayBase != nil, self.wakeBase != nil, let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = self.phoneSecret(for: id) else { return }
             linkLog("held back: asking the relay to wake the phone"); self.relayWake(lt)
         }
         universal.heldBack = heldBack
@@ -452,7 +466,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         // How long the phone is gone from the Mac's USB: a mode change makes it vanish for an instant, an unplug longer.
         let absent = UsbAoa.candidates().isEmpty && UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) != true
-        if absent { if usbAbsentSince == nil { usbAbsentSince = Date() } }
+        if absent {
+            if usbAbsentSince == nil { usbAbsentSince = Date() }
+            else if Date().timeIntervalSince(usbAbsentSince!) >= CablePick.modeChangeGap && usbFails > 0 {
+                // Physical unplug resets failure backoff so a newly plugged cable connects immediately.
+                usbFails = 0; usbNextTry = .distantPast
+            }
+        }
         else if let a = usbAbsentSince { lastUsbGap = Date().timeIntervalSince(a); usbAbsentSince = nil }
         // The person picked File transfer: the cable link ended and the phone came straight back in file mode. Read it
         // here too, since the phone's own message often has no link to travel on (no shared Wi-Fi).
@@ -749,13 +769,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// P1.6: the phone was allowed to run in the background once and is "optimised" now.
     var phoneBatteryFlipped = false { didSet { if oldValue != phoneBatteryFlipped { rebuildMenu() } } }
 
-    /// The cable session ended without opening (phone app not answering): back off a little each time.
+    /// The cable session ended without opening (phone app not answering or unstable cable/port): exponential backoff
+    /// (5 s → 10 → 20 → 40 → 80 → 160 → 300 s) stops minute-by-minute retry storms; physical unplug resets it.
     private func usbFailed() {
         usbFails += 1
-        usbNextTry = Date().addingTimeInterval(min(Double(usbFails) * 5, 60))
+        let delay = min(5.0 * pow(2.0, Double(min(usbFails - 1, 6))), 300.0)
+        usbNextTry = Date().addingTimeInterval(delay)
         // The phone isn't taking the cable (e.g. its app was reinstalled and lost the USB permission, or crashed):
-        // re-plug it in software. Android then hands the fresh accessory to Ferry, permission included.
-        if usbFails == 2 || usbFails == 5 { replugInSoftware("the phone isn't taking the cable") }
+        // re-plug it in software. Skip when macOS already dropped USB data on this port.
+        if !gateNoted && (usbFails == 2 || usbFails == 5) { replugInSoftware("the phone isn't taking the cable") }
     }
 
     /// Android hands a re-plugged accessory to Ferry afresh (permission included); a stale one never opens again.
@@ -817,7 +839,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     func wakeMessage(privnet: Bool = false) -> String {
         let id = session?.peerId ?? UserDefaults.standard.string(forKey: "phoneHostId")
             ?? UserDefaults.standard.string(forKey: "beaconPhoneId") ?? ""
-        guard let lt = store.secret(for: id) else {
+        guard let lt = phoneSecret(for: id) else {
             if Date().timeIntervalSince(unsignedWakeLogged) > 600 {
                 unsignedWakeLogged = Date(); linkLog("wake: no pairing secret for the phone \(id.prefix(8)); sending it unsigned")
             }
@@ -976,10 +998,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let ev = NSAppleEventManager.shared().currentAppleEvent
         setUpLoginItem()
         watchBrowsers()
-        // A login item started by macOS (SMAppService) may arrive without the old login-item Apple event: a fresh launch
-        // in the first 15 minutes after boot while the login item is on is that launch (a later click only reactivates).
+        // A login item started by macOS (SMAppService) may arrive without the old login-item Apple event;
+        // tighten uptime check to 3 min so manually reopening Ferry 5–14 min after boot still shows the Hub window.
         let atLogin = (ev?.eventID == kAEOpenApplication && ev?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem)
-            || (SMAppService.mainApp.status == .enabled && ProcessInfo.processInfo.systemUptime < 900)
+            || (SMAppService.mainApp.status == .enabled && ProcessInfo.processInfo.systemUptime < 180)
         if atLogin { linkLog("launch: at login (no window)") }
         if !atLogin && ProcessInfo.processInfo.environment["FERRY_QUIET"] == nil {
             DispatchQueue.main.async { [weak self] in self?.showHub() }
@@ -1022,6 +1044,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("mac woke")
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.wakePhone(); self?.bleWake("Mac woke") }
         }
+        startNetMonitor()
+        syncFocusTimer()
         // Opening Ferry again while it runs: the second copy asks this one to show its window, then exits.
         DistributedNotificationCenter.default().addObserver(forName: .init("io.github.ferry-mtp.show"), object: nil, queue: .main) { [weak self] _ in
             NSApp.activate(ignoringOtherApps: true); self?.showHub()
@@ -1109,8 +1133,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         // Before, the CMF at home on Wi-Fi held the Mac and the owner's realme on mobile data had no way back at all.
         // A main phone without a code-pairing secret must not leave the beacon phone without a room (RelayRoomFor).
         let wantId = RelayRoomFor.id(sessionPeer: session?.peerId, primary: UserDefaults.standard.string(forKey: "primaryPhone"),
-                                     beacon: UserDefaults.standard.string(forKey: "beaconPhoneId"), hasSecret: { self.store.secret(for: $0) != nil })
-        guard let base = relayBase, let id = wantId, !sleeping, !soloActive, let lt = store.secret(for: id) else {
+                                     beacon: UserDefaults.standard.string(forKey: "beaconPhoneId"), hasSecret: { self.phoneSecret(for: $0) != nil })
+        guard let base = relayBase, let id = wantId, !sleeping, !soloActive, let lt = phoneSecret(for: id) else {
             if let w = relayWait { w.cancel(); relayWait = nil }
             return
         }
@@ -1163,7 +1187,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
     /// P3.3: the phone's push target (FCM token or UnifiedPush endpoint) goes to the relay, which keeps it for wakes.
     private func relayRegisterPush(_ m: [String: Any], phoneId: String) {
-        guard let wake = wakeBase, let lt = store.secret(for: phoneId) else { return }
+        guard let wake = wakeBase, let lt = phoneSecret(for: phoneId) else { return }
         let fcm = m["fcm"] as? String ?? "", up = m["up"] as? String ?? ""
         let key = fcm.isEmpty ? up : fcm
         if key.isEmpty && UserDefaults.standard.string(forKey: "relayPushSent") == nil { return }
@@ -1365,6 +1389,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if ended?.transportKind == "usb" { self.cableEndedAt = Date() }
             self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
             self.phoneMedia.clear()
+            self.live.removeAll(); self.liveOrder.removeAll(); self.liveTick?.invalidate(); self.liveTick = nil; self.updateLiveTitle()
             self.macSide.unlinked()
             self.macBeacon.setLinkUp(false)
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
@@ -1600,6 +1625,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             let pb = NSPasteboard.general
             pb.clearContents(); pb.setString(text, forType: .string)
             lastChange = pb.changeCount; lastSentHash = text.hashValue
+            if m["sensitive"] as? Bool != true { clipHistory.record(text, fromPhone: true) }
             linkLog("clip from phone: \(text.utf8.count) bytes")
             hub.note("Clipboard from \(phoneName)")        // like Universal Clipboard: no banner for every copy
         case "notif":
@@ -1616,15 +1642,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             c.userInfo = ["key": key]
             // A one-time code: lead with it, and a click (or Copy Code) puts it on the Mac's clipboard.
             if let code = m["code"] as? String, !code.isEmpty {
-                c.title = "Code \(code)" + (c.title.isEmpty ? "" : " · " + c.title)
-                c.categoryIdentifier = "OTP"
-                c.userInfo = ["otp": code]
                 if lastCode?.code == code, Date().timeIntervalSince(lastCode!.at) < 120 { return }   // already bannered via SMS
                 lastCode = (code, Date())
+                let copied = maybeAutoCopyOtp(code)
+                c.title = "Code \(code)" + (copied ? " (copied)" : "") + (c.title.isEmpty ? "" : " · " + c.title)
+                c.categoryIdentifier = "OTP"
+                c.userInfo = ["otp": code]
             }
             // The phone resends everything on each reconnect: don't re-banner what is already showing unchanged.
             let sig = [c.title, c.body].joined(separator: "\u{1F}")
             if shown[key] == sig { return }
+            shownOrder.removeAll { $0 == key }
+            shownOrder.append(key)
             shown[key] = sig
             // The conversation updating with the reply just sent from this Mac: not news.
             if let at = repliedAt[key], Date().timeIntervalSince(at) < 15 { repliedAt[key] = nil; linkLog("notification update after a reply: no banner"); return }
@@ -1700,8 +1729,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 }
                 try? h.truncate(atOffset: UInt64(from)); _ = try? h.seekToEnd()
                 incoming[id] = (h, p.url, size); incomingName[id] = final; incomingRid[id] = rid
-                TransferBoard.shared.start("in:\(id)", name: final, size: size, toPhone: false)
-                TransferBoard.shared.add("in:\(id)", bytes: from)
+                TransferBoard.shared.start("in:\(id)", name: final, size: size, toPhone: false, initialDone: from)
                 linkLog("file: resuming \(final) at \(from) of \(size) bytes")
                 return
             }
@@ -1786,12 +1814,13 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             guard let code = m["code"] as? String else { return }
             if lastCode?.code == code, Date().timeIntervalSince(lastCode!.at) < 120 { return }      // already bannered from the notification
             lastCode = (code, Date())
+            let copied = maybeAutoCopyOtp(code)
             let c = UNMutableNotificationContent()
-            c.title = "Code \(code)"
-            c.body = "From \(m["from"] as? String ?? phoneName). Click to copy it."
+            c.title = "Code \(code)" + (copied ? " (copied)" : "")
+            c.body = "From \(m["from"] as? String ?? phoneName)." + (copied ? " Ready to paste." : " Click to copy it.")
             c.categoryIdentifier = "OTP"
             c.userInfo = ["otp": code]
-            linkLog("one-time code received (\(code.count) digits)")
+            linkLog("one-time code received (\(code.count) digits, autoCopied: \(copied))")
             center.add(UNNotificationRequest(identifier: "otp", content: c, trigger: nil))
         case "sms_result":
             let ok = m["ok"] as? Bool ?? false
@@ -1824,8 +1853,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     func chunk(_ id: UInt32, _ d: Data) {
         guard let f = incoming[id] else { return }
-        f.0.write(d)
-        TransferBoard.shared.add("in:\(id)", bytes: Int64(d.count))
+        do {
+            try f.0.write(contentsOf: d)
+            TransferBoard.shared.add("in:\(id)", bytes: Int64(d.count))
+        } catch {
+            let name = incomingName[id] ?? "file"
+            linkLog("file write failed (\(name)): \(error.localizedDescription)")
+            retireIncoming(id)
+            post(id: "filewrite:\(id)", title: "Couldn't save \(name)", body: "Check free disk space on your Mac and send it again.")
+        }
     }
 
     /// A transfer cut off by a disconnect leaves no half-written file behind.
@@ -2085,6 +2121,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         guard let text = pb.string(forType: .string), !text.isEmpty, text.utf8.count <= 256 * 1024,
               text.hashValue != lastSentHash else { return }
+        clipHistory.record(text, fromPhone: false)
         guard let s = session else {
             clipWaiting = text                                         // sent when the phone is back
             macBeacon.bleSend(["t": "clip", "text": text])             // and now over Bluetooth when it is near (≤ 4 KB)
@@ -2260,8 +2297,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size, "clip": clip, "rid": rid, "from": from])
         let tid = "out:\(id)"
         TransferBoard.shared.start(tid, name: url.lastPathComponent, size: size, toPhone: true,
-                                   quiet: url.path.hasPrefix(Bundle.main.bundlePath))      // the phone app update
-        if from > 0 { TransferBoard.shared.add(tid, bytes: from) }
+                                   quiet: url.path.hasPrefix(Bundle.main.bundlePath), initialDone: from)      // the phone app update
         DispatchQueue.global(qos: .userInitiated).async {
             let sem = DispatchSemaphore(value: 4)        // at most 4 chunks (1 MiB) in flight
             let t0 = Date()
@@ -2531,7 +2567,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         a.addButton(withTitle: "Call"); a.addButton(withTitle: "Cancel")
         a.window.initialFirstResponder = f
         NSApp.activate(ignoringOtherApps: true)
-        guard a.runModal() == .alertFirstButtonReturn, !f.stringValue.isEmpty else { return }
+        guard a.runModal() == .alertFirstButtonReturn,
+              f.stringValue.filter(\.isNumber).count >= 3 else { return }
         session?.send(["t": "call_dial", "number": f.stringValue])
     }
 
@@ -3166,7 +3203,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if let only = soloPhone, let s = session, s.peerId != only { s.send(["t": "bye"]); s.close("solo test") }
             }
             else if c == "relaywake" {           // P3.3 test: ask the relay for a push wake now (no 10 min wait)
-                if let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = store.secret(for: id) { linkLog("test: asking the relay to wake the phone"); relayWake(lt) }
+                if let id = UserDefaults.standard.string(forKey: "beaconPhoneId"), let lt = phoneSecret(for: id) { linkLog("test: asking the relay to wake the phone"); relayWake(lt) }
                 else { linkLog("test: no paired phone for a relay wake") }
             }
             else if c.hasPrefix("relay:") { let v = String(c.dropFirst(6)); setRelay(v == "off" ? nil : v) }
@@ -3426,7 +3463,6 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 linkLog("usb: test: dropping the cable session (no reopen for 20 s)"); usbNextTry = Date().addingTimeInterval(20)
                 if overUsb { session?.close("test drop") }
             }
-            else if c == "usbspike" { DispatchQueue.global().async { UsbAoa.spike() } }
             else if c == "rtt" { for i in 0..<10 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.2) { [weak self] in
                 self?.session?.send(["t": "echo", "ts": Int(Date().timeIntervalSince1970 * 1_000_000)]) } } }
             else if c == "unlockprobe" { session?.send(["t": "unlock_probe"]) }
@@ -3585,6 +3621,68 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     /// The phone is on Do Not Disturb (or another mode that silences it).
     var phoneFocus = false
+    /// In-memory-only clipboard history across Mac and phone copies (never caches concealed/OTP items).
+    let clipHistory = ClipHistory()
+    var autoCopyOtp: Bool {
+        get { UserDefaults.standard.bool(forKey: "autoCopyOtp") }
+        set { UserDefaults.standard.set(newValue, forKey: "autoCopyOtp") }
+    }
+    var autoSyncFocus: Bool {
+        get { UserDefaults.standard.bool(forKey: "autoSyncFocus") }
+        set { UserDefaults.standard.set(newValue, forKey: "autoSyncFocus") }
+    }
+    private var focusSyncTimer: Timer?
+    private var lastMacFocus: Bool?
+
+    private func maybeAutoCopyOtp(_ code: String) -> Bool {
+        guard autoCopyOtp else { return false }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(code, forType: .string)
+        // Mark transient + concealed so clipboard managers and Ferry's own poll ignore OTP codes.
+        pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        lastChange = pb.changeCount
+        lastSentHash = code.hashValue
+        return true
+    }
+
+    private func syncFocusTimer() {
+        focusSyncTimer?.invalidate(); focusSyncTimer = nil; lastMacFocus = nil
+        guard autoSyncFocus else { return }
+        focusSyncTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            guard let self, self.session != nil, let on = MacFocus.isOn else { return }
+            if self.lastMacFocus != on {
+                self.lastMacFocus = on
+                self.setPhoneFocus(on)
+            }
+        }
+    }
+
+    @objc func toggleAutoCopyOtp() {
+        autoCopyOtp.toggle()
+        linkLog("otp auto-copy: \(autoCopyOtp ? "on" : "off")")
+        rebuildMenu()
+    }
+    @objc func toggleAutoSyncFocus() {
+        autoSyncFocus.toggle()
+        syncFocusTimer()
+        linkLog("focus auto-sync: \(autoSyncFocus ? "on" : "off")")
+        rebuildMenu()
+    }
+    @objc func copyHistoryItem(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents(); pb.setString(text, forType: .string)
+        lastChange = pb.changeCount
+        clipHistory.record(text, fromPhone: false)
+        if let s = session { lastSentHash = text.hashValue; s.send(["t": "clip", "text": text]) }
+        hub.note("Copied from Recent Clips")
+    }
+    @objc func clearClipHistory() {
+        clipHistory.clear()
+        rebuildMenu()
+    }
     /// Turns the phone's Do Not Disturb on or off (menu, or ferry://focus/on|off from a macOS Focus automation in Shortcuts).
     func setPhoneFocus(_ on: Bool) {
         guard let s = session else { return linkLog("focus: phone not connected") }
@@ -3738,8 +3836,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                edgeOn: UniversalControl.enabled, bigOverDataOn: bigOverData, relaySet: relayBase != nil,
                                nowPlaying: phoneMedia.now?.line, mediaPlaying: phoneMedia.now?.playing ?? false, mediaCan: phoneMedia.now?.can ?? [],
                                wiredTitle: hasPairedPhone || WiredStatus.isOn(wiredPhase) ? WiredStatus.menuTitle(wiredPhase, down: wiredRate?.down, up: wiredRate?.up) : nil,
-                               wiredOn: WiredStatus.isOn(wiredPhase))
+                               wiredOn: WiredStatus.isOn(wiredPhase), cableDataOff: gateNoted)
     }
+    /// The cable is in but the Mac's port turned its USB data off (for the window's header).
+    public var cableDataOff: Bool { gateNoted }
     /// SMAppService's status is a call to another process: read off the main thread, so opening the menu never waits on it.
     private var loginOnCached = false
     func refreshLoginCache() {
@@ -3765,12 +3865,38 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     // log could not tell "the click never reached Ferry" from "the menu opened and shut". Now every open and close is
     // logged with the app in front, how long after the click it opened and how long building it took.
     private var menuBuildMs = 0.0, menuOpenedAt = 0.0
+    private var netMonitor: NWPathMonitor?
+    private var lastNetPath = ""
+    private func startNetMonitor() {
+        let mon = NWPathMonitor()
+        mon.pathUpdateHandler = { path in
+            let ifaces = path.availableInterfaces.map { "\($0.type)" }.sorted().joined(separator: ",")
+            let desc = "\(path.status) [\(ifaces.isEmpty ? "none" : ifaces)]"
+            DispatchQueue.main.async { [weak self] in
+                guard let self, desc != self.lastNetPath else { return }
+                self.lastNetPath = desc
+                linkLog("mac network: \(desc)")
+            }
+        }
+        mon.start(queue: DispatchQueue(label: "ferry-netmon", qos: .utility))
+        netMonitor = mon
+    }
+
     public func menuWillOpen(_ menu: NSMenu) {
         guard menu === mainMenu else { return }
         menuOpen = true
         let now = ProcessInfo.processInfo.systemUptime
         menuOpenedAt = now
-        let click = NSApp.currentEvent.map { String(format: "%.0f ms after the click", (now - $0.timestamp) * 1000) } ?? "no click event"
+        let click: String
+        if let ev = NSApp.currentEvent {
+            let isClick = ev.type == .leftMouseDown || ev.type == .rightMouseDown || ev.type == .otherMouseDown
+                || ev.type == .leftMouseUp || ev.type == .rightMouseUp
+            let dt = (now - ev.timestamp) * 1000
+            if isClick && dt >= 0 && dt < 30_000 { click = String(format: "%.0f ms after the click", dt) }
+            else { click = "event \(ev.type.rawValue)" }
+        } else {
+            click = "no click event"
+        }
         linkLog(String(format: "menu: opened, %@, built in %.1f ms, in front: %@", click, menuBuildMs,
                        NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"))
     }
@@ -3823,7 +3949,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private func moreMenu() -> NSMenu {
         let on = session != nil
         let m = NSMenu()
-        let status = on ? "\(phoneName)" + (battery.isEmpty ? "" : " — \(battery)") : (hasPairedPhone ? "Phone not connected" : "No phone paired")
+        let status = MenuModel.status(menuState)
         m.addItem(NSMenuItem(title: status, action: nil, keyEquivalent: ""))
         if let w = wiredLine.text { m.addItem(NSMenuItem(title: w, action: nil, keyEquivalent: "")) }
         let open = NSMenuItem(title: "Open Ferry", action: #selector(showHub), keyEquivalent: "0"); open.target = self; m.addItem(open)
@@ -3858,6 +3984,24 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                           ("Call a Number…", #selector(dialNumber), "")] {
             let i = NSMenuItem(title: t, action: on ? s : nil, keyEquivalent: k); i.target = self; m.addItem(i)
         }
+        let clips = NSMenuItem(title: "Recent Clips", action: nil, keyEquivalent: "")
+        let clipMenu = NSMenu()
+        let hist = clipHistory.entries
+        if hist.isEmpty {
+            let none = NSMenuItem(title: "No clips yet this session", action: nil, keyEquivalent: ""); none.isEnabled = false
+            clipMenu.addItem(none)
+        } else {
+            for entry in hist {
+                let it = NSMenuItem(title: entry.preview, action: #selector(copyHistoryItem(_:)), keyEquivalent: "")
+                it.target = self; it.representedObject = entry.text; it.toolTip = String(entry.text.prefix(200))
+                clipMenu.addItem(it)
+            }
+            clipMenu.addItem(.separator())
+            let clr = NSMenuItem(title: "Clear History", action: #selector(clearClipHistory), keyEquivalent: ""); clr.target = self
+            clipMenu.addItem(clr)
+        }
+        clips.submenu = clipMenu
+        m.addItem(clips)
         let qss = NSMenuItem(title: "Send with Quick Share…", action: #selector(quickShareSend), keyEquivalent: ""); qss.target = self
         qss.toolTip = "Send files to any Android phone nearby that has Quick Share open on Receive, on this Wi-Fi."
         m.addItem(qss)
@@ -3899,6 +4043,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         dnd.state = phoneFocus ? .on : .off
         dnd.toolTip = "Turns Do Not Disturb on the phone on or off. To follow this Mac's Focus, add a Focus automation in Shortcuts that opens ferry://focus/on (and ferry://focus/off)."
         m.addItem(dnd)
+        let fs = NSMenuItem(title: "Sync Mac Focus to Phone", action: #selector(toggleAutoSyncFocus), keyEquivalent: ""); fs.target = self
+        fs.state = autoSyncFocus ? .on : .off
+        fs.toolTip = "Polls Control Center's Focus indicator via Accessibility every 15 seconds and updates Phone Do Not Disturb when it changes."
+        m.addItem(fs)
+        let oc = NSMenuItem(title: "Auto-copy OTP Codes", action: #selector(toggleAutoCopyOtp), keyEquivalent: ""); oc.target = self
+        oc.state = autoCopyOtp ? .on : .off
+        oc.toolTip = "Automatically copies incoming one-time codes to this Mac's clipboard (works in every browser and app). Marked transient so clipboard history skips them."
+        m.addItem(oc)
         let u = NSMenuItem(title: "Use Phone Past the Right Edge", action: #selector(toggleUniversal), keyEquivalent: ""); u.target = self
         u.state = UniversalControl.enabled ? .on : .off
         u.toolTip = "Universal Control: push the pointer past the right edge of the screen to use the phone with this mouse and keyboard. Move back past the phone's left edge to return."

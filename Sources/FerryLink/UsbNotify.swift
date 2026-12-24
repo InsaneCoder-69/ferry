@@ -16,7 +16,7 @@ final class UsbNotify {
     func start() -> Bool {
         guard port == nil, let p = IONotificationPortCreate(kIOMainPortDefault) else { return false }
         port = p
-        CFRunLoopAddSource(CFRunLoopGetMain(), IONotificationPortGetRunLoopSource(p).takeUnretainedValue(), .defaultMode)
+        CFRunLoopAddSource(CFRunLoopGetMain(), IONotificationPortGetRunLoopSource(p).takeUnretainedValue(), .commonModes)
         let me = Unmanaged.passUnretained(self).toOpaque()
         let cb: IOServiceMatchingCallback = { ctx, it in
             guard let ctx else { return }

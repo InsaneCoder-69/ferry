@@ -12,6 +12,18 @@ export function holdKey(to, nowMs, position) {
   return `q:${to}:${String(nowMs).padStart(15, "0")}:${String(position).padStart(4, "0")}`;
 }
 
+/** Next monotonic position for `to` at `nowMs`, so expiring/deleting an earlier entry never causes a key collision. */
+export function nextPosition(to, nowMs, keys) {
+  const prefix = `q:${to}:${String(nowMs).padStart(15, "0")}:`;
+  let max = -1;
+  for (const k of keys) {
+    if (!k.startsWith(prefix)) continue;
+    const seq = Number.parseInt(k.slice(prefix.length), 10);
+    if (Number.isFinite(seq) && seq > max) max = seq;
+  }
+  return max + 1;
+}
+
 /**
  * What to do with the held frames when `side` opens a new socket (keys: every held key in the room).
  * - drop: frames held for the other side that `side` sent on its old socket. They are the tail of a session that has

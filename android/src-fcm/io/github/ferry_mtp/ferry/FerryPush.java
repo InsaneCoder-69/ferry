@@ -33,8 +33,10 @@ public class FerryPush extends FirebaseMessagingService {
 
     /** Stores a new or changed token and tells the relay (through LinkService). */
     static void tokenIs(Context c, String token) {
-        if (token == null || token.isEmpty() || token.equals(LinkService.prefs(c).getString("pushToken", null))) return;
-        LinkService.prefs(c).edit().putString("pushToken", token).apply();
+        if (token == null || token.isEmpty() || token.equals(SecretBox.get(LinkService.prefs(c), "pushToken"))) return;
+        android.content.SharedPreferences.Editor e = LinkService.prefs(c).edit();
+        LinkService.putSecret(e, "pushToken", token);
+        e.apply();
         FerryInput.log("push: FCM token ready (" + token.length() + " chars)");
         LinkService.pushTokenChanged(c);
     }

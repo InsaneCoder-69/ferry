@@ -86,8 +86,8 @@ public class ClipActivity extends Activity {
         ClipData.Item it = c != null && c.getItemCount() > 0 ? c.getItemAt(0) : null;
         if (it == null) return EMPTY;
         android.content.ClipDescription d = c.getDescription();
-        // A copied picture or file: its bytes go to the Mac clipboard (not the content:// address as text).
-        Uri u = it.getText() == null ? it.getUri() : null;
+        // A copied picture or file (even if the source app also set text/label metadata): send its bytes, not the URI string.
+        Uri u = it.getUri();
         if (u != null && "content".equals(u.getScheme())) {
             if (ClipProvider.AUTHORITY.equals(u.getAuthority())) return SKIPPED;   // came from the Mac
             ctx.startService(new Intent(ctx, LinkService.class).setAction(LinkService.ACTION_SEND_FILE).setData(u)

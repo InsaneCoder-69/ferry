@@ -109,6 +109,11 @@ final class UniversalControl {
         if let l = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { e in watch(e); return e }) { monitors.append(l) }
     }
 
+    deinit {
+        for m in monitors { NSEvent.removeMonitor(m) }
+        monitors.removeAll()
+    }
+
     /// The phone answered: its screen size as shown now (rotation included).
     func phoneState(_ m: [String: Any]) {
         let wasAsking = asking; asking = false
@@ -479,7 +484,7 @@ final class UniversalControl {
         typealias SetProp = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
         if let h = dlopen(nil, RTLD_NOW), let c = dlsym(h, "_CGSDefaultConnection"), let sp = dlsym(h, "CGSSetConnectionProperty") {
             let conn = unsafeBitCast(c, to: Conn.self)()
-            _ = unsafeBitCast(sp, to: SetProp.self)(conn, conn, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+            _ = unsafeBitCast(sp, to: SetProp.self)(conn, conn, "SetsCursorInBackground" as CFString, hide ? kCFBooleanTrue : kCFBooleanFalse)
         }
         if hide { CGDisplayHideCursor(CGMainDisplayID()) } else { CGDisplayShowCursor(CGMainDisplayID()) }
     }
@@ -658,7 +663,11 @@ final class UniversalControl {
     private func endScroll() { play(scrollFinger.cancel()) }
 
     func key(_ e: NSEvent) {
-        let keys: [UInt16: String] = [51: "backspace", 117: "delete", 36: "enter", 76: "enter", 53: "back", 123: "left", 124: "right"]
+        let keys: [UInt16: String] = [
+            51: "backspace", 117: "delete", 36: "enter", 76: "enter", 53: "back",
+            48: "tab", 115: "home_key", 119: "end_key", 116: "pageup", 121: "pagedown",
+            123: "left", 124: "right", 125: "down", 126: "up",
+        ]
         if e.modifierFlags.contains(.command) {
             let c = e.charactersIgnoringModifiers ?? ""
             if let k = ["v": "paste", "c": "copy", "x": "cut", "a": "selectall", "h": "home", "[": "back"][c] { send(["t": "in_key", "k": k]) }

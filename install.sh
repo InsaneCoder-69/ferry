@@ -48,8 +48,18 @@ fi
 
 if [ -n "${FERRY_DEST:-}" ]; then dest="$FERRY_DEST"; mkdir -p "$dest"
 else dest="/Applications"; [ -w "$dest" ] || { dest="$HOME/Applications"; mkdir -p "$dest"; }; fi
-rm -rf "$dest/Ferry.app"
-ditto "$tmp/x/Ferry.app" "$dest/Ferry.app"
+staged="$dest/.Ferry.app.new.$$"
+backup="$dest/.Ferry.app.old.$$"
+rm -rf "$staged" "$backup"
+ditto "$tmp/x/Ferry.app" "$staged" || { rm -rf "$staged"; die "failed to copy Ferry.app into $dest"; }
+if [ -e "$dest/Ferry.app" ]; then mv "$dest/Ferry.app" "$backup"; fi
+if mv "$staged" "$dest/Ferry.app"; then
+  rm -rf "$backup"
+else
+  [ -e "$backup" ] && mv "$backup" "$dest/Ferry.app"
+  rm -rf "$staged"
+  die "failed to activate new Ferry.app in $dest"
+fi
 # Downloaded with curl, so macOS hasn't marked it as quarantined; clear the mark anyway in case it was.
 xattr -dr com.apple.quarantine "$dest/Ferry.app" 2>/dev/null || true
 

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MediaPlayer
 import LinkCore
@@ -14,11 +15,25 @@ final class PhoneMedia {
     private(set) var now: NowPlaying.Info?
     private var commandsOn = false
     private var targets: [(MPRemoteCommand, Any)] = []
+    private var lastArtTrack: String?
+    private var lastArtwork: MPMediaItemArtwork?
 
     /// The phone's "now_playing" message.
     func update(_ m: [String: Any]) {
         guard let i = NowPlaying.parse(m) else { return }
         now = (i.state == "none" || i.state == "stopped") ? nil : i
+        if let n = now {
+            let track = "\(n.pkg)\u{0}\(n.title)\u{0}\(n.artist)\u{0}\(n.album)"
+            if track != lastArtTrack { lastArtTrack = track; lastArtwork = nil }
+            if let b64 = m["art"] as? String {
+                if b64.isEmpty { lastArtwork = nil }
+                else if b64.count <= 40_000, let d = Data(base64Encoded: b64), let img = NSImage(data: d) {
+                    lastArtwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+                }
+            }
+        } else {
+            lastArtTrack = nil; lastArtwork = nil
+        }
         publish()
     }
 
@@ -48,6 +63,7 @@ final class PhoneMedia {
             MPNowPlayingInfoPropertyPlaybackRate: n.playing ? n.rate : 0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue]
         if n.dur > 0 { info[MPMediaItemPropertyPlaybackDuration] = Double(n.dur) / 1000 }
+        if let art = lastArtwork { info[MPMediaItemPropertyArtwork] = art }
         center.nowPlayingInfo = info
         center.playbackState = n.playing ? .playing : n.state == "paused" ? .paused : .interrupted
         setCommands(true)

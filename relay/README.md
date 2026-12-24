@@ -1,6 +1,6 @@
 # Ferry relay
 
-**Status: untested: needs D1 account.** The code has been syntax-checked only. It has not been type-checked, run or deployed. The free-tier policy (below) is checked offline by `node relay/test/load.mjs`. Who owns the project's Cloudflare account is owner decision D1 (docs/MASTER-PLAN.md).
+**Status: deployed & tested on Cloudflare's free plan (12-13).** SQLite-backed Durable Objects work on the free plan, and a phone on mobile data linked through it, then moved to the direct path. The free-tier policy (below) is checked offline by `node relay/test/load.mjs`. Who owns the project's Cloudflare account is owner decision D1 (docs/MASTER-PLAN.md).
 
 ## What it does
 

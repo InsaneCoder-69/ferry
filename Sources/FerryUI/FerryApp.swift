@@ -240,7 +240,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let controller else { return .terminateNow }
         if terminating { return .terminateLater }
-        if controller.hasActiveTransfers, automation == nil, !skipQuitQuestion {
+        if (controller.hasActiveTransfers || TransferBoard.shared.isBusy), automation == nil, !skipQuitQuestion {
             let a = NSAlert()
             a.messageText = "Stop copying and quit?"
             a.informativeText = "Files that haven’t finished copying won’t be complete."

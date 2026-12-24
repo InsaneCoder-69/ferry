@@ -25,18 +25,25 @@ final class RecentPhotos {
                 || android.os.Environment.isExternalStorageManager();
     }
 
-    /** Sends up to n previews, newest first: "photo" messages, then "photos_done". */
-    static void list(LinkService s, int n) {
-        if (!allowed(s)) { s.send(LinkService.json("photos_done").put2("n", 0).put2("need", true)); return; }
+    /** Sends up to n previews starting at offset, newest first: "photo" messages, then "photos_done" (with hasMore). */
+    static void list(LinkService s, int n) { list(s, n, 0); }
+
+    static void list(LinkService s, int n, int offset) {
+        if (!allowed(s)) { s.send(LinkService.json("photos_done").put2("n", 0).put2("offset", 0).put2("need", true)); return; }
+        int limit = Math.max(1, Math.min(n, 60));
+        int off = Math.max(0, offset);
         Bundle q = new Bundle();
         q.putStringArray(android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS, new String[]{MediaStore.Images.Media.DATE_ADDED});
         q.putInt(android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION, android.content.ContentResolver.QUERY_SORT_DIRECTION_DESCENDING);
-        q.putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, Math.max(1, Math.min(n, 60)));
+        q.putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit + 1);
+        q.putInt(android.content.ContentResolver.QUERY_ARG_OFFSET, off);
         int sent = 0;
+        boolean hasMore = false;
         try (Cursor c = s.getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 new String[]{MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.DATE_ADDED,
                         MediaStore.Images.Media.SIZE}, q, null)) {
             while (c != null && c.moveToNext()) {
+                if (sent >= limit) { hasMore = true; break; }
                 long id = c.getLong(0);
                 Uri u = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
                 String jpg;
@@ -51,7 +58,7 @@ final class RecentPhotos {
                 sent++;
             }
         } catch (Exception e) { FerryInput.log("photos: " + e.getClass().getSimpleName()); }
-        s.send(LinkService.json("photos_done").put2("n", sent));
+        s.send(LinkService.json("photos_done").put2("n", sent).put2("offset", off).put2("more", hasMore));
     }
 
     static Uri uri(long id) { return ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id); }

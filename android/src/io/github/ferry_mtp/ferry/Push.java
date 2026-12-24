@@ -17,9 +17,8 @@ final class Push {
     static void start(Context c) {
         Context app = c.getApplicationContext();
         if (Flavor.startFcm(app)) return;                            // github build, configured, Play services present
-        // No FCM here (fdroid installed over github, Play services gone): forget an old token, or the relay would keep
-        // preferring it and wakes would go nowhere.
-        if (LinkService.prefs(app).getString("pushToken", null) != null) {
+        // Clear an old FCM token only on the F-Droid flavor (never on a transient Play services update/disable).
+        if ("fdroid".equals(Flavor.NAME) && SecretBox.get(LinkService.prefs(app), "pushToken") != null) {
             LinkService.prefs(app).edit().remove("pushToken").apply();
             LinkService.pushTokenChanged(app);
         }
@@ -29,8 +28,8 @@ final class Push {
     /** "fcm", "unifiedpush" or "" (none yet): which address the relay has for this phone. */
     static String kind(Context c) {
         android.content.SharedPreferences p = LinkService.prefs(c);
-        if (p.getString("pushToken", null) != null) return "fcm";
-        if (p.getString("pushEndpoint", null) != null) return "unifiedpush";
+        if (SecretBox.get(p, "pushToken") != null) return "fcm";
+        if (SecretBox.get(p, "pushEndpoint") != null) return "unifiedpush";
         return "";
     }
 

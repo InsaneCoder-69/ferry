@@ -43,11 +43,13 @@ public final class TransferBoard: NSObject {
     public var isBusy: Bool { q.sync { !items.isEmpty } }
 
     /// quiet: Ferry's own file (the phone app update): progress shows, but no "Sent 1 file" line when it ends.
-    func start(_ id: String, name: String, size: Int64, toPhone: Bool, quiet: Bool = false) {
+    /// initialDone: bytes already transferred before resuming (never counted in speed or moved).
+    func start(_ id: String, name: String, size: Int64, toPhone: Bool, quiet: Bool = false, initialDone: Int64 = 0) {
         q.async {
             if self.items.isEmpty { self.batchStart = Date(); self.okFiles = 0; self.failed = 0; self.cancelled = 0; self.finishedBytes = 0; self.batchToPhone = toPhone; self.batchQuiet = true; self.moved = 0; self.meter.reset() }
             if !quiet { self.batchQuiet = false }
-            self.items[id] = Item(name: name, size: max(size, 0), done: 0, toPhone: toPhone)
+            let base = max(0, initialDone)
+            self.items[id] = Item(name: name, size: max(size, 0), done: base, toPhone: toPhone, counted: base > 0)
             self.order.append(id)
             self.push(force: true)
         }
@@ -56,8 +58,7 @@ public final class TransferBoard: NSObject {
     func progress(_ id: String, done: Int64) {
         q.async {
             guard let it = self.items[id] else { return }
-            // The first report of a resumed file is where it resumes: no bytes moved for it.
-            if it.counted { self.moved += max(0, done - it.done) } else { self.items[id]!.counted = true; if done < 4_000_000 { self.moved += done } }
+            if it.counted { self.moved += max(0, done - it.done) } else { self.items[id]!.counted = true; self.moved += max(0, done) }
             self.items[id]!.done = done
             self.push(force: false)
         }
@@ -66,8 +67,7 @@ public final class TransferBoard: NSObject {
     func add(_ id: String, bytes: Int64) {
         q.async {
             guard self.items[id] != nil else { return }
-            // The first add of a resumed file is where it resumes (LinkController adds `from`): not moved now.
-            if self.items[id]!.counted || bytes < 4_000_000 { self.moved += max(0, bytes) }
+            self.moved += max(0, bytes)
             self.items[id]!.done += bytes; self.items[id]!.counted = true
             self.push(force: false)
         }

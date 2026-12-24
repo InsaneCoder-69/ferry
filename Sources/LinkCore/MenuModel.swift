@@ -16,16 +16,19 @@ public enum MenuModel {
         public var nowPlaying: String?, mediaPlaying: Bool, mediaCan: [String]
         /// 12-15: Wired Internet's line (WiredStatus.menuTitle) and whether it is on; nil: not offered (no phone paired).
         public var wiredTitle: String?, wiredOn: Bool = false
+        /// 12-16 owner: the cable is in (the phone charges) but the Mac's port turned its USB data off: say so, not just
+        /// "not connected" (LinkController.gateNoted; only a re-plug brings the data back).
+        public var cableDataOff: Bool = false
         public init(paired: Bool, linked: Bool, phoneName: String = "", battery: String = "", kind: String? = nil, onTether: Bool = false,
                     needs: [String] = [], browserName: String? = nil, loginOn: Bool = false, lockOn: Bool = false, dndOn: Bool = false,
                     edgeOn: Bool = false, bigOverDataOn: Bool = false, relaySet: Bool = false,
                     nowPlaying: String? = nil, mediaPlaying: Bool = false, mediaCan: [String] = [],
-                    wiredTitle: String? = nil, wiredOn: Bool = false) {
+                    wiredTitle: String? = nil, wiredOn: Bool = false, cableDataOff: Bool = false) {
             self.paired = paired; self.linked = linked; self.phoneName = phoneName; self.battery = battery; self.kind = kind
             self.onTether = onTether; self.needs = needs; self.browserName = browserName; self.loginOn = loginOn; self.lockOn = lockOn
             self.dndOn = dndOn; self.edgeOn = edgeOn; self.bigOverDataOn = bigOverDataOn; self.relaySet = relaySet
             self.nowPlaying = nowPlaying; self.mediaPlaying = mediaPlaying; self.mediaCan = mediaCan
-            self.wiredTitle = wiredTitle; self.wiredOn = wiredOn
+            self.wiredTitle = wiredTitle; self.wiredOn = wiredOn; self.cableDataOff = cableDataOff
         }
     }
 
@@ -45,12 +48,17 @@ public enum MenuModel {
         }
     }
 
+    /// The cable is in but carries no data (the Mac's port turned it off): one short line, used by the menu and the window.
+    public static let cableDataOffLine = "Cable in, but no data: re-plug it"
+
     public static func status(_ s: State) -> String {
         guard s.paired else { return "No phone paired" }
-        guard s.linked else { return "Phone not connected" }
+        let dataOff = s.cableDataOff && s.kind != "usb"
+        guard s.linked else { return dataOff ? cableDataOffLine : "Phone not connected" }
         let name = s.phoneName.isEmpty ? "Phone" : s.phoneName
         let how = Self.how(kind: s.kind, onTether: s.onTether)
         return name + (s.battery.isEmpty ? "" : " — \(s.battery)") + (how.isEmpty ? "" : ", \(how)")
+            + (dataOff ? " (cable in, no data: re-plug it)" : "")
     }
 
     public static func entries(_ s: State) -> [Entry] {

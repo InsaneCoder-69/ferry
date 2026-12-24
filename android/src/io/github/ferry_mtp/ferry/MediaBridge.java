@@ -2,12 +2,15 @@ package io.github.ferry_mtp.ferry;
 
 import android.content.ComponentName;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +31,8 @@ final class MediaBridge {
     private static MediaController shown;
     private static NowPlaying.Info last;
     private static long lastSentAt;
+    private static String lastArtTrack;
+    private static String lastArtB64 = "";
 
     private static final MediaController.Callback cb = new MediaController.Callback() {
         @Override public void onPlaybackStateChanged(PlaybackState state) { update(false); }
@@ -96,6 +101,17 @@ final class MediaBridge {
         NowPlaying.Info next = k < 0 ? NowPlaying.Info.NONE : infos.get(k);
         long now = System.currentTimeMillis();
         if (!force && !NowPlaying.shouldSend(last, lastSentAt, next, now)) return;
+        String track = next.pkg + "\u0000" + next.title + "\u0000" + next.artist + "\u0000" + next.album;
+        boolean sendArt = false;
+        if ("none".equals(next.state) || "stopped".equals(next.state)) {
+            lastArtTrack = null; lastArtB64 = "";
+        } else if (force || !track.equals(lastArtTrack)) {
+            if (!track.equals(lastArtTrack)) {
+                lastArtTrack = track;
+                lastArtB64 = artworkB64(shown == null ? null : shown.getMetadata());
+            }
+            sendArt = true;
+        }
         last = next; lastSentAt = now;
         if (s == null) return;
         LinkService.JSONX m = LinkService.json("now_playing");
@@ -104,7 +120,46 @@ final class MediaBridge {
             Object v = e.getValue();
             m.put2(e.getKey(), v instanceof List ? new JSONArray((List<?>) v) : v);
         }
+        if (sendArt) m.put2("art", lastArtB64);
         s.send(m);
+    }
+
+    /** Small JPEG thumbnail (<=256 px, <=18 KB raw / <=24 KB base64) sent only when the track changes. */
+    private static String artworkB64(MediaMetadata md) {
+        if (md == null) return "";
+        try {
+            Bitmap bm = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+            if (bm == null) bm = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
+            if (bm == null) bm = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
+            if (bm == null || bm.isRecycled() || bm.getWidth() <= 0 || bm.getHeight() <= 0) return "";
+            int w = bm.getWidth(), h = bm.getHeight(), maxDim = Math.max(w, h);
+            Bitmap scaled = bm;
+            if (maxDim > 256) {
+                float scale = 256f / maxDim;
+                scaled = Bitmap.createScaledBitmap(bm, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true);
+            }
+            byte[] jpeg = compressArt(scaled, 75);
+            if (jpeg.length > 18_000) jpeg = compressArt(scaled, 52);
+            if (jpeg.length > 18_000 && maxDim > 160) {
+                float s2 = 160f / Math.max(scaled.getWidth(), scaled.getHeight());
+                Bitmap tiny = Bitmap.createScaledBitmap(scaled, Math.max(1, Math.round(scaled.getWidth() * s2)),
+                        Math.max(1, Math.round(scaled.getHeight() * s2)), true);
+                if (scaled != bm) scaled.recycle();
+                scaled = tiny;
+                jpeg = compressArt(scaled, 50);
+            }
+            if (scaled != bm) scaled.recycle();
+            if (jpeg.length == 0 || jpeg.length > 18_000) return "";
+            return Base64.encodeToString(jpeg, Base64.NO_WRAP);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static byte[] compressArt(Bitmap bm, int quality) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bm.compress(Bitmap.CompressFormat.JPEG, quality, out);
+        return out.toByteArray();
     }
 
     /** A command from the Mac: {"t":"media","cmd":...,"pos":ms}. */

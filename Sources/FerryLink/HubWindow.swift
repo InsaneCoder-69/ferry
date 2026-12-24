@@ -413,7 +413,8 @@ final class HubWindowController: NSWindowController {
     func refresh() {
         guard let link else { return }
         let on = link.isConnected
-        header.stringValue = on ? link.phoneName : (link.hasPairedPhone ? "Phone not connected" : "Welcome to Ferry")
+        header.stringValue = on ? link.phoneName : !link.hasPairedPhone ? "Welcome to Ferry"
+            : link.cableDataOff ? MenuModel.cableDataOffLine : "Phone not connected"
         phoneIcon.contentTintColor = on ? .systemGreen : .tertiaryLabelColor
         // P5.3: name the link, and on the relay say what waits until the phone is near.
         let how = link.linkDescription

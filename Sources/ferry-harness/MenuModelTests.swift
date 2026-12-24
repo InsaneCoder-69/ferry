@@ -26,6 +26,12 @@ func menuModelTests() {
               "mobile-data switch only with the relay set (it means nothing without)")
         check(MenuModel.how(kind: "wifi", onTether: true) == "over the cable (Wired Internet)" && MenuModel.how(kind: "direct", onTether: false) == "far apart (direct)", "plain words for each link")
         check(e.first { $0.id == "page" }?.title == "Open Safari Page on Phone", "page item names the browser")
+        // 12-16 owner: cable in, phone charging, but the Mac's port turned its data off: say that, not "not connected".
+        check(MenuModel.status(.init(paired: true, linked: false, cableDataOff: true)) == MenuModel.cableDataOffLine, "cable in, no data: said so")
+        check(MenuModel.status(.init(paired: true, linked: true, phoneName: "Pixel", kind: "wifi", cableDataOff: true))
+              == "Pixel, over Wi-Fi (cable in, no data: re-plug it)", "on Wi-Fi with a dead cable: both said")
+        check(MenuModel.status(.init(paired: true, linked: true, phoneName: "Pixel", kind: "usb", cableDataOff: true)) == "Pixel, over the cable",
+              "a live cable session wins over a stale data-off note")
     }
 
     test("menu icon: one logo; state is a badge") {
@@ -33,5 +39,25 @@ func menuModelTests() {
         check(MenuIconState.pick(paired: true, linked: false, wiredPrimary: false).badge == "ring", "not linked: ring")
         check(MenuIconState.pick(paired: false, linked: false, wiredPrimary: false).badge == "ring", "unpaired: ring")
         check(MenuIconState.pick(paired: true, linked: true, wiredPrimary: true).badge == "cable", "Wired Internet primary: cable dot")
+    }
+
+    test("clip history: MRU dedup, cap, size limit, preview, clear") {
+        let h = ClipHistory(maxItems: 3, maxBytes: 12)
+        h.record("first", fromPhone: false)
+        h.record("second", fromPhone: true)
+        h.record("third", fromPhone: false)
+        h.record("second", fromPhone: false)
+        check(h.entries.map(\.text) == ["second", "third", "first"], "dedup moves item to front")
+        check(h.entries[0].fromPhone == false, "re-copy updates source")
+        h.record("fourth", fromPhone: true)
+        check(h.entries.map(\.text) == ["fourth", "second", "third"], "evicts oldest past maxItems")
+        h.record("", fromPhone: false)
+        h.record(String(repeating: "x", count: 13), fromPhone: false)
+        check(h.entries.count == 3, "ignores empty and oversized entries")
+        check(h.entries[0].preview == "📱 fourth", "phone preview badge")
+        h.record("a\n\tb   c", fromPhone: false)
+        check(h.entries[0].preview == "💻 a b c", "collapses whitespace in preview")
+        h.clear()
+        check(h.entries.isEmpty, "clear removes all entries")
     }
 }

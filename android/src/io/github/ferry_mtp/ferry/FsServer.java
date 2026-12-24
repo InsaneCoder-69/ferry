@@ -163,13 +163,18 @@ final class FsServer {
                     }
                     break;
                 }
-                case "fs_commit": {               // the Mac's upload is complete: show it under its real name
+                case "fs_commit": {               // the Mac's upload is complete: show it under its real name atomically
                     File f = resolve(m.optString("path")), p = partFile(f);
                     for (Integer id : new java.util.ArrayList<>(writePaths.keySet())) if (p.getPath().equals(writePaths.get(id))) closeWrite(id);
                     if (!p.exists()) throw new Exception("the upload is missing on the phone");
+                    if (f.isDirectory()) throw new Exception("a folder with that name already exists");
                     if (m.has("mtime")) p.setLastModified(m.optLong("mtime"));
-                    if (f.exists() && !f.isDirectory()) f.delete();
-                    if (!p.renameTo(f)) throw new Exception("could not finish the file");
+                    try {
+                        java.nio.file.Files.move(p.toPath(), f.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                    } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                        java.nio.file.Files.move(p.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
                     parts().edit().remove(p.getPath()).apply();
                     scan(f.getPath());
                     break;
@@ -190,8 +195,21 @@ final class FsServer {
                 }
                 case "fs_rename": case "fs_move": {
                     File f = resolve(m.optString("path"));
-                    File to = t.equals("fs_rename") ? new File(f.getParentFile(), new File(m.optString("name")).getName()) : resolve(m.optString("to"));
-                    resolve(to.getPath().substring(root.getPath().length()));
+                    File to;
+                    if (t.equals("fs_rename")) {
+                        String name = m.optString("name");
+                        if (name.isEmpty() || ".".equals(name) || "..".equals(name)
+                                || name.indexOf('/') >= 0 || name.indexOf('\0') >= 0) {
+                            throw new Exception("invalid name");
+                        }
+                        File parent = f.getParentFile();
+                        if (parent == null) throw new Exception("outside shared storage");
+                        to = new File(parent, name);
+                        String rc = root.getCanonicalPath(), tc = to.getCanonicalPath();
+                        if (!tc.startsWith(rc + File.separator)) throw new Exception("outside shared storage");
+                    } else {
+                        to = resolve(m.optString("to"));
+                    }
                     if (to.exists()) throw new Exception("an item with that name already exists");
                     if (!f.renameTo(to)) throw new Exception("could not rename");
                     scan(f.getPath()); scan(to.getPath());
@@ -224,4 +242,10 @@ final class FsServer {
 
     /** The link dropped: open writes are abandoned. */
     void reset() { ops.execute(() -> { for (Integer id : new java.util.ArrayList<>(writes.keySet())) closeWrite(id); }); }
+
+    /** Service shutting down: close open handles and stop executor. */
+    void shutdown() {
+        try { reset(); } catch (Exception ignored) { }
+        ops.shutdown();
+    }
 }

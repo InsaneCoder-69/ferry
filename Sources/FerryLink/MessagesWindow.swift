@@ -3,14 +3,20 @@ import LinkCore
 
 /// The phone's text message conversations: read and reply from the Mac. Everything is fetched while the window is
 /// open and kept only in memory.
-final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     struct Thread { let id: Int64; let addr: String; let name: String; let text: String; let date: Date; let unread: Int; var group = false }
     struct Text { let text: String; let date: Date; let out: Bool; let failed: Bool; let pending: Bool; var from = "" }
 
     private let send: ([String: Any]) -> Void
     private let onClosed: () -> Void
     private var threads: [Thread] = []
+    private var visibleThreads: [Thread] {
+        let q = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return threads }
+        return threads.filter { $0.name.lowercased().contains(q) || $0.addr.lowercased().contains(q) || $0.text.lowercased().contains(q) }
+    }
     private var current: Thread?
+    private let search = NSSearchField()
     private let list = NSTableView()
     private let talk = NSStackView()
     private let talkScroll = NSScrollView()
@@ -32,6 +38,11 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         w.delegate = self
 
         // left: conversations
+        search.placeholderString = "Search conversations"
+        search.delegate = self
+        search.setAccessibilityLabel("Search conversations")
+        let searchWrap = NSStackView(views: [search]); searchWrap.orientation = .horizontal
+        searchWrap.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 4, right: 8)
         let col = NSTableColumn(identifier: .init("t")); col.resizingMask = .autoresizingMask
         list.addTableColumn(col); list.headerView = nil; list.rowHeight = 50
         list.dataSource = self; list.delegate = self; list.style = .sourceList
@@ -39,12 +50,17 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         let listScroll = NSScrollView(); listScroll.documentView = list; listScroll.hasVerticalScroller = true
         let compose = NSButton(title: "New Message…", target: self, action: #selector(newMessage))
         compose.bezelStyle = .rounded
-        let left = NSStackView(views: [listScroll, compose, status]); left.orientation = .vertical; left.alignment = .leading
+        let refreshBtn = NSButton(title: "Refresh", target: self, action: #selector(refreshThreads))
+        refreshBtn.bezelStyle = .rounded
+        let actionsRow = NSStackView(views: [compose, refreshBtn]); actionsRow.orientation = .horizontal; actionsRow.spacing = 6
+        actionsRow.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        let left = NSStackView(views: [searchWrap, listScroll, actionsRow, status]); left.orientation = .vertical; left.alignment = .leading
         left.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 10, right: 0); left.spacing = 6
+        searchWrap.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
         listScroll.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
+        actionsRow.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
         status.textColor = .secondaryLabelColor; status.lineBreakMode = .byWordWrapping; status.maximumNumberOfLines = 3
         status.preferredMaxLayoutWidth = 250
-        compose.leadingAnchor.constraint(equalTo: left.leadingAnchor, constant: 10).isActive = true
         status.leadingAnchor.constraint(equalTo: left.leadingAnchor, constant: 10).isActive = true
 
         // right: one conversation
@@ -79,9 +95,11 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    @objc private func refreshThreads() { changed() }
+
     func load() {
         status.stringValue = "Loading…"
-        send(["t": "sms_threads", "n": 40])
+        send(["t": "sms_threads", "n": 60])
     }
 
     /// The phone's answer to sms_threads.
@@ -99,11 +117,12 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         }
         let keep = current?.id ?? newTo.flatMap { to in threads.first(where: { !$0.group && Self.same($0.addr, to) })?.id }
         list.reloadData()
-        if let keep, let i = threads.firstIndex(where: { $0.id == keep }) {
+        let shown = visibleThreads
+        if let keep, let i = shown.firstIndex(where: { $0.id == keep }) {
             if current == nil { list.selectRowIndexes([i], byExtendingSelection: false) }     // a new message now has its thread
-            else { list.selectRowIndexes([i], byExtendingSelection: false); current = threads[i] }
+            else { list.selectRowIndexes([i], byExtendingSelection: false); current = shown[i] }
         }
-        status.stringValue = threads.isEmpty ? "No text messages on the phone." : "\(threads.count) conversations"
+        status.stringValue = threads.isEmpty ? "No text messages on the phone." : (shown.count == threads.count ? "\(threads.count) conversations" : "\(shown.count) of \(threads.count) conversations")
         if let n = pendingTo { pendingTo = nil; compose(to: n) }
     }
 
@@ -149,7 +168,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     /// The text waiting for its sms_result, and the 30 s give-up. A text given up on that is sent after all is reported
     /// as such and taken out of the field, so pressing Send again can't send it twice.
-    private var pendingId: Int?, pendingText = "", pendingGiveUp: DispatchWorkItem?
+    private var pendingId: Int?, pendingText = "", pendingGiveUp: DispatchWorkItem?, nextMsgId = 1
     private var gaveUp: [Int: String] = [:]
 
     func sent(id: Int?, ok: Bool, error: String?) {
@@ -186,6 +205,11 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
                                      label.widthAnchor.constraint(lessThanOrEqualToConstant: 380)])
         let time = DateFormatter.localizedString(from: t.date, dateStyle: .none, timeStyle: .short)
         box.toolTip = time + (t.failed ? " · not delivered" : t.pending ? " · sending" : "")
+        let menu = NSMenu()
+        let copyItem = NSMenuItem(title: "Copy Message", action: #selector(copyBubbleText(_:)), keyEquivalent: "")
+        copyItem.target = self; copyItem.representedObject = t.text
+        menu.addItem(copyItem)
+        box.menu = menu; label.menu = menu
         box.setAccessibilityElement(true); box.setAccessibilityRole(.staticText)
         box.setAccessibilityLabel((t.out ? "You: " : "Them: ") + t.text + ", " + time)
         talk.addArrangedSubview(box)
@@ -237,8 +261,8 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
             let n = to.stringValue.trimmingCharacters(in: .whitespaces)
             guard r == .alertFirstButtonReturn, !n.isEmpty, let self else { return }
             self.list.deselectAll(nil)
-            if let t = self.threads.first(where: { !$0.group && Self.same($0.addr, n) }) {
-                self.list.selectRowIndexes([self.threads.firstIndex(where: { $0.id == t.id })!], byExtendingSelection: false)
+            if let idx = self.threads.firstIndex(where: { !$0.group && Self.same($0.addr, n) }) {
+                self.list.selectRowIndexes([idx], byExtendingSelection: false)
             } else { self.newTo = n; self.showConversation(nil) }
         }
     }
@@ -254,7 +278,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         guard !text.isEmpty, let to = current?.addr ?? newTo, !to.isEmpty else { return }
         sendButton.isEnabled = false
         status.stringValue = "Sending…"
-        let id = Int.random(in: 1...1_000_000)
+        let id = nextMsgId; nextMsgId += 1
         pendingGiveUp?.cancel()
         pendingId = id; pendingText = text
         let w = DispatchWorkItem { [weak self] in
@@ -270,12 +294,28 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         send(["t": "sms_send", "to": to, "text": text, "id": id, "thread": current?.id ?? 0])
     }
 
+    @objc private func copyBubbleText(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents(); pb.setString(text, forType: .string)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard (obj.object as? NSSearchField) === search else { return }
+        let shown = visibleThreads
+        list.reloadData()
+        if let id = current?.id, let i = shown.firstIndex(where: { $0.id == id }) {
+            list.selectRowIndexes([i], byExtendingSelection: false)
+        }
+        status.stringValue = threads.isEmpty ? "No text messages on the phone." : (shown.count == threads.count ? "\(threads.count) conversations" : "\(shown.count) of \(threads.count) conversations")
+    }
+
     // MARK: table
 
-    func numberOfRows(in tableView: NSTableView) -> Int { threads.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { visibleThreads.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let t = threads[row]
+        let t = visibleThreads[row]
         let who = NSTextField(labelWithString: t.name.isEmpty ? t.addr : t.name)
         who.font = t.unread > 0 ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 13); who.lineBreakMode = .byTruncatingTail
         let when = NSTextField(labelWithString: Self.short(t.date)); when.textColor = .secondaryLabelColor; when.font = .systemFont(ofSize: 11)
@@ -292,8 +332,9 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     func tableViewSelectionDidChange(_ n: Notification) {
+        let shown = visibleThreads
         let r = list.selectedRow
-        let t = r >= 0 && r < threads.count ? threads[r] : nil
+        let t = r >= 0 && r < shown.count ? shown[r] : nil
         if let t, t.id == current?.id { current = t; return }      // same conversation after a refresh: already showing
         if t == nil && newTo != nil { return }
         showConversation(t)

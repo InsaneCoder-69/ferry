@@ -60,20 +60,21 @@ public final class FsClient {
         var r = DispatchTimeoutResult.timedOut
         while Date() < deadline {
             r = w.sem.wait(timeout: .now() + min(0.5, max(0.01, deadline.timeIntervalSinceNow)))
+            let curAns = lock.withLock { w.answer }
             // The phone answers "link gone" (on the new session) when the old one died while it streamed: ask again.
-            if r == .success, repeatable, w.answer?["err"] as? String == "link gone", let n = liveSession() {
-                w.answer = nil; w.data = Data(); s = n; n.send(o); continue
+            if r == .success, repeatable, curAns?["err"] as? String == "link gone", let n = liveSession() {
+                lock.withLock { w.answer = nil; w.data = Data() }; s = n; n.send(o); continue
             }
-            if r == .success, w.answer != nil || !repeatable { break }
+            if r == .success, curAns != nil || !repeatable { break }
             r = .timedOut                     // woken by the old session closing: wait for the next one
             if repeatable, let n = session, n !== s, !n.isClosed {
-                s = n; w.data = Data(); n.send(o)
+                s = n; lock.withLock { w.data = Data() }; n.send(o)
             }
         }
-        lock.lock(); waits[req] = nil; lock.unlock()
-        guard r == .success, let a = w.answer else { throw Failure(description: r == .success ? "The phone disconnected" : Self.noAnswer) }
+        let (finalAns, finalData) = lock.withLock { waits[req] = nil; return (w.answer, w.data) }
+        guard r == .success, let a = finalAns else { throw Failure(description: r == .success ? "The phone disconnected" : Self.noAnswer) }
         guard a["ok"] as? Bool == true else { throw Failure(description: a["err"] as? String ?? "failed") }
-        return (a, w.data)
+        return (a, finalData)
     }
 
     public func list(_ path: String) throws -> [[String: Any]] {
@@ -169,9 +170,10 @@ public final class FsClient {
             o += piece.count
         }
         let opened = try wait(w0.sem, on: s, timeout: 30)
-        if w0.answer == nil, nextSession(after: s) { throw Moved() }       // the old session closed under us
-        guard opened, w0.answer?["ok"] as? Bool == true else {
-            throw Failure(description: w0.answer?["err"] as? String ?? Self.notOpened)
+        let w0Ans = lock.withLock { w0.answer }
+        if w0Ans == nil, nextSession(after: s) { throw Moved() }       // the old session closed under us
+        guard opened, w0Ans?["ok"] as? Bool == true else {
+            throw Failure(description: w0Ans?["err"] as? String ?? Self.notOpened)
         }
         let req = newReq(), w = Wait()
         lock.lock(); waits[req] = w; lock.unlock()
@@ -180,20 +182,24 @@ public final class FsClient {
         if let mtime { end["mtime"] = Int64(mtime.timeIntervalSince1970 * 1000) }
         s.send(end)
         let done = try wait(w.sem, on: s, timeout: 60)
-        if w.answer == nil, nextSession(after: s) { throw Moved() }
-        guard done, let a = w.answer else { throw Failure(description: Self.noAnswer) }
+        let wAns = lock.withLock { w.answer }
+        if wAns == nil, nextSession(after: s) { throw Moved() }
+        guard done, let a = wAns else { throw Failure(description: Self.noAnswer) }
         guard a["ok"] as? Bool == true else { throw Failure(description: a["err"] as? String ?? "failed") }
     }
 
     // From the link (network queue).
     func answer(_ m: [String: Any]) {
         guard let req = m["req"] as? Int else { return }
-        lock.lock(); let w = waits[req]; lock.unlock()
-        w?.answer = m; w?.sem.signal()
+        let w: Wait? = lock.withLock {
+            let w = waits[req]
+            w?.answer = m
+            return w
+        }
+        w?.sem.signal()
     }
     func chunk(_ id: UInt32, _ d: Data) {
-        lock.lock(); let w = waits[Int(id)]; lock.unlock()
-        w?.data.append(d)
+        lock.withLock { waits[Int(id)]?.data.append(d) }
     }
     func dropAll() {
         lock.lock(); let all = waits.values; lock.unlock()

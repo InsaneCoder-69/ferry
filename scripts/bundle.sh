@@ -19,7 +19,7 @@ BIN="$("${SB[@]}" --product "$NAME" --show-bin-path 2>/dev/null)/$NAME"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN" "$APP/Contents/MacOS/$NAME"
-strip -x "$APP/Contents/MacOS/$NAME"
+strip "$APP/Contents/MacOS/$NAME"
 # Wired Internet's root helper (installed by the app with the user's password, only when a phone shares over USB).
 cp "$(dirname "$BIN")/ferry-netd" "$APP/Contents/Helpers/ferry-netd"
 strip -x "$APP/Contents/Helpers/ferry-netd"

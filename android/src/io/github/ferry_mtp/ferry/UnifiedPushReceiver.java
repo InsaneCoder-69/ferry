@@ -32,8 +32,13 @@ public class UnifiedPushReceiver extends BroadcastReceiver {
         SharedPreferences p = LinkService.prefs(c);
         String dist = pickDistributor(c, p.getString("upDistributor", null));
         if (dist == null) { logOnce(c, "push: no UnifiedPush distributor installed; far-apart wake is off"); return; }
-        String token = p.getString("upToken", null);
-        if (token == null) { token = UUID.randomUUID().toString(); p.edit().putString("upToken", token).apply(); }
+        String token = SecretBox.get(p, "upToken");
+        if (token == null) {
+            token = UUID.randomUUID().toString();
+            SharedPreferences.Editor e = p.edit();
+            LinkService.putSecret(e, "upToken", token);
+            e.apply();
+        }
         p.edit().putString("upDistributor", dist).apply();
         Intent i = new Intent(DIST_REGISTER).setPackage(dist)
                 .putExtra("token", token)
@@ -46,32 +51,52 @@ public class UnifiedPushReceiver extends BroadcastReceiver {
         Log.i(TAG, "unifiedpush: asked " + dist + " for an endpoint");
     }
 
-    static String pickDistributor(Context c, String saved) {
+    static java.util.List<String> listDistributors(Context c) {
+        java.util.List<String> out = new java.util.ArrayList<>();
         List<ResolveInfo> l = c.getPackageManager().queryBroadcastReceivers(new Intent(DIST_REGISTER), 0);
-        String first = null;
         for (ResolveInfo r : l) {
             if (r.activityInfo == null) continue;
             String pkg = r.activityInfo.packageName;
-            if (pkg.equals(c.getPackageName())) continue;
-            if (pkg.equals(saved)) return pkg;
-            if (first == null) first = pkg;
+            if (!pkg.equals(c.getPackageName()) && !out.contains(pkg)) out.add(pkg);
         }
-        return first;
+        return out;
+    }
+
+    static void chooseDistributor(Context c, String pkg) {
+        SharedPreferences p = LinkService.prefs(c);
+        String old = p.getString("upDistributor", null);
+        String tok = SecretBox.get(p, "upToken");
+        if (old != null && !old.equals(pkg) && tok != null) {
+            try { c.sendBroadcast(new Intent(DIST_UNREGISTER).setPackage(old).putExtra("token", tok)); } catch (Exception ignored) { }
+        }
+        p.edit().putString("upDistributor", pkg).remove("pushEndpoint").remove("pushNoneLogged").apply();
+        LinkService.pushTokenChanged(c);
+        register(c);
+    }
+
+    static String pickDistributor(Context c, String saved) {
+        java.util.List<String> dists = listDistributors(c);
+        if (saved != null && dists.contains(saved)) return saved;
+        return dists.isEmpty() ? null : dists.get(0);
     }
 
     @Override public void onReceive(Context c, Intent i) {
         Context app = c.getApplicationContext();
         SharedPreferences p = LinkService.prefs(app);
-        String mine = p.getString("upToken", null);
+        String mine = SecretBox.get(p, "upToken");
         String token = i.getStringExtra("token");
-        if (mine == null || !mine.equals(token)) { Log.w(TAG, "unifiedpush: ignored a broadcast without Ferry's token"); return; }
+        boolean ok = mine != null && token != null && java.security.MessageDigest.isEqual(
+                mine.getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8));
+        if (!ok) { Log.w(TAG, "unifiedpush: ignored a broadcast without Ferry's token"); return; }
         String a = String.valueOf(i.getAction());
         switch (a) {
             case NEW_ENDPOINT: {
                 String ep = i.getStringExtra("endpoint");
                 if (ep == null || !ep.startsWith("https://") || ep.length() > 2048) { Log.w(TAG, "unifiedpush: endpoint refused (https only)"); return; }
-                if (ep.equals(p.getString("pushEndpoint", null))) return;
-                p.edit().putString("pushEndpoint", ep).apply();
+                if (ep.equals(SecretBox.get(p, "pushEndpoint"))) return;
+                SharedPreferences.Editor ee = p.edit();
+                LinkService.putSecret(ee, "pushEndpoint", ep);
+                ee.apply();
                 FerryInput.log("push: UnifiedPush endpoint ready");
                 LinkService.pushTokenChanged(app);
                 break;

@@ -46,11 +46,16 @@ public protocol LinkTransport: AnyObject {
     func start(queue: DispatchQueue, onFail: @escaping (String) -> Void)
     func receive(exactly n: Int, _ cb: @escaping (Data?, String?) -> Void)
     func send(_ d: Data, done: @escaping (String?) -> Void)
+    /// Control/handshake bytes (relay class 0: shed last, after mailbox and address frames).
+    func sendControl(_ d: Data, done: @escaping (String?) -> Void)
     func cancel()
     /// The peer still runs a session from before this transport opened (it may be stuck mid-frame): make it end.
     func endStalePeer()
 }
-public extension LinkTransport { func endStalePeer() {} }
+public extension LinkTransport {
+    func sendControl(_ d: Data, done: @escaping (String?) -> Void) { send(d, done: done) }
+    func endStalePeer() {}
+}
 
 final class NWTransport: LinkTransport {
     let conn: NWConnection
@@ -206,6 +211,7 @@ public final class Session {
     /// When the phone was last heard on this session.
     public var lastHeard: Date { lastRx }
     var timer: DispatchSourceTimer?
+    private let stateLock = NSLock()
     var closed = false
     private var heardAny = false
     /// Keeps the session alive from accept until close (nothing else owns it during the handshake).
@@ -242,7 +248,7 @@ public final class Session {
     private func ping() {
         pingSeq += 1
         pingSentUs = Self.nowUs()
-        sealAndWrite(Data([1]) + encode(["t": "ping", "seq": pingSeq]))
+        sealAndWrite(Data([1]) + encode(["t": "ping", "seq": pingSeq]), control: true)
     }
     public var onClose: ((String) -> Void)?
 
@@ -342,12 +348,15 @@ public final class Session {
         step()
     }
 
-    func writeFrame(_ body: Data, done: (() -> Void)? = nil) {
+    func writeFrame(_ body: Data, control: Bool = false, done: (() -> Void)? = nil) {
         var len = UInt32(body.count).bigEndian
-        conn.send(Data(bytes: &len, count: 4) + body) { [weak self] e in
+        let payload = Data(bytes: &len, count: 4) + body
+        let cb: (String?) -> Void = { [weak self] e in
             if let e { self?.server.queue.async { self?.close("send: \(e)") } }
             done?()
         }
+        if control || tx == nil { conn.sendControl(payload, done: cb) }
+        else { conn.send(payload, done: cb) }
     }
 
     func json(_ d: Data) -> [String: Any]? { (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] }
@@ -523,10 +532,10 @@ public final class Session {
         t.resume(); timer = t
     }
 
-    func sealAndWrite(_ plain: Data, done: (() -> Void)? = nil) {
+    func sealAndWrite(_ plain: Data, control: Bool = false, done: (() -> Void)? = nil) {
         guard var c = tx, !closed, let body = try? c.seal(plain) else { done?(); return }
         tx = c
-        writeFrame(body, done: done)
+        writeFrame(body, control: control, done: done)
     }
 
     /// Thread-safe: hops onto the network queue.
@@ -542,15 +551,21 @@ public final class Session {
         }
     }
 
-    public var isClosed: Bool { closed }
+    public var isClosed: Bool { stateLock.withLock { closed } }
 
     public func close(_ why: String) {
-        guard !closed else { return }
-        closed = true
-        timer?.cancel()
-        conn.cancel()
-        linkLog("session closed: \(peerName) — \(why)")
-        onClose?(why)
-        retainSelf = nil
+        let shouldClose: Bool = stateLock.withLock {
+            if closed { return false }
+            closed = true
+            return true
+        }
+        guard shouldClose else { return }
+        server.queue.async { [self] in
+            timer?.cancel()
+            conn.cancel()
+            linkLog("session closed: \(peerName) — \(why)")
+            onClose?(why)
+            retainSelf = nil
+        }
     }
 }

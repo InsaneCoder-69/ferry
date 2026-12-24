@@ -22,6 +22,14 @@ final class PayApps {
         "com.infrasofttech.indianbank", "com.fss.pnbpsp", "com.fss.unbipsp", "com.idbibank.abhay_card", "com.yesbank",
         "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge", "com.mipay.wallet.in", "com.samsung.android.spay",
         "com.paypal.android.p2pmobile", "com.venmo", "com.squareup.cash", "com.revolut.revolut", "com.wise.android",
+        // Major global banks and wallets (US, UK, EU, APAC, LATAM)
+        "com.chase.sig.android", "com.infonow.bofa", "com.wf.wellsfargomobile", "com.citi.citimobile",
+        "com.konylabs.capitalone", "com.americanexpress.android.acctsvcs.us", "com.usaa.mobile.android.usaa",
+        "com.zellepay.zelle", "uk.co.hsbc.hsbcukmobilebanking", "com.barclays.android.barclaysmobilebanking",
+        "com.grppl.android.shell.CMBlloydsTSB73", "com.rbs.mobile.android.natwest", "co.uk.getmondo",
+        "com.starlingbank.android", "de.number26.android", "com.bunq.android", "com.ing.banking",
+        "com.eg.android.AlipayGphone", "com.tencent.mm", "com.nu.production", "com.picpay",
+        "com.mercadopago.wallet", "com.grabtaxi.passenger", "com.gojek.app",
     };
 
     static boolean is(String pkg) {

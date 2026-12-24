@@ -425,6 +425,14 @@ final class Link {
             else usbOut.write(all);
             return;
         }
+        if (tx == null && viaRelay && sock instanceof RelaySocket) {
+            // Handshake frames use relay class 0 (shed last, matching the Mac's sendControl).
+            byte[] all = new byte[4 + body.length];
+            ByteBuffer.wrap(all).putInt(body.length);
+            System.arraycopy(body, 0, all, 4, body.length);
+            ((RelaySocket) sock).sendControl(all);
+            return;
+        }
         out.writeInt(body.length);
         out.write(body);
         out.flush();

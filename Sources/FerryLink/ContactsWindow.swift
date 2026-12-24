@@ -98,7 +98,7 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
         let row = list.selectedRow
         if row < 0 || row >= shown.count {
             let typed = search.stringValue.trimmingCharacters(in: .whitespaces)
-            if typed.range(of: "^[+0-9 ()-]{3,}$", options: .regularExpression) != nil { done(typed) }
+            if typed.filter(\.isNumber).count >= 3 && typed.range(of: "^[+0-9 ()-]{3,}$", options: .regularExpression) != nil { done(typed) }
             return
         }
         let p = shown[row]

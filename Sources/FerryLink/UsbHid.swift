@@ -262,6 +262,9 @@ final class UsbHid {
             defer { IOObjectRelease(s) }
             let vendor = (IORegistryEntryCreateCFProperty(s, "idVendor" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue ?? 0
             if vendor == 0x05ac { continue }
+            // Skip clearly non-phone USB classes (hub, HID, storage, audio, printer, video, smartcard) before poking with AOA vendor request 51.
+            let devClass = (IORegistryEntryCreateCFProperty(s, "bDeviceClass" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue ?? 0
+            if [0x01, 0x03, 0x07, 0x08, 0x09, 0x0B, 0x0E].contains(devClass) { continue }
             if let serial, (IORegistryEntryCreateCFProperty(s, "USB Serial Number" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String) != serial { continue }
             guard let d = try? IOUSBHostDevice(__ioService: s, options: [], queue: nil, interestHandler: nil) else { continue }
             if let v = try? req(d, 0xC0, 51, 0, 0, nil, inLen: 2), v.count == 2, Int(v[0]) | Int(v[1]) << 8 >= 2 { return d }

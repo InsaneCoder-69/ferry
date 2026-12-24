@@ -26,6 +26,7 @@ import java.util.Locale;
 final class RelaySocket extends Socket {
     static final String BUSY = "far apart is busy today; nearby works";
     static final int MAX_MESSAGE = 64 * 1024;
+    static final byte CLASS_WAKE = 0;
     static final byte CLASS_MAILBOX = 2;
     /** P3.5: class 1 (address) carries one sealed DirectNote, never link bytes. */
     static final byte CLASS_ADDRESS = 1;
@@ -248,19 +249,28 @@ final class RelaySocket extends Socket {
         @Override public void write(int b) { synchronized (buf) { buf.write(b); } }
         @Override public void write(byte[] b, int off, int len) { synchronized (buf) { buf.write(b, off, len); } }
         // Whole flush under one lock: two writer threads must not reorder bytes (review 12-11 #5).
-        @Override public synchronized void flush() throws IOException {
+        @Override public synchronized void flush() throws IOException { flush(CLASS_MAILBOX); }
+        private synchronized void flush(byte msgClass) throws IOException {
             byte[] all;
             synchronized (buf) { all = buf.toByteArray(); buf.reset(); }
             for (int off = 0; off < all.length; ) {
                 int n = Math.min(MAX_MESSAGE - 1, all.length - off);
                 byte[] m = new byte[n + 1];
-                m[0] = CLASS_MAILBOX;
+                m[0] = msgClass;
                 System.arraycopy(all, off, m, 1, n);
                 frame(0x2, m, 0, m.length, true);
                 off += n;
             }
         }
         @Override public void close() throws IOException { RelaySocket.this.close(); }
+    }
+
+    /** Control/handshake bytes sent as class 0 (shed last on the relay, matching the Mac). */
+    void sendControl(byte[] data) throws IOException {
+        synchronized (out) {
+            out.write(data, 0, data.length);
+            out.flush(CLASS_WAKE);
+        }
     }
 
     /** P3.5: one class-1 message carrying a sealed DirectNote (outside the link's byte stream). */
@@ -296,7 +306,27 @@ final class RelaySocket extends Socket {
 
     @Override public void close() throws IOException {
         if (closed) return;
-        try { frame(0x8, new byte[]{0x03, (byte) 0xe8}, 0, 2, true); } catch (IOException ignored) { }   // 1000
+        // Mark closed immediately so readers/pinger stop; sending the close frame catches RuntimeException too
+        // (e.g. NetworkOnMainThreadException if close() is ever reached from Android's main thread) and still closes raw.
+        closed = true;
+        try {
+            frame(0x8, new byte[]{0x03, (byte) 0xe8}, 0, 2, true); // 1000
+        } catch (IOException | RuntimeException ignored) {
+            Thread t = new Thread(() -> {
+                try {
+                    byte[] mask = new byte[4];
+                    rnd.nextBytes(mask);
+                    byte[] p = new byte[]{0x03, (byte) 0xe8};
+                    byte[] h = new byte[]{ (byte) 0x88, (byte) 0x82, mask[0], mask[1], mask[2], mask[3],
+                            (byte) (p[0] ^ mask[0]), (byte) (p[1] ^ mask[1]) };
+                    synchronized (writeLock) { rout.write(h); rout.flush(); }
+                } catch (IOException | RuntimeException ignored2) { }
+                closeQuietly();
+            }, "relay-close");
+            t.setDaemon(true);
+            t.start();
+            return;
+        }
         closeQuietly();
     }
 

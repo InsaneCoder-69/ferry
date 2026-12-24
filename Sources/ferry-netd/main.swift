@@ -162,10 +162,15 @@ func serve(_ fd: Int32) {
     }
     var pending = Data()
     var buf = [UInt8](repeating: 0, count: 4096)
+    let maxPending = 64 * 1024
     while true {
         let n = read(fd, &buf, buf.count)
         if n <= 0 { return }
         pending.append(contentsOf: buf[0..<n])
+        if pending.count > maxPending {
+            sendLine(fd, ["ok": false, "error": "request too large"])
+            return
+        }
         while let nl = pending.firstIndex(of: 0x0a) {
             let line = pending[pending.startIndex..<nl]
             pending = Data(pending[(nl + 1)...])
@@ -218,9 +223,11 @@ chmod(socketPath, 0o666)                                     // anyone may conne
 unpublish()                                                  // nothing left over from a crash
 log("version \(version) ready")
 if adHoc { log("this helper is ad-hoc signed: it serves no app unless an admin turns on developer builds (\(allowAdHocHow))") }
+let clientLimit = DispatchSemaphore(value: 4)
 while true {
     let c = accept(listener, nil, nil)
     if c < 0 { continue }
     guard peerAllowed(c) else { close(c); continue }
-    Thread.detachNewThread { serve(c) }
+    guard clientLimit.wait(timeout: .now()) == .success else { close(c); continue }
+    Thread.detachNewThread { defer { clientLimit.signal() }; serve(c) }
 }

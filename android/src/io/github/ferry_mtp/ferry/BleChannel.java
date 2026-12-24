@@ -194,7 +194,7 @@ final class BleChannel {
     }
 
     private static byte[] secret() {
-        if (lt == null) lt = Base64.decode(LinkService.prefs(app).getString("lt", ""), Base64.DEFAULT);
+        if (lt == null) lt = Base64.decode(LinkService.getSecret(LinkService.prefs(app), "lt"), Base64.DEFAULT);
         return lt;
     }
 
@@ -318,16 +318,36 @@ final class BleChannel {
 
     // ---------------------------------------------------------------- the GATT conversation
 
+    private static boolean servicesStarted;
+    private static final Runnable mtuFallback = () -> {
+        BluetoothGatt g = gatt;
+        if (g != null && !servicesStarted) { servicesStarted = true; FerryInput.log("ble: MTU callback missing; discovering services"); g.discoverServices(); }
+    };
+
     private static final BluetoothGattCallback cb = new BluetoothGattCallback() {
         @Override public void onConnectionStateChange(BluetoothGatt g, int status, int state) {
             post(() -> {
                 if (g != gatt) return;
-                if (state == BluetoothProfile.STATE_CONNECTED) { if (!g.requestMtu(517)) g.discoverServices(); }
-                else if (state == BluetoothProfile.STATE_DISCONNECTED) close(session == null ? "connect failed, status " + status : "the Mac went away");
+                if (state == BluetoothProfile.STATE_CONNECTED) {
+                    servicesStarted = false;
+                    h.removeCallbacks(mtuFallback);
+                    if (!g.requestMtu(517)) { servicesStarted = true; g.discoverServices(); }
+                    else h.postDelayed(mtuFallback, 3_000); // guard against BLE stacks that drop onMtuChanged
+                }
+                else if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                    h.removeCallbacks(mtuFallback);
+                    servicesStarted = false;
+                    close(session == null ? "connect failed, status " + status : "the Mac went away");
+                }
             });
         }
         @Override public void onMtuChanged(BluetoothGatt g, int mtu, int status) {
-            post(() -> { if (g != gatt) return; if (status == BluetoothGatt.GATT_SUCCESS) packetSize = mtu - 3; g.discoverServices(); });
+            post(() -> {
+                if (g != gatt) return;
+                h.removeCallbacks(mtuFallback);
+                if (status == BluetoothGatt.GATT_SUCCESS) packetSize = mtu - 3;
+                if (!servicesStarted) { servicesStarted = true; g.discoverServices(); }
+            });
         }
         @Override public void onServicesDiscovered(BluetoothGatt g, int status) { post(() -> { if (g == gatt) subscribe(g); }); }
         @Override public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) {

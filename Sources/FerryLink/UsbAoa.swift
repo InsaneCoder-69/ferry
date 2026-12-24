@@ -130,7 +130,7 @@ final class UsbAoa {
     static func switchPhone(serial: String) -> Bool {
         guard let d = UsbHid.findPhone(serial: serial) else { return false }
         defer { d.destroy() }
-        let strings = ["Ferry", "FerryLink", "Ferry Mac link", "1", "https://github.com/ferry-mtp", "ferry"]
+        let strings = ["Ferry", "FerryLink", "Ferry Mac link", "1", "https://github.com/InsaneCoder-69/ferry", "ferry"]
         do {
             for (i, s) in strings.enumerated() { _ = try UsbHid.req(d, 0x40, 52, 0, UInt16(i), (s + "\0").data(using: .utf8)) }
             _ = try UsbHid.req(d, 0x40, 53, 0, 0, nil)     // ACCESSORY_START
@@ -189,36 +189,6 @@ final class UsbAoa {
         try pipeIn.__sendIORequest(with: readBuf, bytesTransferred: &n, completionTimeout: timeout)
         return Data(bytes: readBuf.bytes, count: n)
     }
-
-    /// Test: switch if needed, open, echo 1 MB, report speed.
-    static func spike() {
-        var svc = findAccessoryInterface()
-        if svc == nil {
-            linkLog("usb spike: switching phone to accessory mode: \(switchPhone(serial: candidates().first ?? ""))")
-            for _ in 0..<40 where svc == nil { Thread.sleep(forTimeInterval: 0.25); svc = findAccessoryInterface() }
-        }
-        guard let s = svc else { linkLog("usb spike: no accessory interface"); return }
-        do {
-            let u = try UsbAoa(s)
-            defer { u.close() }
-            let hello = "ferry-hello".data(using: .utf8)!
-            try u.write(hello)
-            let back = try u.read(timeout: 5)
-            linkLog("usb spike: echo \(String(data: back, encoding: .utf8) ?? "?")")
-            let chunk = Data((0..<65536).map { UInt8($0 & 0xFF) })
-            let t0 = Date(); var got = 0
-            let total = 16 * chunk.count
-            let rd = DispatchQueue(label: "usb.rd")
-            let done = DispatchSemaphore(value: 0)
-            rd.async { while got < total { if let d = try? u.read(timeout: 5) { got += d.count } else { break } }; done.signal() }
-            for _ in 0..<16 { try u.write(chunk) }
-            _ = done.wait(timeout: .now() + 20)
-            let dt = Date().timeIntervalSince(t0)
-            linkLog(String(format: "usb spike: echoed %d of %d bytes in %.3f s (%.1f MB/s each way)", got, total, dt, Double(got) / dt / 1e6))
-            let t1 = Date(); try u.write(hello); _ = try u.read(timeout: 5)
-            linkLog(String(format: "usb spike: round trip %.2f ms", Date().timeIntervalSince(t1) * 1000))
-        } catch { linkLog("usb spike: \(error)") }
-    }
 }
 
 /// The link session's byte pipe over the USB cable.
@@ -229,18 +199,21 @@ final class UsbTransport: LinkTransport {
     var host: String? { nil }
     private var queue: DispatchQueue!
     private var buf = Data()
+    private var bufOffset = 0
     private var want: (n: Int, cb: (Data?, String?) -> Void)?
     private var failure: String?
     private var onFail: ((String) -> Void)?
     private let writer = DispatchQueue(label: "ferry.usb.write")
+    private let cancelLock = NSLock()
     private var cancelled = false
+    private var isCancelled: Bool { cancelLock.withLock { cancelled } }
 
     func start(queue: DispatchQueue, onFail: @escaping (String) -> Void) {
         self.queue = queue; self.onFail = onFail
         // Tell a phone-side reader left over from an earlier opening to stop; a fresh one skips this.
         writer.async { [self] in try? usb.write(Data(count: 4), timeout: 2) }
         let t = Thread { [self] in
-            while !cancelled {
+            while !isCancelled {
                 do {
                     let d = try usb.read(timeout: 0)
                     if d.isEmpty { continue }
@@ -261,10 +234,19 @@ final class UsbTransport: LinkTransport {
 
     private func serve() {
         guard let w = want else { return }
-        if buf.count >= w.n {
+        if buf.count - bufOffset >= w.n {
             want = nil
-            let d = buf.prefix(w.n); buf = buf.count == w.n ? Data() : Data(buf.dropFirst(w.n))
-            w.cb(Data(d), nil)
+            let start = buf.startIndex + bufOffset
+            let d = Data(buf[start..<(start + w.n)])
+            bufOffset += w.n
+            if bufOffset == buf.count {
+                buf.removeAll(keepingCapacity: buf.count <= 65536)
+                bufOffset = 0
+            } else if bufOffset >= 65536 && bufOffset * 2 >= buf.count {
+                buf.removeSubrange(buf.startIndex..<(buf.startIndex + bufOffset))
+                bufOffset = 0
+            }
+            w.cb(d, nil)
         } else if let f = failure { want = nil; w.cb(nil, f) }
     }
 
@@ -298,8 +280,12 @@ final class UsbTransport: LinkTransport {
     }
 
     func cancel() {
-        guard !cancelled else { return }
-        cancelled = true
+        let shouldClose = cancelLock.withLock {
+            if cancelled { return false }
+            cancelled = true
+            return true
+        }
+        guard shouldClose else { return }
         usb.close()
     }
 }

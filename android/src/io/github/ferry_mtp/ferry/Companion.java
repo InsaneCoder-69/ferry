@@ -117,7 +117,7 @@ final class Companion {
     }
 
     private static AssociationRequest request(Context c) {
-        byte[] lt = Base64.decode(LinkService.prefs(c).getString("lt", ""), Base64.DEFAULT);
+        byte[] lt = Base64.decode(LinkService.getSecret(LinkService.prefs(c), "lt"), Base64.DEFAULT);
         long slot = MacToken.slot(System.currentTimeMillis());
         AssociationRequest.Builder b = new AssociationRequest.Builder().setSingleDevice(true);
         for (long d = -1; d <= 1; d++)
@@ -246,7 +246,7 @@ final class Companion {
             sc = ad == null || !ad.isEnabled() ? null : ad.getBluetoothLeScanner();
         } catch (Throwable e) { sc = null; }
         if (sc == null) { FerryInput.log("companion probe: Bluetooth is off on the phone"); return; }
-        byte[] lt = Base64.decode(LinkService.prefs(c).getString("lt", ""), Base64.DEFAULT);
+        byte[] lt = Base64.decode(LinkService.getSecret(LinkService.prefs(c), "lt"), Base64.DEFAULT);
         long slot = MacToken.slot(System.currentTimeMillis());
         java.util.List<ScanFilter> filters = new java.util.ArrayList<>();
         final java.util.Map<String, Long> uuidSlot = new java.util.HashMap<>();

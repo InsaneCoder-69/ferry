@@ -185,12 +185,18 @@ public class MainActivity extends Activity {
 
         footer = new LinearLayout(this); footer.setOrientation(LinearLayout.VERTICAL);
         footer.addView(label("MORE"));
+        Button settingsRow = item(twoLine("Settings", "Privacy, direct path, handoff, push & prompts"), R.drawable.ui_tune, pal.blue, pal.text, true, v -> showSettingsDialog());
+        footer.addView(settingsRow, itemLp());
+        Button macsRow = item(twoLine("Paired Macs", "View or remove individual Macs"), R.drawable.ui_mac, pal.purple, pal.text, true, v -> showPairedMacsDialog());
+        footer.addView(macsRow, itemLp());
+        Button doctorRow = item(twoLine("Setup Doctor", "Check background limits for " + OemDoctor.manufacturerLabel()), R.drawable.ui_check, pal.green, pal.text, true, v -> showSetupDoctor());
+        footer.addView(doctorRow, itemLp());
         Button lg = item("Share a log for a bug report", R.drawable.ui_log, pal.text2, pal.text, true, v -> shareLog());
         footer.addView(lg, itemLp());
         // Screen-share consent: Ferry answers it by default (owner's no-prompts decision); the person can turn that off here.
-        Button ma = item(mirrorAutoLabel(), R.drawable.ui_screen, pal.blue, pal.text, false, v -> toggleMirrorAuto((Button) v));
-        ma.setContentDescription(mirrorAutoSpoken());
-        footer.addView(ma, itemLp());
+        mirrorAutoBtn = item(mirrorAutoLabel(), R.drawable.ui_screen, pal.blue, pal.text, false, v -> toggleMirrorAuto((Button) v));
+        mirrorAutoBtn.setContentDescription(mirrorAutoSpoken());
+        footer.addView(mirrorAutoBtn, itemLp());
         Button fg = item(twoLine("Forget every Mac", "If a Mac was lost or stolen"), R.drawable.ui_delete, pal.red, pal.red, false, v -> confirmForget());
         fg.setContentDescription("Forget every Mac, if a Mac was lost or stolen");
         footer.addView(fg, itemLp());
@@ -812,26 +818,12 @@ public class MainActivity extends Activity {
     /** The maker's own auto-start / background screen when it has one, else Ferry's app page (which has Battery there). */
     private void openAutostart() {
         LinkService.prefs(this).edit().putBoolean("oemAutostartDone", true).apply();
-        String[][] screens = {
-                {"com.oplus.battery", "com.oplus.startupapp.view.StartupAppListActivity"},
-                {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
-                {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
-                {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"},
-                {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
-                {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"},
-                {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
-                {"com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
-                {"com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"},
-        };
-        for (String[] c : screens) {
-            try {
-                startActivity(new Intent().setComponent(new ComponentName(c[0], c[1])).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                Toast.makeText(this, "Find Ferry here and allow it", Toast.LENGTH_LONG).show();
-                return;
-            } catch (Exception ignored) { }   // not on this phone, or not exported
-        }
-        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
-        Toast.makeText(this, "Battery usage → Allow background activity (and Auto launch, if your phone lists it)", Toast.LENGTH_LONG).show();
+        Intent target = OemDoctor.bestIntent(this);
+        startActivity(target);
+        boolean appInfo = Settings.ACTION_APPLICATION_DETAILS_SETTINGS.equals(target.getAction());
+        Toast.makeText(this, appInfo
+                ? "Battery usage → Allow background activity (and Auto launch, if your phone lists it)"
+                : "Find Ferry here and allow it", Toast.LENGTH_LONG).show();
     }
 
     private LinearLayout col;
@@ -970,18 +962,34 @@ public class MainActivity extends Activity {
 
     private void discover() {
         NsdManager nsd = getSystemService(NsdManager.class);
-        discovery = new NsdManager.DiscoveryListener() {
-            public void onServiceFound(NsdServiceInfo s) {
-                nsd.resolveService(s, new NsdManager.ResolveListener() {
-                    public void onResolveFailed(NsdServiceInfo s, int e) { }
-                    public void onServiceResolved(NsdServiceInfo s) {
-                        String name = s.getServiceName(), addr = s.getHost().getHostAddress();
-                        runOnUiThread(() -> { if (found.put(name, addr) == null) {
+        final java.util.ArrayDeque<NsdServiceInfo> queue = new java.util.ArrayDeque<>();
+        final boolean[] resolving = {false};
+        final Runnable[] pump = new Runnable[1];
+        pump[0] = () -> {
+            if (resolving[0] || queue.isEmpty()) return;
+            resolving[0] = true;
+            NsdServiceInfo next = queue.poll();
+            if (next == null) { resolving[0] = false; return; }
+            nsd.resolveService(next, new NsdManager.ResolveListener() {
+                public void onResolveFailed(NsdServiceInfo s, int e) {
+                    runOnUiThread(() -> { resolving[0] = false; pump[0].run(); });
+                }
+                public void onServiceResolved(NsdServiceInfo s) {
+                    String name = s.getServiceName(), addr = LinkService.pickHost(s);
+                    runOnUiThread(() -> {
+                        if (addr != null && !addr.isEmpty() && found.put(name, addr) == null) {
                             Button b = item(name, R.drawable.ui_mac, pal.blue, pal.text, false, v -> { host.setText(addr); code.requestFocus(); pickMac((Button) v); });
                             b.setContentDescription("Mac: " + name); macs.addView(b);
-                        } });
-                    }
-                });
+                        }
+                        resolving[0] = false;
+                        pump[0].run();
+                    });
+                }
+            });
+        };
+        discovery = new NsdManager.DiscoveryListener() {
+            public void onServiceFound(NsdServiceInfo s) {
+                runOnUiThread(() -> { queue.add(s); pump[0].run(); });
             }
             public void onServiceLost(NsdServiceInfo s) { }
             public void onDiscoveryStarted(String t) { }
@@ -1092,6 +1100,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null).show();
     }
 
+    private Button mirrorAutoBtn;
     private void confirmForget() {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Forget every Mac?")
@@ -1099,6 +1108,148 @@ public class MainActivity extends Activity {
                         + "To use Ferry again, pair with a code from the Mac.")
                 .setPositiveButton("Forget", (d, w) -> { LinkService.forgetAllMacs(this); refresh(); })
                 .setNegativeButton("Cancel", null).show();
+    }
+
+    private void showSettingsDialog() {
+        android.content.SharedPreferences p = LinkService.prefs(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * dp);
+        box.setPadding(pad, (int) (10 * dp), pad, (int) (6 * dp));
+        addPrefSwitch(box, p, "autoAllow", true, "Auto-allow Ferry prompts",
+                "Lets Ferry answer its own permission and update prompts while the control service is on.");
+        addPrefSwitch(box, p, MirrorConsent.PREF, MirrorConsent.DEFAULT, "Auto-start screen sharing",
+                "Answers Android's screen-sharing box when your paired Mac asks.", () -> {
+                    if (mirrorAutoBtn != null) {
+                        mirrorAutoBtn.setText(mirrorAutoLabel());
+                        mirrorAutoBtn.setContentDescription(mirrorAutoSpoken());
+                    }
+                    if (!mirrorAuto()) FerryInput.expectConsentUntil = 0;
+                });
+        addPrefSwitch(box, p, "directPath", false, "Direct peer-to-peer path",
+                "Tries a direct encrypted UDP link when far apart instead of sending everything through the relay.", () -> {
+                    LinkService ls = LinkService.instance;
+                    if (ls != null) ls.sendInfo();
+                });
+        addPrefSwitch(box, p, "handoff", true, "Browser handoff",
+                "Offers the page open in your phone's browser on the Mac (never private tabs).");
+        addPrefSwitch(box, p, "autoSaveWifi", true, "Auto-save Mac Wi-Fi",
+                "Accepts Wi-Fi networks shared by your paired Mac.");
+        addPrefSwitch(box, p, "payPause", true, "Pause control while paying",
+                "Pauses the accessibility service automatically while banking or wallet apps are open.");
+        java.util.List<String> dists = UnifiedPushReceiver.listDistributors(this);
+        if (!dists.isEmpty()) {
+            String cur = p.getString("upDistributor", dists.get(0));
+            Button pick = secondary("Push distributor: " + cur, v -> showDistributorPicker(dists, (Button) v));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.setMargins(0, (int) (14 * dp), 0, 0);
+            box.addView(pick, lp);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Ferry Settings")
+                .setView(sv)
+                .setPositiveButton("Done", null)
+                .show();
+    }
+
+    private void addPrefSwitch(LinearLayout box, android.content.SharedPreferences p, String key, boolean def, String title, String sub) {
+        addPrefSwitch(box, p, key, def, title, sub, null);
+    }
+
+    private void addPrefSwitch(LinearLayout box, android.content.SharedPreferences p, String key, boolean def, String title, String sub, Runnable after) {
+        android.widget.Switch sw = new android.widget.Switch(this);
+        sw.setText(twoLine(title, sub));
+        sw.setTextColor(pal.text);
+        sw.setChecked(p.getBoolean(key, def));
+        sw.setPadding(0, (int) (10 * dp), 0, (int) (10 * dp));
+        sw.setOnCheckedChangeListener((b, on) -> {
+            p.edit().putBoolean(key, on).apply();
+            if (after != null) after.run();
+        });
+        box.addView(sw);
+    }
+
+    private void showDistributorPicker(java.util.List<String> dists, Button target) {
+        String[] arr = dists.toArray(new String[0]);
+        String cur = LinkService.prefs(this).getString("upDistributor", arr[0]);
+        int checked = Math.max(0, dists.indexOf(cur));
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("UnifiedPush distributor")
+                .setSingleChoiceItems(arr, checked, (d, idx) -> {
+                    String chosen = arr[idx];
+                    UnifiedPushReceiver.chooseDistributor(this, chosen);
+                    target.setText("Push distributor: " + chosen);
+                    Toast.makeText(this, "Switched push distributor to " + chosen, Toast.LENGTH_SHORT).show();
+                    d.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showPairedMacsDialog() {
+        java.util.List<Keyring.Member> macList = new java.util.ArrayList<>();
+        Keyring kr = LinkService.keyring(this);
+        if (kr != null) {
+            for (Keyring.Member m : kr.list().live()) {
+                if ("mac".equals(m.kind)) macList.add(m);
+            }
+        }
+        String activeId = LinkService.prefs(this).getString("macId", null);
+        String activeName = LinkService.prefs(this).getString("macName", "Your Mac");
+        if (macList.isEmpty() && activeId == null) {
+            new android.app.AlertDialog.Builder(this).setTitle("Paired Macs")
+                    .setMessage("No Macs are paired yet.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * dp);
+        box.setPadding(pad, (int) (8 * dp), pad, (int) (8 * dp));
+        android.app.AlertDialog[] holder = new android.app.AlertDialog[1];
+        if (!macList.isEmpty()) {
+            for (Keyring.Member m : macList) {
+                String label = m.name + (m.id.equals(activeId) ? " (active)" : "") + "\nKey " + m.fp().substring(0, 8);
+                Button b = item(label, R.drawable.ui_mac, pal.blue, pal.text, false, v -> confirmRemoveMac(m.id, m.name, holder[0]));
+                b.setContentDescription("Remove " + m.name);
+                box.addView(b);
+            }
+        } else {
+            Button b = item(activeName + " (active)", R.drawable.ui_mac, pal.blue, pal.text, false, v -> confirmRemoveMac(activeId, activeName, holder[0]));
+            box.addView(b);
+        }
+        TextView hint = text("Tap a Mac to remove it from this phone.", 12.5f, pal.text3, REGULAR);
+        hint.setPadding(0, (int) (8 * dp), 0, 0);
+        box.addView(hint);
+        holder[0] = new android.app.AlertDialog.Builder(this)
+                .setTitle("Paired Macs")
+                .setView(box)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    private void confirmRemoveMac(String id, String name, android.app.AlertDialog parent) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Remove " + name + "?")
+                .setMessage("This phone will stop trusting " + name + " until you pair or join it again.")
+                .setPositiveButton("Remove", (d, w) -> {
+                    LinkService.forgetMac(this, id);
+                    if (parent != null) parent.dismiss();
+                    refresh();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showSetupDoctor() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Setup Doctor · " + OemDoctor.manufacturerLabel())
+                .setMessage(OemDoctor.healthReport(this))
+                .setPositiveButton("Open Settings", (d, w) -> openAutostart())
+                .setNegativeButton("Close", null)
+                .show();
     }
 
     // ---------------------------------------------------------------- transfers with the Mac (file_cancel)

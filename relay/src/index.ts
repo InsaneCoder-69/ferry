@@ -25,13 +25,13 @@
 //                              reason); 425 too soon (WAKE_MIN_GAP_MS, retry in seconds); 502 the push service refused (target forgotten if
 //                              it said the token/endpoint is gone); 501 FCM not configured. Counted as a "wake" request.
 //
-// Untested: needs an account (owner decision D1). Written against @cloudflare/workers-types, no runtime dependencies.
+// Tested 12-13 on a free Cloudflare account (SQLite-backed Durable Objects). See README.md.
 
 import {
   BUSY_CODE, BUSY_REASON, PEER_LEFT_CODE, PEER_LEFT_REASON, CLASS_MAILBOX, CLASS_WAKE, CLASS_NAMES, CONNECT_UNITS, SAVE_EVERY,
   LEVEL_TTL_MS, accountEstimate, decide, freshCounters, meterEstimate, roll, seeLevel, shouldReport, utcDay,
 } from "./policy.js";
-import { holdKey, onConnect, otherSide } from "./hold.js";
+import { holdKey, nextPosition, onConnect, otherSide } from "./hold.js";
 import { WAKE_MIN_GAP_MS, parsePushTarget, parseServiceAccount, sendWake, tokenCache } from "./push.js";
 
 export interface Env {
@@ -73,6 +73,8 @@ export default {
     if (what === "wake" && req.method !== "POST") return new Response("POST only", { status: 405 });
     const fwd = new Request(req);
     fwd.headers.set("Ferry-Account", String(await accountLevel(env)));
+    const sa = what === "wake" ? serviceAccount(env) : null;
+    if (what === "wake") fwd.headers.set("Ferry-Has-Fcm", sa ? "1" : "0");
     const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
     if (what !== "wake") return stub.fetch(fwd);
     // The room checks the token and the free tier and hands back the target; the send happens here so the OAuth
@@ -82,14 +84,15 @@ export default {
     const target = (await r.json()) as PushTarget;
     let sent: { ok: boolean; status: number; gone: boolean };
     try {
-      sent = await sendWake(target, { fetch: (u: string, i: RequestInit) => fetch(u, i), cache: fcmToken, sa: serviceAccount(env), store: tokenStore(env) });
+      sent = await sendWake(target, { fetch: (u: string, i: RequestInit) => fetch(u, i), cache: fcmToken, sa, store: tokenStore(env) });
     } catch (e) {
       console.log(`relay: wake failed (${target.kind}): ${(e as Error).message}`);
       return new Response("push failed", { status: 502 });
     }
     console.log(`relay: wake ${target.kind} ${sent.status}`);
     if (sent.gone) {
-      const del = new Request(`https://relay/v1/push/${room}`, { method: "DELETE", headers: req.headers });
+      // Internal cleanup: don't bill CONNECT_UNITS/frame or fail with 429 when deleting a dead push token.
+      const del = new Request(`https://relay/internal/push-gone/${room}`, { method: "DELETE", headers: req.headers });
       await stub.fetch(del);
     }
     if (sent.ok) return new Response(null, { status: 202 });
@@ -188,6 +191,11 @@ export class Room {
     }
 
     const path = new URL(req.url).pathname;
+    if (path.startsWith("/internal/push-gone/") && req.method === "DELETE") {
+      await this.ctx.storage.delete("push");
+      console.log("relay: gone push target cleared");
+      return new Response(null, { status: 204 });
+    }
     if (path.startsWith("/v1/push/")) return this.push(req);
     if (path.startsWith("/v1/wake/")) return this.wake(req);
 
@@ -234,6 +242,8 @@ export class Room {
     if (d.action !== "pass") return new Response(BUSY_REASON, { status: 429 });
     const target = await this.ctx.storage.get<PushTarget>("push");
     if (!target) return new Response("no push target", { status: 404 });
+    // Avoid burning WAKE_MIN_GAP_MS or room frame count when FCM isn't configured on this Worker.
+    if (target.kind === "fcm" && req.headers.get("Ferry-Has-Fcm") === "0") return new Response("fcm not configured", { status: 501 });
     const now = Date.now();
     const last = (await this.ctx.storage.get<number>("lastWake")) ?? 0;
     if (now - last < WAKE_MIN_GAP_MS) return new Response("too soon", { status: 425 }); // not "busy": retry in a few seconds
@@ -280,7 +290,9 @@ export class Room {
   private async count(units: number): Promise<Counters> {
     const now = Date.now();
     if (this.ctr === null) this.ctr = (await this.ctx.storage.get<Counters>("ctr")) ?? freshCounters(utcDay(now));
+    const prevDay = this.ctr.day;
     const c = (this.ctr = roll(this.ctr, now));
+    let mustSave = c.day !== prevDay;
     c.unreported += units;
     if (shouldReport(c)) {
       const add = c.unreported + CONNECT_UNITS; // the Meter request itself is a request
@@ -288,17 +300,19 @@ export class Room {
         const r = await this.env.METER.get(this.env.METER.idFromName("meter"))
           .fetch("https://meter/add", { method: "POST", body: JSON.stringify({ day: c.day, add, newRoom: !c.registered }) });
         const j = (await r.json()) as { day: number; estimate: number };
-        if (j.day === c.day) { c.account = j.estimate; c.unreported = 0; c.accountAt = now; c.registered = true; }
+        if (j.day === c.day) { c.account = j.estimate; c.unreported = 0; c.accountAt = now; c.registered = true; mustSave = true; }
       } catch {
         /* Meter unreachable: keep counting locally; the batch goes with the next report */
       }
     }
-    if (++this.sinceSave >= SAVE_EVERY) { this.sinceSave = 0; await this.ctx.storage.put("ctr", c); }
+    if (mustSave || ++this.sinceSave >= SAVE_EVERY) { this.sinceSave = 0; await this.ctx.storage.put("ctr", c); }
     return c;
   }
 
   async webSocketClose(ws: WebSocket, code: number, _reason: string, _clean: boolean): Promise<void> {
-    try { ws.close(code === 1005 || code === 1006 ? 1000 : code, "bye"); } catch { /* already closed */ }
+    const safeCode = (code === 1000 || (code >= 1001 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999))
+      ? code : 1000;
+    try { ws.close(safeCode, "bye"); } catch { /* already closed */ }
     // 12-12: a side that left with frames still held for the other (its hello to a room nobody had opened) must not
     // have them delivered later: fed ahead of its next hello they broke the handshake ("phone auth failed"). Sealed
     // with that ended session's keys, they are useless anyway. Skip if a newer socket of this side is open (it may
@@ -330,6 +344,7 @@ export class Room {
       else next = Math.min(next, v.exp);
     }
     if (gone.length) await this.ctx.storage.delete(gone);
+    if (this.ctr !== null && this.sinceSave > 0) { this.sinceSave = 0; await this.ctx.storage.put("ctr", this.ctr); }
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
   }
 
@@ -343,8 +358,8 @@ export class Room {
     }
     const now = Date.now();
     const exp = now + HOLD_MS;
-    // Keys sort in arrival order (time, then position in the queue), so held frames are flushed in order.
-    const key = holdKey(to, now, held.size);
+    // Keys sort in arrival order (time, then monotonic position in the queue), so held frames are flushed in order without collisions.
+    const key = holdKey(to, now, nextPosition(to, now, held.keys()));
     await this.ctx.storage.put(key, { exp, data } satisfies Held);
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > exp) await this.ctx.storage.setAlarm(exp);

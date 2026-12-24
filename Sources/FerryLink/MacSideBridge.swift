@@ -108,7 +108,7 @@ final class MacSideBridge: NSObject {
                 guard let ctx else { return }
                 Unmanaged<MacSideBridge>.fromOpaque(ctx).takeUnretainedValue().sendBattery()
             }, ctx)?.takeRetainedValue() {
-                CFRunLoopAddSource(CFRunLoopGetMain(), src, .defaultMode)
+                CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
                 powerSource = src
             }
         }

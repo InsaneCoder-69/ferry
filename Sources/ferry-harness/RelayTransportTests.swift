@@ -201,7 +201,7 @@ func relayTransportTests() {
         c.send(["t": "clip", "text": "from the phone"])
         check(wait(3) { got.value == "from the Mac" }, "Mac → phone clip")
         check(wait(3) { back.value == "from the phone" }, "phone → Mac clip")
-        check(relay.classes.value == [2], "all link bytes went as class 2")
+        check(relay.classes.value == [0, 2], "handshake/control went as class 0 and mailbox data as class 2 (got \(relay.classes.value))")
         c.close(); relay.stop()
     }
 }
