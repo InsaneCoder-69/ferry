@@ -52,7 +52,10 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         compose.bezelStyle = .rounded
         let refreshBtn = NSButton(title: "Refresh", target: self, action: #selector(refreshThreads))
         refreshBtn.bezelStyle = .rounded
-        let actionsRow = NSStackView(views: [compose, refreshBtn]); actionsRow.orientation = .horizontal; actionsRow.spacing = 6
+        let rcsBtn = NSButton(title: "RCS…", target: self, action: #selector(openGoogleMessages))
+        rcsBtn.bezelStyle = .rounded
+        rcsBtn.toolTip = "Android keeps RCS chat messages private inside Google Messages (no public API)."
+        let actionsRow = NSStackView(views: [compose, refreshBtn, rcsBtn]); actionsRow.orientation = .horizontal; actionsRow.spacing = 6
         actionsRow.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
         let left = NSStackView(views: [searchWrap, listScroll, actionsRow, status]); left.orientation = .vertical; left.alignment = .leading
         left.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 10, right: 0); left.spacing = 6
@@ -96,6 +99,12 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func refreshThreads() { changed() }
+
+    @objc private func openGoogleMessages() {
+        if let u = URL(string: "https://messages.google.com/web/") {
+            NSWorkspace.shared.open(u)
+        }
+    }
 
     func load() {
         status.stringValue = "Loading…"

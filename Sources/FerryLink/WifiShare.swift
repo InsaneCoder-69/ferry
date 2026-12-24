@@ -1,6 +1,8 @@
 import AppKit
+import CoreImage
 import CoreLocation
 import CoreWLAN
+import LinkCore
 
 /// Wi-Fi password sharing, Mac → phone (Continuity's "Share password", the other way round). The Mac reads the
 /// network it is on and that network's password from the System keychain (macOS asks the person itself, once per
@@ -69,5 +71,21 @@ final class WifiShare: NSObject, CLLocationManagerDelegate {
         guard a.runModal() == .alertFirstButtonReturn else { return nil }
         let n = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return n.isEmpty ? nil : (n, pass.stringValue)
+    }
+
+    /// Generates a crisp guest Wi-Fi QR code image using macOS's built-in `CIQRCodeGenerator` (zero dependencies).
+    static func qrImage(ssid: String, password: String, security: String = "WPA", size: CGFloat = 220) -> NSImage? {
+        let payload = QrCode.wifiPayload(ssid: ssid, password: password, security: security)
+        guard let data = payload.data(using: .utf8),
+              let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(data, forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let ci = filter.outputImage else { return nil }
+        let scale = max(1, size / max(ci.extent.width, 1))
+        let scaled = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let rep = NSCIImageRep(ciImage: scaled)
+        let img = NSImage(size: rep.size)
+        img.addRepresentation(rep)
+        return img
     }
 }

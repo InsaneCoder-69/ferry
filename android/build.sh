@@ -93,7 +93,7 @@ javac --release 17 -nowarn -Xlint:none -cp "$JAR$LIBCP" -d "$W/classes" $(find s
 mkdir -p "$W/test" && javac --release 17 -nowarn -Xlint:none -cp "$W/classes" -d "$W/test" $(find test -name '*.java')
 T="$W/classes:$W/test"
 # Host tests in parallel (one JVM each, ~1-2 s of start-up apiece): output in this order, any failure fails the build.
-TESTS="Ed25519Test CopySignalTest MacSideTest DirectPathIpv4Test NowPlayingTest InstallPromptTest MirrorConsentTest SignerPinTest MacTokenTest BleWireTest PrivNetRulesTest FarGuardTest CableRouteTest PresenceStateTest HeldLogTest NightCutTest KeyringTest LogRedactTest RelayTokenTest RelaySocketTest WakeTagTest DirectPathTest DirectStreamTest NamesTest LeftoverFrameTest TransfersTest EncoderPickTest PhoneLaneTest BatteryGapTest RelayWakeTest"   # PhoneLaneTest: 12-13 phone → Mac big files over the cable; BatteryGapTest: P1.6 flip gap (same timeline as heldBackTests); RelayWakeTest: P3.8 wake relay apart from the room relay
+TESTS="Ed25519Test CopySignalTest MacSideTest DirectPathIpv4Test NowPlayingTest InstallPromptTest MirrorConsentTest SignerPinTest MacTokenTest BleWireTest PrivNetRulesTest FarGuardTest CableRouteTest PresenceStateTest HeldLogTest NightCutTest KeyringTest LogRedactTest RelayTokenTest RelaySocketTest WakeTagTest DirectPathTest DirectStreamTest NamesTest LeftoverFrameTest TransfersTest EncoderPickTest PhoneLaneTest BatteryGapTest RelayWakeTest AppCatalogTest AudioBridgeTest QrMatrixTest FolderSyncTest"   # PhoneLaneTest: 12-13 phone → Mac big files over the cable; BatteryGapTest: P1.6 flip gap (same timeline as heldBackTests); RelayWakeTest: P3.8 wake relay apart from the room relay
 # DirectStreamTest simulates loss and multi-MB streams in real time (~48 s of the ~60 s build): it runs when the direct
 # path's code or its tests changed since it last passed (build/.directstream-pass), and only in a quick build.
 DS_STAMP=build/.directstream-pass
@@ -103,8 +103,16 @@ fi
 # FERRY_NO_TESTS=1 (CI's second flavour only): the host tests already ran on the first build of the same sources.
 [ "${FERRY_NO_TESTS:-}" = 1 ] && { TESTS=""; echo "host tests: skipped (FERRY_NO_TESTS, they ran on the other flavour)"; }
 mkdir -p "$W/testout"; pids=""
-for t in $TESTS; do java -cp "$T" "io.github.ferry_mtp.ferry.$t" > "$W/testout/$t.txt" 2>&1 & pids="$pids $!"; done
+# Run DirectStreamTest solo after the fast parallel suite so 30+ sibling JVMs cannot starve its real-time pacing checks.
+RUN_DS=0
+for t in $TESTS; do
+  if [ "$t" = "DirectStreamTest" ]; then RUN_DS=1; continue; fi
+  java -cp "$T" "io.github.ferry_mtp.ferry.$t" > "$W/testout/$t.txt" 2>&1 & pids="$pids $!"
+done
 fail=0; for p in $pids; do wait "$p" || fail=1; done
+if [ "$RUN_DS" = 1 ]; then
+  java -cp "$T" "io.github.ferry_mtp.ferry.DirectStreamTest" > "$W/testout/DirectStreamTest.txt" 2>&1 || fail=1
+fi
 for t in $TESTS; do cat "$W/testout/$t.txt"; done
 [ "$fail" = 0 ] || { echo "phone host tests FAILED" >&2; exit 1; }
 case " $TESTS " in *" DirectStreamTest "*) touch "$DS_STAMP" ;; esac

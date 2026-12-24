@@ -989,5 +989,6 @@ nowPlayingTests(); nowPlayingWildNumbers(); nowPlayingMenuTests()   // media con
 adbInstallTests()   // first install of the phone app over the cable with adb (AdbInstallTests.swift)
 keyringTrustTests(); keyringPeerSyncTests(); keyringSignedTests(); macSideTests()   // review: a known key cannot change hands; devices arriving in a list are reported (KeyringTrustTests.swift)
 relayWakeTests()      // P3.8 12-13: wake pushes stay on the project relay when rooms move (RelayWakeTests.swift)
+continuityV2Tests()   // Ferry 2.2.0: AppStream, DeviceRoles, CallMediaPause, AudioBridge, NotifRules, QrCode, FolderSync, MemStats
 print("\n\(passed) checks passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
