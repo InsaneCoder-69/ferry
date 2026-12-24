@@ -204,7 +204,7 @@ final class HubWindowController: NSWindowController {
             { let t = tile("Phone Audio", "Stream phone audio to this Mac", "waveform", .systemPurple, #selector(LinkController.togglePhoneAudioSink), phone: true)
               audioTile = t; return t }()])
         let continuityRow = section("Continuity", [
-            tile("Android Apps", "Browse the phone's apps (fallback to Mirror)", "square.grid.2x2.fill", .systemIndigo, #selector(LinkController.openAppLauncher), phone: true),
+            tile("Android Apps", "Browse & launch phone apps", "square.grid.2x2.fill", .systemIndigo, #selector(LinkController.openAppLauncher), phone: true),
             tile("Quick Search", "Search recent clips & actions", "magnifyingglass", .systemTeal, #selector(LinkController.openQuickSearch), phone: false),
             tile("Sketch", "Mark up on phone & paste back", "pencil.tip.crop.circle", .systemPink, #selector(LinkController.openSketchOnPhone), phone: true),
             tile("Folder Sync", "Sync a folder both ways", "arrow.triangle.2.circlepath.circle.fill", .systemCyan, #selector(LinkController.runFolderSync), phone: true)])
