@@ -249,11 +249,15 @@ public class NotifListener extends NotificationListenerService {
         if (code == null && fresh && title != null && text != null && SmsReceiver.findCode(text + " " + title) != null)
             code = SmsReceiver.findCode(title.toString());
         if (code != null && !resending) FerryInput.log("notif: one-time code found in " + sbn.getPackageName() + " (" + code.length() + " digits)");
-        s.send(LinkService.json("notif").put2("key", sbn.getKey()).put2("app", sbn.getPackageName())
+        boolean canReply = replyAction(n) != null;
+        org.json.JSONArray actions = safeActions(n);
+        LinkService.JSONX msg = LinkService.json("notif").put2("key", sbn.getKey()).put2("app", sbn.getPackageName())
                 .put2("appName", appName).put2("title", title == null ? "" : title.toString())
-                .put2("text", text == null ? "" : text.toString()).put2("reply", replyAction(n) != null)
+                .put2("text", text == null ? "" : text.toString()).put2("reply", canReply)
                 .put2("code", code)
-                .put2("when", sbn.getPostTime()).put2("resend", resending));
+                .put2("when", sbn.getPostTime()).put2("resend", resending);
+        if (actions.length() > 0) msg.put2("actions", actions);
+        s.send(msg);
     }
 
     @Override public void onNotificationRemoved(StatusBarNotification sbn) {
@@ -264,13 +268,53 @@ public class NotifListener extends NotificationListenerService {
         else if (s != null && mirrorable(sbn)) s.send(LinkService.json("notif_rm").put2("key", sbn.getKey()));
     }
 
+    static boolean isFreeFormReply(Notification.Action a) {
+        RemoteInput[] r = a.getRemoteInputs();
+        if (r != null) for (RemoteInput ri : r) if (ri.getAllowFreeFormInput()) return true;
+        return false;
+    }
+
     static Notification.Action replyAction(Notification n) {
         if (n.actions == null) return null;
-        for (Notification.Action a : n.actions) {
-            RemoteInput[] r = a.getRemoteInputs();
-            if (r != null) for (RemoteInput ri : r) if (ri.getAllowFreeFormInput()) return a;
-        }
+        for (Notification.Action a : n.actions) if (isFreeFormReply(a)) return a;
         return null;
+    }
+
+    /** Up to 3 safe non-reply action buttons (e.g., Mark as read, Archive, Mute) to show natively on macOS. */
+    static org.json.JSONArray safeActions(Notification n) {
+        org.json.JSONArray out = new org.json.JSONArray();
+        if (n.actions == null) return out;
+        for (int i = 0; i < n.actions.length && out.length() < 3 && i < 16; i++) {
+            Notification.Action a = n.actions[i];
+            if (a == null || a.actionIntent == null || a.title == null || isFreeFormReply(a)) continue;
+            String title = a.title.toString().replaceAll("\\s+", " ").trim();
+            if (title.isEmpty()) continue;
+            if (title.length() > 28) title = title.substring(0, 27) + "…";
+            try { out.put(new org.json.JSONObject().put("idx", i).put("title", title)); } catch (Exception ignored) { }
+        }
+        return out;
+    }
+
+    static void pressAction(String key, int idx) {
+        NotifListener l = instance;
+        if (l == null || idx < 0 || idx >= 16) return;
+        try {
+            for (StatusBarNotification sbn : l.getActiveNotifications()) {
+                if (!sbn.getKey().equals(key)) continue;
+                Notification.Action[] acts = sbn.getNotification().actions;
+                if (acts == null || idx >= acts.length) return;
+                Notification.Action a = acts[idx];
+                if (a == null || a.actionIntent == null || isFreeFormReply(a)) return;
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    android.app.ActivityOptions o = android.app.ActivityOptions.makeBasic();
+                    o.setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                    a.actionIntent.send(l, 0, null, null, null, null, o.toBundle());
+                } else a.actionIntent.send();
+                Log.i(LinkService.TAG, "action " + idx + " pressed on " + sbn.getPackageName());
+                return;
+            }
+            Log.w(LinkService.TAG, "action: notification no longer on the phone: " + key);
+        } catch (Exception e) { Log.w(LinkService.TAG, "action failed", e); }
     }
 
     /** Sends everything currently on the phone, so a fresh connection starts in sync. */

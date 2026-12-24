@@ -1009,7 +1009,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
         center.delegate = self
         let reply = UNTextInputNotificationAction(identifier: "REPLY", title: "Reply", options: [], textInputButtonTitle: "Send", textInputPlaceholder: "Message")
-        center.setNotificationCategories([
+        replyActionShared = reply
+        baseNotifCategories = [
             UNNotificationCategory(identifier: "PHONE_REPLY", actions: [reply], intentIdentifiers: [], options: [.customDismissAction]),
             UNNotificationCategory(identifier: "PHONE", actions: [], intentIdentifiers: [], options: [.customDismissAction]),
             UNNotificationCategory(identifier: "QS", actions: [UNNotificationAction(identifier: "ACCEPT", title: "Accept", options: []),
@@ -1022,7 +1023,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                                                UNNotificationAction(identifier: "DONT", title: "Don't Add", options: [.destructive])],
                                    intentIdentifiers: [], options: [.customDismissAction]),
             UNNotificationCategory(identifier: "OTP", actions: [UNNotificationAction(identifier: "COPY", title: "Copy Code", options: [])], intentIdentifiers: [], options: []),
-        ])
+        ]
+        center.setNotificationCategories(baseNotifCategories)
         center.requestAuthorization(options: [.alert, .sound]) { ok, e in linkLog("notification auth: \(ok) \(e.map { "\($0)" } ?? "")") }
 
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.pollClipboard() }
@@ -1638,7 +1640,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             c.subtitle = label == pkg ? (appNames[pkg] ?? label) : label
             c.body = m["text"] as? String ?? ""
             c.threadIdentifier = m["app"] as? String ?? "phone"
-            c.categoryIdentifier = (m["reply"] as? Bool ?? false) ? "PHONE_REPLY" : "PHONE"
+            let canReply = m["reply"] as? Bool ?? false
+            c.categoryIdentifier = notifCategory(canReply: canReply, actions: NotifActions.parse(m["actions"]))
             c.userInfo = ["key": key]
             // A one-time code: lead with it, and a click (or Copy Code) puts it on the Mac's clipboard.
             if let code = m["code"] as? String, !code.isEmpty {
@@ -4125,6 +4128,32 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         center.add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
     }
 
+    private var baseNotifCategories: Set<UNNotificationCategory> = []
+    private var dynamicNotifCategories: [String: UNNotificationCategory] = [:]
+    private var dynamicNotifOrder: [String] = []
+    private var replyActionShared: UNTextInputNotificationAction?
+
+    private func notifCategory(canReply: Bool, actions: [NotifActions.Action]) -> String {
+        let catId = NotifActions.categoryId(canReply: canReply, actions: actions)
+        guard !actions.isEmpty else { return catId }
+        if dynamicNotifCategories[catId] != nil {
+            dynamicNotifOrder.removeAll { $0 == catId }
+            dynamicNotifOrder.append(catId)
+            return catId
+        }
+        var items: [UNNotificationAction] = []
+        if canReply, let r = replyActionShared { items.append(r) }
+        for a in actions { items.append(UNNotificationAction(identifier: NotifActions.actionId(a.idx), title: a.title, options: [])) }
+        dynamicNotifCategories[catId] = UNNotificationCategory(identifier: catId, actions: items, intentIdentifiers: [], options: [.customDismissAction])
+        dynamicNotifOrder.append(catId)
+        while dynamicNotifOrder.count > 16 {
+            let old = dynamicNotifOrder.removeFirst()
+            dynamicNotifCategories.removeValue(forKey: old)
+        }
+        center.setNotificationCategories(baseNotifCategories.union(dynamicNotifCategories.values))
+        return catId
+    }
+
     public func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
                                 withCompletionHandler h: @escaping (UNNotificationPresentationOptions) -> Void) { h([.banner, .list]) }
 
@@ -4135,6 +4164,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if let t = r as? UNTextInputNotificationResponse, r.actionIdentifier == "REPLY" {
                 repliedAt[key] = Date()
                 session?.send(["t": "reply", "key": key, "text": t.userText])
+            } else if let idx = NotifActions.actionIndex(r.actionIdentifier) {
+                session?.send(["t": "notif_action", "key": key, "idx": idx])
             } else if r.actionIdentifier == UNNotificationDismissActionIdentifier {
                 session?.send(["t": "dismiss", "key": key])
             }

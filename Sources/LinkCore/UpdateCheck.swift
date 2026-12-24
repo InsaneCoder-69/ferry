@@ -63,10 +63,11 @@ public enum UpdateCheck {
     }
 
     /// The shell line the Update button runs after Ferry quits: waits for Ferry to be gone (the installer refuses a
-    /// running Ferry), then runs the same installer as the README, which checks the download's signature and opens it.
+    /// running Ferry), downloads the installer to a temp file over TLS 1.2+, and runs it (which checks SHA256SUMS and
+    /// the pinned signing certificate before replacing Ferry.app).
     public static func installCommand(log: String) -> String {
         let q = log.replacingOccurrences(of: "'", with: "'\\''")
         return "set -o pipefail; for i in $(seq 1 120); do pgrep -xq Ferry || break; sleep 0.5; done; "
-            + "curl -fsSL \(installURL) | /bin/bash > '\(q)' 2>&1"
+            + "{ t=$(mktemp) && trap 'rm -f \"$t\"' EXIT && curl -fsSL --proto '=https' --tlsv1.2 \(installURL) -o \"$t\" && /bin/bash \"$t\"; } > '\(q)' 2>&1"
     }
 }

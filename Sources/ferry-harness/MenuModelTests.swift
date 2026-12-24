@@ -60,4 +60,29 @@ func menuModelTests() {
         h.clear()
         check(h.entries.isEmpty, "clear removes all entries")
     }
+
+    test("notification actions: parse bounds, ids, stable category") {
+        let raw: [[String: Any]] = [
+            ["idx": 0, "title": "  Mark as read\n"],
+            ["idx": 0, "title": "Duplicate idx"],
+            ["idx": -1, "title": "Bad idx"],
+            ["idx": 1, "title": "   "],
+            ["idx": 2, "title": "Archive this very long conversation title"],
+            ["idx": 3, "title": "Mute"],
+            ["idx": 4, "title": "Overflow"]
+        ]
+        let acts = NotifActions.parse(raw)
+        check(acts.count == 3, "capped at 3 valid actions (got \(acts.count))")
+        check(acts[0] == .init(idx: 0, title: "Mark as read"), "trimmed and cleaned title")
+        check(acts[1].idx == 2 && acts[1].title.count == NotifActions.maxTitleChars && acts[1].title.hasSuffix("…"), "clipped long title")
+        check(acts[2] == .init(idx: 3, title: "Mute"), "kept 3rd valid action")
+        check(NotifActions.actionIndex(NotifActions.actionId(2)) == 2, "round-trips action id")
+        check(NotifActions.actionIndex("REPLY") == nil && NotifActions.actionIndex("ACT:99") == nil, "rejects invalid action ids")
+        check(NotifActions.categoryId(canReply: true, actions: []) == "PHONE_REPLY", "empty falls back to PHONE_REPLY")
+        check(NotifActions.categoryId(canReply: false, actions: []) == "PHONE", "empty falls back to PHONE")
+        let c1 = NotifActions.categoryId(canReply: true, actions: acts)
+        let c2 = NotifActions.categoryId(canReply: true, actions: acts)
+        let c3 = NotifActions.categoryId(canReply: false, actions: acts)
+        check(c1 == c2 && c1 != c3 && c1.hasPrefix("PHONE_A_R_"), "stable distinct dynamic category id")
+    }
 }

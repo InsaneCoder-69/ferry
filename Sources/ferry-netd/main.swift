@@ -214,8 +214,11 @@ func serve(_ fd: Int32) {
 signal(SIGPIPE, SIG_IGN)
 unlink(socketPath)
 let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+guard listener >= 0 else { log("cannot create socket: \(errno)"); exit(1) }
+_ = fcntl(listener, F_SETFD, FD_CLOEXEC)
 var sun = sockaddr_un()
 sun.sun_family = sa_family_t(AF_UNIX)
+guard socketPath.utf8.count < MemoryLayout.size(ofValue: sun.sun_path) else { log("socket path too long"); exit(1) }
 withUnsafeMutableBytes(of: &sun.sun_path) { p in for (i, b) in socketPath.utf8.enumerated() { p[i] = b } }
 let bound = withUnsafePointer(to: &sun) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
 guard bound == 0, listen(listener, 4) == 0 else { log("cannot listen on \(socketPath): \(errno)"); exit(1) }
@@ -227,6 +230,7 @@ let clientLimit = DispatchSemaphore(value: 4)
 while true {
     let c = accept(listener, nil, nil)
     if c < 0 { continue }
+    _ = fcntl(c, F_SETFD, FD_CLOEXEC)
     guard peerAllowed(c) else { close(c); continue }
     guard clientLimit.wait(timeout: .now()) == .success else { close(c); continue }
     Thread.detachNewThread { defer { clientLimit.signal() }; serve(c) }

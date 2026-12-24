@@ -39,7 +39,7 @@ func updateCheckTests() {
     }
     test("update check: install command") {
         let c = UpdateCheck.installCommand(log: "/Users/a b/it's.log")
-        check(c.contains("pgrep -xq Ferry") && c.contains("raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.sh"), "waits, then the README installer")
+        check(c.contains("pgrep -xq Ferry") && c.contains("--proto '=https' --tlsv1.2") && c.contains("raw.githubusercontent.com/InsaneCoder-69/ferry/main/install.sh") && c.contains("mktemp") && !c.contains("| /bin/bash"), "waits, downloads over TLS 1.2+ to temp file, then executes")
         check(c.hasSuffix("> '/Users/a b/it'\\''s.log' 2>&1"), "log path quoted (got \(c))")
     }
 }

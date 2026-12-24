@@ -119,7 +119,8 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
     @objc private func text() { pickNumber { [weak self] n in self?.onText(n) } }
 
     private func updateButtons() {
-        let typed = search.stringValue.range(of: "^[+0-9 ()-]{3,}$", options: .regularExpression) != nil
+        let trimmed = search.stringValue.trimmingCharacters(in: .whitespaces)
+        let typed = trimmed.filter(\.isNumber).count >= 3 && trimmed.range(of: "^[+0-9 ()-]{3,}$", options: .regularExpression) != nil
         let ok = list.selectedRow >= 0 || typed
         callButton.isEnabled = ok; textButton.isEnabled = ok
     }

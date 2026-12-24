@@ -70,7 +70,13 @@ final class QuickShareReceiver {
     static var endpointInfo: Data {
         var info = Data([3 << 1])                                  // device type 3 = laptop, visible
         info.append(Data((0..<16).map { _ in UInt8.random(in: 0...255) }))
-        let mac = Array((Host.current().localizedName ?? "Mac").utf8.prefix(255))
+        let rawName = (Host.current().localizedName ?? "Mac")
+        var mac: [UInt8] = []
+        for ch in rawName {
+            let bytes = Array(String(ch).utf8)
+            if mac.count + bytes.count > 255 { break }
+            mac.append(contentsOf: bytes)
+        }
         info.append(UInt8(mac.count)); info.append(contentsOf: mac)
         return info
     }

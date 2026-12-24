@@ -190,6 +190,13 @@ enum NetHelper {
     static func install() -> InstallResult {
         let src = Bundle.main.bundlePath + "/Contents/Helpers/ferry-netd"
         guard FileManager.default.fileExists(atPath: src) else { return .failed("Ferry's network helper is missing from the app") }
+        // Verify the helper's code signature before requesting admin privileges to install it as root.
+        let cs = Process()
+        cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        cs.arguments = ["--verify", "--strict", src]
+        cs.standardOutput = Pipe(); cs.standardError = Pipe()
+        do { try cs.run(); cs.waitUntilExit() } catch { return .failed("could not verify Ferry's network helper") }
+        guard cs.terminationStatus == 0 else { return .failed("Ferry's network helper failed its signature check") }
         let plist = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -285,7 +292,12 @@ enum NetHelper {
             while fgets(&buf, 512, pipe) != nil { out += String(cString: buf) }
             fclose(pipe)
         }
-        linkLog("wired internet: install said \(out.trimmingCharacters(in: .whitespacesAndNewlines))")
+        let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        linkLog("wired internet: install said \(trimmed)")
+        if let r = trimmed.range(of: "ferry-netd-install:") {
+            let code = trimmed[r.upperBound...].prefix { $0.isNumber || $0 == "-" }
+            if code != "0" { return false }
+        }
         return true
     }
 

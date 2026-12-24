@@ -172,8 +172,8 @@ final class HotspotJoin {
             // A failed join (wrong password) leaves the Mac on no Wi-Fi at all: turning Wi-Fi off and on lets macOS
             // rejoin its usual network by itself.
             func fail(_ message: String) {
-                if leftHome { HotspotJoin.runNetworksetup(["-setairportpower", iface, "off"]); Thread.sleep(forTimeInterval: 2)
-                              HotspotJoin.runNetworksetup(["-setairportpower", iface, "on"]); log("back to this Mac's usual Wi-Fi") }
+                if leftHome { _ = HotspotJoin.runNetworksetup(["-setairportpower", iface, "off"]); Thread.sleep(forTimeInterval: 2)
+                              _ = HotspotJoin.runNetworksetup(["-setairportpower", iface, "on"]); log("back to this Mac's usual Wi-Fi") }
                 finish(false, message)
             }
 
