@@ -19,4 +19,27 @@ final class MirrorConsent {
 
     /** May Ferry press Start now? */
     static boolean mayPress(boolean autoOn, long armedUntil, long nowUptime) { return autoOn && armedUntil > 0 && nowUptime <= armedUntil; }
+
+    private static final java.util.regex.Pattern FERRY_WORD = java.util.regex.Pattern.compile(
+            "(?<![\\p{L}\\p{N}_])Ferry(?![\\p{L}\\p{N}_])");
+    // Reject spoofed app names where "Ferry" is followed by another capitalized name word (e.g. "Ferry Wallpapers").
+    private static final java.util.regex.Pattern FERRY_SPOOF_NEXT = java.util.regex.Pattern.compile(
+            "(?<![\\p{L}\\p{N}_])Ferry\\s+(?:[A-Z][\\p{L}\\p{N}_]+|App|app|Pro|Plus|Lite|Helper|Clone|VPN|Tools)\\b");
+    // Allow sentence-ending punctuation or normal dialog words right after "Ferry".
+    private static final java.util.regex.Pattern FERRY_DIALOG_NEXT = java.util.regex.Pattern.compile(
+            "(?<![\\p{L}\\p{N}_])Ferry(?=$|[\\s.,:;!?\\)'\u2019]|\\s+(?:to|wants|is|will|would|can|may|needs|asked|on|in|for|with|and|or)\\b)");
+
+    /**
+     * Checks whether a single text/contentDescription node names the real Ferry app and not a lookalike such as
+     * "Ferry Wallpapers", "MyFerry", or "Ferry Pro". Pure logic tested by MirrorConsentTest.
+     */
+    static boolean isFerryPromptText(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        if (t.isEmpty()) return false;
+        if (t.equals("Ferry")) return true;
+        if (!FERRY_WORD.matcher(t).find()) return false;
+        if (FERRY_SPOOF_NEXT.matcher(t).find()) return false;
+        return FERRY_DIALOG_NEXT.matcher(t).find();
+    }
 }

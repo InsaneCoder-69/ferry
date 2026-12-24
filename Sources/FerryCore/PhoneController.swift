@@ -361,7 +361,7 @@ public final class PhoneController {
         let items = urls.enumerated().map { i, url -> Transfer in
             var isDir: ObjCBool = false
             FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-            let size = isDir.boolValue ? 0 : ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0) ?? 0
+            let size = isDir.boolValue ? 0 : ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0)
             let name = names.flatMap { i < $0.count ? $0[i] : nil } ?? url.lastPathComponent
             return Transfer(id: takeID(), direction: .toPhone, name: name, isFolder: isDir.boolValue, local: url,
                             destination: folder, object: nil, size: size, parent: nil)

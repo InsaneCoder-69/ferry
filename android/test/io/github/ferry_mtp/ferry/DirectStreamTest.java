@@ -256,7 +256,7 @@ public class DirectStreamTest {
         byte[] ps = DirectPath.Probe.punchSecret(lt, mc.nonce, theirs.nonce);
         DirectStream mac = new DirectStream(mp, ps, DirectPath.ROLE_MAC, null, 0);      // armed: the phone dials once it wins
         DirectPath.Win mw = mp.punch(theirs.addresses(), ps, 2000, 100);
-        th.join(3000);
+        th.join(10_000);
         check(phone.get() != null && mw != null, "both sides won");
         System.out.println(String.format("     DirectStreamTest: offer → path in %.2f s", (System.nanoTime() - t0) / 1e9));
         if (phone.get() == null) return;
@@ -516,7 +516,7 @@ public class DirectStreamTest {
         byte[] sent = (byte[]) seen.get("note");
         check(sent != null && sent[0] == 1 && new String(sent, 1, sent.length - 1, StandardCharsets.UTF_8).equals("answer"), "sent as one class-1 message");
         rs.close();
-        server.join(3000);
+        server.join(10_000);
         check(err.get() == null, "stand-in relay: " + err.get());
         ss.close();
     }

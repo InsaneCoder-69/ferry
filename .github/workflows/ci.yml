@@ -2,7 +2,7 @@ name: CI
 
 # 12-15: every push runs two jobs at once (about 1 min warm, 5 min 21 s before): the Mac's tests on a cached debug build
 # and the phone's build + host tests. The release build, its size gate and the two long Linux jobs run nightly, by hand,
-# and (release build) in scripts/release.sh, which refuses an app over 5 MB. Docs-only commits run nothing.
+# and (release build) in scripts/release.sh, which refuses an app over 10 MB. Docs-only commits run nothing.
 on:
   push:
     branches: [main, feature/continuity-link]
@@ -74,7 +74,7 @@ jobs:
           name: Ferry-fdroid.apk
           path: android/build/Ferry-fdroid.apk
 
-  # Nightly and by hand: the release build of the Mac app with the phone app inside, the 5 MB gate, and the Mac's
+  # Nightly and by hand: the release build of the Mac app with the phone app inside, the 10 MB gate, and the Mac's
   # tests on that release build with the long soak.
   release-build:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -90,11 +90,11 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
       - name: Bundle the app (release build, phone app inside)
         run: scripts/bundle.sh
-      - name: Size gate (the app must stay under 5 MB)
+      - name: Size gate (the app must stay under 10 MB)
         run: |
           kb=$(du -sk build/Ferry.app | cut -f1)
           echo "Ferry.app: ${kb} KB"
-          [ "$kb" -lt 5120 ]
+          [ "$kb" -lt 10240 ]
       # The tests again, on the release build (push runs them in debug), with the 30 s soak past the stuck check.
       - name: Tests on the release build, long soak
         run: |

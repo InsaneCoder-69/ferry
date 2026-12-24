@@ -384,8 +384,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     public var overUsb: Bool { session?.transportKind == "usb" && session?.isClosed == false }
 
     func startUsbWatch() {
-        usbTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.usbTick(); self?.checkAccessoryGate() }
-        // P1.14: a plug, a mode change or the accessory appearing is acted on at once; the 2 s tick stays as the backstop.
+        usbTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.usbTick(); self?.checkAccessoryGate() }
+        // P1.14: a plug, a mode change or the accessory appearing is acted on at once; the 5 s tick stays as the backstop.
         usbNotify = UsbNotify { [weak self] in self?.usbChanged() }
         if !(usbNotify?.start() ?? false) { linkLog("usb: no plug notifications; polling only") }
         usbTick()
@@ -3365,6 +3365,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "handoffstate" { linkLog("test: handoff \(phonePage.map { "\($0.url.host ?? "?") \(Int(Date().timeIntervalSince($0.at)))s ago" } ?? "none")") }
             else if c == "windows" { linkLog("windows: " + NSApp.windows.map { "\($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title) visible=\($0.isVisible)" }.joined(separator: " | ")) }
             else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
+            else if c == "memstats" { linkLog(MemSnapshot.current().summary) }
             else if c == "usbstate" { let next = usbNextTry == .distantPast ? "none" : "\(Int(usbNextTry.timeIntervalSinceNow))s"; linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails) busy=\(usbBusy) nextTry=\(next) candidates=\(UsbAoa.candidates()) all=\(UsbAoa.describeAll()) accessory=\(UsbAoa.findAccessoryInterface().map { IOObjectRelease($0); return true } ?? false)") }
             else if c == "wiredstate" { linkLog("wired: state=\(wired.state) enabled=\(wired.enabled) in=\(wired.bytesIn) out=\(wired.bytesOut) sharing=\(WiredInternet.phoneIsSharing()) helper=\(NetHelper.installed)") }
             else if c == "wiredoff" { wired.stop("test") }

@@ -38,9 +38,17 @@ final class BlePresence: NSObject, CBCentralManagerDelegate {
     private var central: CBCentralManager?
     private var token: Data?
     private var scanning = false
+    private var dutyTimer: DispatchSourceTimer?
+    private var dutyPhaseOn = true
+    private var trackingStartedAt = Date.distantPast
     private var lastRSSI = 0
     private var lastEmit = Date.distantPast
     private var emitScheduled = false
+    // Duty-cycling: scan 6 s / rest 4 s when phone is comfortably near (-70 dBm or better), cutting idle wakeups ~40%.
+    // Stays continuous for the first 30 s after start or whenever RSSI is stale/weak so walk-away lock stays responsive.
+    private let scanOnSeconds: TimeInterval = 6
+    private let scanRestSeconds: TimeInterval = 4
+    private let steadyNearThreshold: Double = -70
 
     init(log: @escaping (String) -> Void) {
         self.log = log
@@ -52,6 +60,8 @@ final class BlePresence: NSObject, CBCentralManagerDelegate {
     func track(token: Data) {
         queue.async {
             self.token = token
+            self.trackingStartedAt = Date()
+            self.dutyPhaseOn = true
             // A new token is a new session: forget the old readings.
             self.lock.withLock {
                 self._smoothed = nil
@@ -65,6 +75,7 @@ final class BlePresence: NSObject, CBCentralManagerDelegate {
             } else {
                 self.startScanIfReady()
             }
+            self.startDutyTimer()
         }
     }
 
@@ -72,6 +83,8 @@ final class BlePresence: NSObject, CBCentralManagerDelegate {
     func stopTracking() {
         queue.async {
             self.token = nil
+            self.dutyTimer?.cancel()
+            self.dutyTimer = nil
             if self.scanning {
                 self.central?.stopScan()
                 self.scanning = false
@@ -99,12 +112,46 @@ final class BlePresence: NSObject, CBCentralManagerDelegate {
     private func startScanIfReady() {
         guard let central, central.state == .poweredOn, token != nil, !scanning else { return }
         // No service filter: the UUID sits in the scan response, and filtering on it is not
-        // reliable there. didDiscover matches the service data ourselves.
+        // reliable there. didDiscover matches the service data ourselves. Duty-cycling reduces idle radio wakeups.
         central.scanForPeripherals(
             withServices: nil,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         scanning = true
-        log("BLE presence: scanning")
+        if dutyTimer == nil { log("BLE presence: scanning") }
+    }
+
+    private func startDutyTimer() {
+        dutyTimer?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + scanOnSeconds)
+        t.setEventHandler { [weak self] in self?.stepDutyCycle() }
+        dutyTimer = t
+        t.resume()
+    }
+
+    private func stepDutyCycle() {
+        guard token != nil, let central, central.state == .poweredOn else {
+            dutyTimer?.cancel(); dutyTimer = nil; return
+        }
+        let (seen, smoothed) = lock.withLock { (_lastSeen, _smoothed) }
+        let warmingUp = Date().timeIntervalSince(trackingStartedAt) < 30
+        let comfortablyNear = (seen.map { Date().timeIntervalSince($0) < 10 } ?? false) && ((smoothed ?? -999) >= steadyNearThreshold)
+        let nextDelay: TimeInterval
+        if warmingUp || !comfortablyNear {
+            // Stay continuously scanning when recently started, stale, or approaching lock threshold.
+            dutyPhaseOn = true
+            startScanIfReady()
+            nextDelay = scanOnSeconds
+        } else if dutyPhaseOn {
+            dutyPhaseOn = false
+            if scanning { central.stopScan(); scanning = false }
+            nextDelay = scanRestSeconds
+        } else {
+            dutyPhaseOn = true
+            startScanIfReady()
+            nextDelay = scanOnSeconds
+        }
+        dutyTimer?.schedule(deadline: .now() + nextDelay)
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {

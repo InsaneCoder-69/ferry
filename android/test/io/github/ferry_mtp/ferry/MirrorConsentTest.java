@@ -15,6 +15,16 @@ public class MirrorConsentTest {
         check(!MirrorConsent.mayPress(true, until, until + 1), "on, after the window: no");
         check(!MirrorConsent.mayPress(false, until, 1_500), "turned off after arming: no");
         check(!MirrorConsent.mayPress(true, 0, 5), "on but not armed (the Mac didn't ask): no");
+        check(MirrorConsent.isFerryPromptText("Ferry"), "exact app name matches");
+        check(MirrorConsent.isFerryPromptText("Allow Ferry to access photos and videos?"), "permission sentence matches");
+        check(MirrorConsent.isFerryPromptText("Start recording or casting with Ferry?"), "screen-share sentence matches");
+        check(MirrorConsent.isFerryPromptText("Let Ferry always run in background?"), "battery sentence matches");
+        check(!MirrorConsent.isFerryPromptText("Ferry Wallpapers"), "spoofed capitalized suffix rejected");
+        check(!MirrorConsent.isFerryPromptText("Allow Ferry Pro to access camera?"), "spoofed Pro suffix rejected");
+        check(!MirrorConsent.isFerryPromptText("MyFerry"), "prefix lookalike rejected");
+        check(!MirrorConsent.isFerryPromptText("FerryApp"), "concatenated lookalike rejected");
+        check(!MirrorConsent.isFerryPromptText("Ferry app wants permission"), "Ferry app lookalike rejected");
+        check(!MirrorConsent.isFerryPromptText(""), "empty rejected");
         System.out.println("MirrorConsentTest: " + (n - bad) + " of " + n + " checks passed");
         System.exit(bad == 0 ? 0 : 1);
     }

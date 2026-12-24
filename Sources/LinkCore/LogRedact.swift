@@ -24,6 +24,7 @@ public enum LogRedact {
         (#"(usb seen: [0-9A-Fa-f]{4}:[0-9A-Fa-f]{4} )[^\s\[]+"#, "$1<serial>"),
         (#"(serial=)(?!-)[^\s,;]+"#, "$1<serial>"),
         (#"/(?:storage/emulated/\d+|sdcard)(?:/[^\s:;]+)+"#, "<path>"),
+        (#"(?<![\w/])/(?:DCIM|Download|Downloads|Pictures|Movies|Documents|Music|Android/media)(?:/[^\s:;]+)+"#, "<path>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}(?![\w:])"#, "<hw>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:%\w+)?"#, "<ip6>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%\w+)?"#, "<ip6>"),
@@ -83,6 +84,8 @@ public enum LogRedact {
         ("fs get Download/My Plan.pdf: 2.0 MB in 0.50 s (4.0 MB/s); fs get /sdcard/Download/a b.bin: /storage/emulated/0/sdcard/Download/a b.bin: open failed; fs deleted Download/x y.bin; files: half file kept for a resume: Trip 1.mov (10 of 20 bytes); saved to /storage/emulated/0/DCIM/IMG_1.jpg", [], "fs get <file>: 2.0 MB in 0.50 s (4.0 MB/s); fs get <file>: open failed; fs deleted <file>; files: half file kept for a resume: <file> (10 of 20 bytes); saved to <path>"),
         ("usb seen: 18d1:2d00 a82625a8 [ff/ff]; usb: session=usb serial=a82625a8; usb: serial=-", [], "usb seen: 18d1:2d00 <serial> [ff/ff]; usb: session=usb serial=<serial>; usb: serial=-"),
         ("fs list /Download: Secret.pdf, Resume.docx", [], "fs list <file>: <entries>"),
+        ("appstream: opened /DCIM/Camera/IMG_1.jpg; memstats: rss=18.2 MB foot=14.1 MB", [], "appstream: opened <path>; memstats: rss=18.2 MB foot=14.1 MB"),
+        ("foldersync: synced /storage/emulated/0/Documents/notes.md -> /Users/alice/Sync/notes.md", [], "foldersync: synced <path> -> /Users/<user>/Sync/notes.md"),
     ]
 }
 

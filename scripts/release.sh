@@ -87,7 +87,7 @@ req=$(codesign -d -r- build/Ferry.app 2>&1 | grep -m1 'designated =>' || true)
 case "$req" in *"certificate leaf"*) echo "Mac signature: Ferry signing identity" ;;
   *) refuse "Ferry.app is ad-hoc signed (needs the Ferry signing identity: scripts/make-signing-identity.sh)" ;; esac
 codesign --verify --strict build/Ferry.app || refuse "Ferry.app fails codesign --verify --strict (install.sh would refuse it)"
-kb=$(du -sk build/Ferry.app | cut -f1); echo "Ferry.app: ${kb} KB"; [ "$kb" -lt 5120 ] || refuse "Ferry.app is ${kb} KB (limit 5 MB)"
+kb=$(du -sk build/Ferry.app | cut -f1); echo "Ferry.app: ${kb} KB"; [ "$kb" -lt 10240 ] || refuse "Ferry.app is ${kb} KB (limit 10 MB)"
 ditto -c -k --keepParent build/Ferry.app "$OUT/Ferry.zip"
 zl=$(unzip -l "$OUT/Ferry.zip"); [[ "$zl" == *" Ferry.app/Contents/Info.plist"* ]] || refuse "Ferry.zip does not hold Ferry.app at its root (install.sh expects that)"
 

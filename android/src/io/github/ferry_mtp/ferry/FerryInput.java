@@ -944,7 +944,7 @@ public class FerryInput extends AccessibilityService {
             if (SystemClock.uptimeMillis() < personAnswersUntil && pkg.contains("settings")) continue;
             boolean battery = SystemClock.uptimeMillis() < expectBatteryUntil && pkg.contains("settings");
             if (!perm && !battery) continue;
-            if (!mentions(root, "Ferry")) continue;                       // only Ferry's own prompt
+            if (!mentionsFerryPrompt(root)) continue;                       // only Ferry's own prompt (rejects "Ferry Wallpapers" / lookalikes)
             AccessibilityNodeInfo b = null;
             if (perm) for (String id : ALLOW_IDS) {
                 List<AccessibilityNodeInfo> l = root.findAccessibilityNodeInfosByViewId(id);
@@ -1003,7 +1003,7 @@ public class FerryInput extends AccessibilityService {
             if (SystemClock.uptimeMillis() < personAnswersUntil && pkg.contains("settings")) continue;
             // Only the system's own prompt that names Ferry.
             if (!pkg.contains("systemui") && !pkg.contains("android") && !pkg.contains("oplus") && !pkg.contains("coloros")) continue;
-            if (!mentions(root, "Ferry")) continue;
+            if (!mentionsFerryPrompt(root)) continue;
             AccessibilityNodeInfo start = findStart(root);
             if (start != null) {
                 boolean ok = selfClick(start);
@@ -1020,6 +1020,18 @@ public class FerryInput extends AccessibilityService {
         if (l != null) for (AccessibilityNodeInfo x : l) {
             CharSequence t = x.getText();
             if (t != null && t.toString().trim().equals(s)) return true;
+        }
+        return false;
+    }
+
+    private static boolean mentionsFerryPrompt(AccessibilityNodeInfo n) {
+        if (hasExactText(n, "Ferry")) return true;
+        List<AccessibilityNodeInfo> l = n.findAccessibilityNodeInfosByText("Ferry");
+        if (l == null || l.isEmpty()) return false;
+        for (AccessibilityNodeInfo x : l) {
+            CharSequence t = x.getText(), d = x.getContentDescription();
+            if ((t != null && MirrorConsent.isFerryPromptText(t.toString()))
+                    || (d != null && MirrorConsent.isFerryPromptText(d.toString()))) return true;
         }
         return false;
     }

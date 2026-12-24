@@ -59,9 +59,9 @@ public final class WiredInternet {
     private static var _tunName: String?
     private static let nameLock = NSLock()
 
-    /// Watches the cable every 2 s for a phone that is sharing its internet over USB.
+    /// Watches the cable every 5 s (backstop; lookNow fires immediately on USB changes) for a phone sharing its internet.
     public func start() {
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.tick() }
         tick()
     }
 
@@ -508,7 +508,40 @@ final class RndisSession {
         let t = Thread { [weak self] in self?.tunReadLoop() }
         t.name = "wired.tun"; t.qualityOfService = .userInitiated
         reader = t; t.start()
+        // Non-blocking upstream probe bound to the new utun interface so logs show immediately if the phone tether has no upstream.
+        // Note: RNDIS forwarding is currently IPv4-only; IPv6 packets on the tether are ignored until DHCPv6/SLAAC support lands.
+        let probeIf = ifname
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+            let ok = RndisSession.probeUpstream(ifname: probeIf, host: "1.1.1.1", port: 53, timeoutMs: 1500)
+            linkLog("wired internet: upstream probe \(ok ? "reachable" : "no answer (phone may have no mobile data)")")
+        }
         scheduleRenew()
+    }
+
+    private static func probeUpstream(ifname: String, host: String, port: UInt16, timeoutMs: Int32) -> Bool {
+        let idx = if_nametoindex(ifname)
+        guard idx != 0 else { return false }
+        let s = socket(AF_INET, SOCK_STREAM, 0)
+        guard s >= 0 else { return false }
+        defer { close(s) }
+        var ifIdx = Int32(idx)
+        setsockopt(s, IPPROTO_IP, IP_BOUND_IF, &ifIdx, socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(s, F_GETFL, 0)
+        _ = fcntl(s, F_SETFL, flags | O_NONBLOCK)
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        inet_pton(AF_INET, host, &addr.sin_addr)
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        if rc == 0 { return true }
+        guard errno == EINPROGRESS else { return false }
+        var pfd = pollfd(fd: s, events: Int16(POLLOUT), revents: 0)
+        guard poll(&pfd, 1, timeoutMs) > 0 else { return false }
+        var err: Int32 = 0; var len = socklen_t(MemoryLayout<Int32>.size)
+        return getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0
     }
 
     private func control(_ msg: [UInt8]) throws -> [UInt8] {
