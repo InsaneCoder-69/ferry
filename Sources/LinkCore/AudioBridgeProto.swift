@@ -1,13 +1,15 @@
 import Foundation
 
-/// Compact zero-dependency Audio Bridge wire protocol using 4-bit IMA-ADPCM (4:1 compression vs PCM16).
+/// Compact zero-dependency Audio Bridge wire protocol:
+/// - `codecImaAdpcm (1)`: 4-bit IMA-ADPCM (4:1 compression vs PCM16) for slow relay/direct links (`16 kHz` = `8 KB/s`).
+/// - `codecPcm16Mono (2)`: uncompressed signed 16-bit LE mono PCM (`48 kHz` = `96 KB/s`) for crystal-clear USB/Wi-Fi.
 /// Matches `android/src/io/github/ferry_mtp/ferry/AudioBridge.java` bit-for-bit (shared test vectors).
-/// At 16 kHz mono: 8 KB/s. Strictly bounded 20–60 ms jitter buffer keeps RAM near zero.
 public enum AudioBridgeProto {
     public static let version: UInt8 = 1
     public static let dirPhoneToMac: UInt8 = 1
     public static let dirMacToPhone: UInt8 = 2
     public static let codecImaAdpcm: UInt8 = 1
+    public static let codecPcm16Mono: UInt8 = 2
     public static let headerBytes = 12
 
     // Standard IMA-ADPCM step table (89 entries) and index adjustment table (16 entries).
@@ -32,14 +34,17 @@ public enum AudioBridgeProto {
 
     public struct Packet: Equatable, Sendable {
         public let direction: UInt8
+        public let codec: UInt8
         public let sampleRate: UInt16
         public let seq: UInt16
         public let predictor: Int16
         public let stepIndex: UInt8
         public let payload: Data
 
-        public init(direction: UInt8, sampleRate: UInt16, seq: UInt16, predictor: Int16, stepIndex: UInt8, payload: Data) {
+        public init(direction: UInt8, codec: UInt8 = AudioBridgeProto.codecImaAdpcm, sampleRate: UInt16, seq: UInt16,
+                    predictor: Int16, stepIndex: UInt8, payload: Data) {
             self.direction = direction
+            self.codec = codec
             self.sampleRate = sampleRate
             self.seq = seq
             self.predictor = predictor
@@ -51,7 +56,7 @@ public enum AudioBridgeProto {
             var d = Data(capacity: AudioBridgeProto.headerBytes + payload.count)
             d.append(AudioBridgeProto.version)
             d.append(direction)
-            d.append(AudioBridgeProto.codecImaAdpcm)
+            d.append(codec)
             d.append(stepIndex)
             d.append(UInt8(sampleRate >> 8)); d.append(UInt8(sampleRate & 0xFF))
             d.append(UInt8(seq >> 8)); d.append(UInt8(seq & 0xFF))
@@ -66,15 +71,64 @@ public enum AudioBridgeProto {
         public static func decode(_ data: Data) -> Packet? {
             guard data.count >= AudioBridgeProto.headerBytes else { return nil }
             let b = [UInt8](data)
-            guard b[0] == AudioBridgeProto.version, b[2] == AudioBridgeProto.codecImaAdpcm, b[3] <= 88 else { return nil }
+            let codec = b[2]
+            guard b[0] == AudioBridgeProto.version,
+                  (codec == AudioBridgeProto.codecImaAdpcm || codec == AudioBridgeProto.codecPcm16Mono),
+                  (codec == AudioBridgeProto.codecPcm16Mono || b[3] <= 88) else { return nil }
             let sr = UInt16(b[4]) << 8 | UInt16(b[5])
             let seq = UInt16(b[6]) << 8 | UInt16(b[7])
             let pred = Int16(bitPattern: UInt16(b[8]) << 8 | UInt16(b[9]))
             let len = Int(UInt16(b[10]) << 8 | UInt16(b[11]))
             guard AudioBridgeProto.headerBytes + len == b.count else { return nil }
-            return Packet(direction: b[1], sampleRate: sr, seq: seq, predictor: pred, stepIndex: b[3],
+            if codec == AudioBridgeProto.codecPcm16Mono && (len % 2 != 0) { return nil }
+            return Packet(direction: b[1], codec: codec, sampleRate: sr, seq: seq, predictor: pred, stepIndex: b[3],
                           payload: Data(b[AudioBridgeProto.headerBytes..<b.count]))
         }
+    }
+
+    /// Encodes mono 16-bit PCM samples as little-endian bytes (`codecPcm16Mono`).
+    public static func encodePcm16(_ samples: [Int16]) -> Data {
+        var out = Data(capacity: samples.count * 2)
+        for s in samples {
+            let u = UInt16(bitPattern: s)
+            out.append(UInt8(u & 0xFF))
+            out.append(UInt8(u >> 8))
+        }
+        return out
+    }
+
+    /// Decodes little-endian `codecPcm16Mono` bytes back into mono 16-bit PCM samples.
+    public static func decodePcm16(_ data: Data) -> [Int16] {
+        let count = data.count / 2
+        guard count > 0 else { return [] }
+        let b = [UInt8](data)
+        var out: [Int16] = []
+        out.reserveCapacity(count)
+        for i in 0..<count {
+            let u = UInt16(b[i * 2]) | (UInt16(b[i * 2 + 1]) << 8)
+            out.append(Int16(bitPattern: u))
+        }
+        return out
+    }
+
+    /// Computes normalized RMS amplitude (`0.0...1.0`) for UI level meters.
+    public static func rmsLevel(_ samples: [Int16]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        var sumSq: Double = 0
+        for s in samples {
+            let f = Double(s) / 32768.0
+            sumSq += f * f
+        }
+        let rms = sqrt(sumSq / Double(samples.count))
+        return Float(min(1.0, max(0.0, rms * 2.2)))
+    }
+
+    /// Auto-selects crystal-clear 48 kHz PCM16 on fast local transports (USB / Wi-Fi) and 16 kHz IMA-ADPCM elsewhere.
+    public static func preferredFormat(transportKind: String) -> (codec: UInt8, sampleRate: Int) {
+        if transportKind == "usb" || transportKind == "wifi" {
+            return (codecPcm16Mono, 48000)
+        }
+        return (codecImaAdpcm, 16000)
     }
 
     /// Encodes mono 16-bit PCM samples into 4-bit IMA-ADPCM nibbles (low nibble first).

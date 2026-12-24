@@ -17,11 +17,16 @@ enum V2ChunkID {
 /// Allocates zero windows, engines, caches, or buffers until a user opens or enables each feature.
 final class ContinuityV2State {
     var deviceRoles = DeviceRoles.Registry()
+    var peerIsTablet = false
+    /// Session-scoped app catalog (max 250 entries, ~20 KB text only; cleared on disconnect) so reopening
+    /// Android Apps or searching apps in Quick Search is instant (0 ms). Icons stay in a 32-item lazy LRU.
+    var cachedAppList: [AppStream.Entry] = []
     var appRegistry = AppStream.WindowRegistry()
     var appSlotToPkg: [UInt32: String] = [:]
     var appLauncher: AppLauncherWindowController?
     var appWindows: [String: AppMirrorWindowController] = [:]
     var quickSearch: QuickSearchWindowController?
+    var wifiQR: GuestWifiQRWindowController?
     var audioBridge: AudioBridgeMac?
     var sidecar: SidecarDisplay?
     var folderSync: FolderSyncRunner?
@@ -94,16 +99,28 @@ extension LinkController {
     func registerV2Peer(_ s: Session) {
         let id = s.peerId.isEmpty ? s.peerName : s.peerId
         let lower = s.peerName.lowercased()
-        let form: DeviceRoles.FormFactor = (lower.contains("tab") || lower.contains("pad")) ? .tablet : .phone
+        let form: DeviceRoles.FormFactor = (v2.peerIsTablet || lower.contains("tab") || lower.contains("pad")) ? .tablet : .phone
         v2.deviceRoles.connect(.init(id: id, name: s.peerName, formFactor: form,
                                      transportKind: s.transportKind, connectedAt: Date().timeIntervalSince1970))
+        startFolderSyncWatcherIfEnabled()
+    }
+
+    func updateV2PeerInfo(_ m: [String: Any]) {
+        if let tab = m["tablet"] as? Bool {
+            v2.peerIsTablet = tab
+            if let s = session { registerV2Peer(s) }
+        }
     }
 
     func tearDownV2OnDisconnect(peerId: String) {
         if !peerId.isEmpty { v2.deviceRoles.disconnect(id: peerId) }
+        v2.peerIsTablet = false
+        v2.cachedAppList.removeAll(keepingCapacity: false)
+        v2.folderSync?.stopWatcher()
         v2.audioBridge?.stop()
         v2.audioBridge = nil
         v2.sidecar?.stop()
+        v2.sidecar = nil
         v2.callMediaPause.reset()
         let wins = Array(v2.appWindows.values)
         v2.appWindows.removeAll(keepingCapacity: false)
@@ -112,6 +129,24 @@ extension LinkController {
         for w in wins { w.window?.close() }
         v2.appLauncher?.window?.close()
         v2.appLauncher = nil
+        hub.refresh()
+    }
+
+    func startFolderSyncWatcherIfEnabled() {
+        guard FolderSyncRunner.localFolderURL != nil, FolderSyncRunner.autoSyncEnabled else {
+            v2.folderSync?.stopWatcher()
+            return
+        }
+        let runner = v2.folderSync ?? FolderSyncRunner()
+        v2.folderSync = runner
+        runner.startWatcher(
+            fs: { [weak self] in guard let self, self.session != nil else { return nil }; return self.fs },
+            transportKind: { [weak self] in self?.session?.transportKind },
+            onStatus: { [weak self] msg in
+                self?.hub.note(msg)
+                linkLog("foldersync: \(msg)")
+            }
+        )
     }
 
     /// Routes reserved Continuity v2 binary chunks (`0x6F00_0000..<0x7000_0000`) off the file-transfer path.
@@ -136,8 +171,24 @@ extension LinkController {
     func handleV2Message(_ m: [String: Any]) -> Bool {
         switch m["t"] as? String {
         case "app_list":
-            linkLog("v2: app_list received count=\((m["items"] as? [[String: Any]])?.count ?? 0)")
-            v2.appLauncher?.gotList(m)
+            let rawItems = m["items"] as? [[String: Any]] ?? []
+            let entries: [AppStream.Entry] = rawItems.compactMap { o in
+                guard let pkg = o["pkg"] as? String, !pkg.isEmpty else { return nil }
+                let label = (o["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? pkg
+                return AppStream.Entry(package: pkg, label: label, activity: o["act"] as? String ?? "")
+            }
+            v2.cachedAppList = entries
+            linkLog("v2: app_list received count=\(entries.count)")
+            v2.appLauncher?.gotList(entries)
+            v2.quickSearch?.gotApps(entries)
+            return true
+        case "app_launch_result":
+            let ok = m["ok"] as? Bool ?? false
+            let pkg = m["pkg"] as? String ?? ""
+            linkLog("v2: app_launch ok=\(ok) pkg=\(pkg) reason=\(m["reason"] as? String ?? "")")
+            if !ok {
+                hub.note("Couldn't open \(pkg) on phone (\(m["reason"] as? String ?? "blocked"))")
+            }
             return true
         case "app_icon":
             v2.appLauncher?.gotIcon(m)
@@ -173,7 +224,7 @@ extension LinkController {
                     if why == "mic_permission" {
                         msg = "Allow Microphone access in Ferry on the phone to use Wireless Phone Mic."
                     } else if why == "needs_media_projection" {
-                        msg = "Phone audio capture requires an interactive MediaProjection screen-share prompt on the phone. Start Phone Screen or enable Wireless Phone Mic instead."
+                        msg = "Tap Cast on the phone's screen-share prompt to stream audio (or open Phone Screen first for zero extra prompt)."
                     } else {
                         msg = "Phone audio could not start (\(why.isEmpty ? "cancelled" : why))."
                     }
@@ -181,7 +232,13 @@ extension LinkController {
                     c.title = "Audio Bridge"
                     c.body = msg
                     center.add(UNNotificationRequest(identifier: "audio_v2", content: c, trigger: nil))
+                    hub.note(msg)
                 }
+                rebuildMenu()
+                hub.refresh()
+            } else if st == "running" {
+                rebuildMenu()
+                hub.refresh()
             }
             return true
         case "sketch_result":
@@ -197,7 +254,12 @@ extension LinkController {
             c.title = "Annotated Sketch Ready"
             c.body = "Copied back from \(phoneName). Press ⌘V to paste it anywhere."
             center.add(UNNotificationRequest(identifier: "sketch_v2", content: c, trigger: nil))
+            hub.note("Sketch copied — press ⌘V to paste.")
             linkLog("sketch: received annotated image (\(data.count) bytes)")
+            return true
+        case "sidecar_request":
+            linkLog("sidecar: requested by tablet")
+            startSidecar(forceNonTablet: true)
             return true
         case "sidecar_input":
             v2.sidecar?.handleInput(m)
@@ -206,6 +268,7 @@ extension LinkController {
             if (m["state"] as? String) == "closed" {
                 v2.sidecar?.stop()
                 v2.sidecar = nil
+                rebuildMenu()
             }
             return true
         default:
@@ -219,7 +282,6 @@ extension LinkController {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("ferry-notif-img", isDirectory: true)
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        // Prune oldest temp previews so disk stays bounded (≤ 20 files).
         if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]), files.count >= 20 {
             let sorted = files.sorted {
                 let d0 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -246,33 +308,45 @@ extension LinkController {
         let sub = NSMenu()
         let apps = NSMenuItem(title: "Android Apps…", action: on ? #selector(openAppLauncher) : nil, keyEquivalent: "")
         apps.target = self; sub.addItem(apps)
-        let qs = NSMenuItem(title: "Quick Search…", action: #selector(openQuickSearch), keyEquivalent: "")
+        let qs = NSMenuItem(title: "Quick Search…", action: #selector(openQuickSearch), keyEquivalent: "k")
+        qs.keyEquivalentModifierMask = .command
         qs.target = self; sub.addItem(qs)
-        let sk = NSMenuItem(title: "Annotate Screenshot on Phone…", action: on ? #selector(openSketchOnPhone) : nil, keyEquivalent: "")
+        let sk = NSMenuItem(title: "Capture & Annotate on Phone…", action: on ? #selector(openSketchOnPhone) : nil, keyEquivalent: "")
         sk.target = self; sub.addItem(sk)
+        let skClip = NSMenuItem(title: "Annotate Clipboard Image on Phone", action: on ? #selector(openSketchClipboard) : nil, keyEquivalent: "")
+        skClip.target = self; sub.addItem(skClip)
+        let skBlank = NSMenuItem(title: "Blank Sketch Canvas on Phone", action: on ? #selector(openSketchBlank) : nil, keyEquivalent: "")
+        skBlank.target = self; sub.addItem(skBlank)
         let qr = NSMenuItem(title: "Guest Wi-Fi QR Code…", action: #selector(showGuestWifiQR), keyEquivalent: "")
         qr.target = self; sub.addItem(qr)
         sub.addItem(.separator())
-        let sinkOn = v2.audioBridge?.running == true
-        let pa = NSMenuItem(title: sinkOn ? "Stop Phone Audio Bridge" : "Stream Phone Audio to Mac…",
+        let sinkOn = v2.audioBridge?.running == true && v2.audioBridge?.activeMode == "playback"
+        let pa = NSMenuItem(title: sinkOn ? "Stop Phone Audio" : "Stream Phone Audio to Mac (48 kHz)",
                             action: on ? #selector(togglePhoneAudioSink) : nil, keyEquivalent: "")
         pa.target = self; pa.state = sinkOn ? .on : .off; sub.addItem(pa)
-        let mic = NSMenuItem(title: "Stream Phone Mic to Mac…", action: on ? #selector(startPhoneMic) : nil, keyEquivalent: "")
-        mic.target = self; sub.addItem(mic)
+        let micOn = v2.audioBridge?.running == true && v2.audioBridge?.activeMode == "mic"
+        let mic = NSMenuItem(title: micOn ? "Stop Phone Mic" : "Stream Phone Mic to Mac (48 kHz)",
+                             action: on ? #selector(startPhoneMic) : nil, keyEquivalent: "")
+        mic.target = self; mic.state = micOn ? .on : .off; sub.addItem(mic)
         let cap = NSMenuItem(title: "Pause Mac Media on Call", action: #selector(toggleCallAutoPause), keyEquivalent: "")
         cap.target = self; cap.state = callAutoPauseEnabled ? .on : .off
         cap.toolTip = "Uses CoreAudio output state + Accessibility play/pause key; only resumes if Ferry paused playback."
         sub.addItem(cap)
-        let sc = NSMenuItem(title: (v2.sidecar?.status != nil && v2.sidecar?.status != .off) ? "Stop Tablet Sidecar" : "Start Tablet Sidecar (Opt-in)",
+        let sc = NSMenuItem(title: (v2.sidecar?.status != nil && v2.sidecar?.status != .off) ? "Stop Tablet Sidecar" : "Start Tablet Sidecar…",
                             action: on ? #selector(toggleSidecar) : nil, keyEquivalent: "")
         sc.target = self
         sc.state = { if case .active = v2.sidecar?.status { return .on }; return .off }()
         sc.toolTip = "Uses private CGVirtualDisplay + ScreenCaptureKit H.264 to extend this Mac to a paired Android tablet."
         sub.addItem(sc)
-        let fsc = NSMenuItem(title: "Sync Folder Now…", action: on ? #selector(runFolderSync) : nil, keyEquivalent: "")
+        sub.addItem(.separator())
+        let fsc = NSMenuItem(title: "Sync Folder Now", action: on ? #selector(runFolderSync) : nil, keyEquivalent: "")
         fsc.target = self; sub.addItem(fsc)
+        let fauto = NSMenuItem(title: "Auto-Sync Folder (Every 30 s on Wi-Fi/USB)", action: #selector(toggleFolderAutoSync), keyEquivalent: "")
+        fauto.target = self; fauto.state = FolderSyncRunner.autoSyncEnabled ? .on : .off; sub.addItem(fauto)
         let fpick = NSMenuItem(title: "Choose Sync Folder…", action: #selector(chooseFolderSync), keyEquivalent: "")
         fpick.target = self; sub.addItem(fpick)
+        let fopen = NSMenuItem(title: "Open Sync Folder", action: FolderSyncRunner.localFolderURL != nil ? #selector(openSyncFolder) : nil, keyEquivalent: "")
+        fopen.target = self; sub.addItem(fopen)
         let nr = NSMenuItem(title: "Notification Rules", action: nil, keyEquivalent: "")
         let nrMenu = NSMenu()
         let ao = NSMenuItem(title: "Allowlist Mode Only", action: #selector(toggleNotifAllowlist), keyEquivalent: "")
@@ -296,14 +370,32 @@ extension LinkController {
         if let existing = v2.appLauncher { existing.showWindow(nil); NSApp.activate(ignoringOtherApps: true); return }
         let ctrl = AppLauncherWindowController(
             phoneName: phoneName,
+            initialApps: v2.cachedAppList,
             send: { [weak self] msg in self?.session?.send(msg) },
-            onLaunch: { [weak self] entry in self?.openAppWindow(entry) },
+            onLaunch: { [weak self] entry, experimental in
+                guard let self else { return }
+                if experimental {
+                    self.openAppWindow(entry)
+                } else {
+                    self.launchAppOnPhoneScreen(entry)
+                }
+            },
             onClosed: { [weak self] in self?.v2.appLauncher = nil }
         )
         v2.appLauncher = ctrl
         ctrl.showWindow(nil)
-        ctrl.load()
+        ctrl.load() // Silent background refresh even when cached apps are shown instantly
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Launches the chosen Android app immediately via Ferry's Accessibility background exemption AND shows Phone Screen.
+    /// Zero black "Unavailable" VirtualDisplay window, zero extra permissions, zero Shizuku!
+    func launchAppOnPhoneScreen(_ entry: AppStream.Entry) {
+        guard let s = session else { return }
+        s.send(["t": "app_launch", "pkg": entry.package, "act": entry.activity])
+        linkLog("v2: app_launch requested pkg=\(entry.package)")
+        v2.appLauncher?.window?.close()
+        openMirror()
     }
 
     func openAppWindow(_ entry: AppStream.Entry) {
@@ -320,7 +412,7 @@ extension LinkController {
         let win = AppMirrorWindowController(
             entry: entry,
             send: { [weak self] msg in self?.session?.send(msg) },
-            onFallbackMirror: { [weak self] in self?.openMirror() },
+            onFallbackMirror: { [weak self] in self?.launchAppOnPhoneScreen(entry) },
             onClosed: { [weak self] pkg in
                 guard let self else { return }
                 self.v2.appWindows.removeValue(forKey: pkg)
@@ -335,109 +427,265 @@ extension LinkController {
     }
 
     @objc func openQuickSearch() {
-        if let existing = v2.quickSearch { existing.showWindow(nil); NSApp.activate(ignoringOtherApps: true); return }
-        let ctrl = QuickSearchWindowController(
-            queryProvider: { [weak self] q in
-                guard let self else { return [] }
-                let needle = q.lowercased()
-                var out: [QuickSearchWindowController.Result] = []
-                for e in self.clipHistory.entries where needle.isEmpty || e.text.lowercased().contains(needle) {
-                    out.append(.init(kind: "Clipboard", title: e.preview, detail: e.fromPhone ? "From phone" : "From Mac") {
-                        let pb = NSPasteboard.general
-                        pb.clearContents(); pb.setString(e.text, forType: .string)
-                        self.lastChange = pb.changeCount
-                    })
-                }
-                let actions: [(String, String, () -> Void)] = [
-                    ("Show Phone Screen", "Mirror phone display", { self.openMirror() }),
-                    ("Android Apps…", "Open floating app windows", { self.openAppLauncher() }),
-                    ("Messages…", "Read & reply to SMS/MMS", { self.openMessages() }),
-                    ("Recent Photos…", "Browse & drag recent photos", { self.openRecentPhotos() }),
-                    ("Phone Files…", "Browse files over link/USB", { self.openFiles() }),
-                    ("Ring Phone", "Play alarm on phone", { self.ring() }),
-                    ("Annotate Screenshot…", "Mark up on phone & paste back", { self.openSketchOnPhone() }),
-                ]
-                for (t, d, fn) in actions where needle.isEmpty || t.lowercased().contains(needle) || d.lowercased().contains(needle) {
-                    out.append(.init(kind: "Action", title: t, detail: d, action: fn))
-                }
-                return out
+        if let existing = v2.quickSearch {
+            existing.showWindow(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let handlers = QuickSearchWindowController.Handlers(
+            isConnected: { [weak self] in self?.session != nil },
+            clipEntries: { [weak self] in self?.clipHistory.entries ?? [] },
+            cachedApps: { [weak self] in self?.v2.cachedAppList ?? [] },
+            requestSources: { [weak self] in
+                guard let self, let s = self.session else { return }
+                if self.v2.cachedAppList.isEmpty { s.send(["t": "app_list"]) }
+                s.send(["t": "contacts_list"])
+                s.send(["t": "sms_threads", "n": 40])
             },
-            onClosed: { [weak self] in self?.v2.quickSearch = nil }
+            searchFiles: { [weak self] query, done in
+                guard let self, self.session != nil else { done([]); return }
+                let fsc = self.fs
+                let needle = query.lowercased()
+                DispatchQueue.global(qos: .utility).async {
+                    let items = (try? fsc.list("Download")) ?? []
+                    var hits: [QuickSearchWindowController.FileHit] = []
+                    for o in items {
+                        if (o["d"] as? Bool ?? o["dir"] as? Bool) == true { continue }
+                        guard let name = (o["n"] as? String) ?? (o["name"] as? String),
+                              !name.hasPrefix("."),
+                              name.lowercased().contains(needle) else { continue }
+                        let size = ((o["s"] as? NSNumber) ?? (o["size"] as? NSNumber))?.uint64Value ?? 0
+                        hits.append(.init(path: "Download/\(name)", name: name, size: size))
+                        if hits.count >= 12 { break }
+                    }
+                    done(hits)
+                }
+            },
+            copyClip: { [weak self] text in
+                guard let self else { return }
+                let pb = NSPasteboard.general
+                pb.clearContents(); pb.setString(text, forType: .string)
+                self.lastChange = pb.changeCount
+                if let s = self.session { self.lastSentHash = text.hashValue; s.send(["t": "clip", "text": text]) }
+                self.hub.note("Copied from Quick Search")
+            },
+            launchApp: { [weak self] entry in
+                self?.launchAppOnPhoneScreen(entry)
+            },
+            dialContact: { [weak self] num in
+                self?.session?.send(["t": "call_dial", "number": num])
+                self?.hub.note("Calling \(num) on phone…")
+            },
+            openThread: { [weak self] tid in
+                guard let self else { return }
+                self.openMessages()
+                self.messages?.selectThread(id: tid)
+            },
+            openFile: { [weak self] hit in
+                self?.pullFileToDownloads(hit)
+            },
+            actions: { [weak self] in
+                guard let self else { return [] }
+                return [
+                    ("iphone", "Show Phone Screen", "Mirror phone display", { self.openMirror() }),
+                    ("square.grid.2x2.fill", "Android Apps…", "Launch any app inside Phone Screen", { self.openAppLauncher() }),
+                    ("pencil.tip.crop.circle", "Capture & Annotate on Phone", "Drag a region to mark up", { self.openSketchOnPhone() }),
+                    ("qrcode", "Guest Wi-Fi QR…", "Share current Wi-Fi as a scannable QR", { self.showGuestWifiQR() }),
+                    ("waveform", "Phone Audio (48 kHz)", "Stream phone audio to Mac speakers", { self.togglePhoneAudioSink() }),
+                    ("arrow.triangle.2.circlepath.circle.fill", "Sync Folder Now", "Sync both ways with Download/FerrySync", { self.runFolderSync() }),
+                    ("bell.and.waves.left.and.right.fill", "Ring Phone", "Play alarm to find your phone", { self.ring() }),
+                ]
+            }
         )
+        let ctrl = QuickSearchWindowController(handlers: handlers) { [weak self] in
+            self?.v2.quickSearch = nil
+        }
         v2.quickSearch = ctrl
         ctrl.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    @objc func openSketchOnPhone() {
-        guard let s = session else { return }
-        // Use clipboard image if present; otherwise open a blank canvas on the phone.
-        var b64 = ""
-        if let img = NSImage(pasteboard: .general),
-           let tiff = img.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.7]),
-           jpeg.count <= 900 * 1024 {
-            b64 = jpeg.base64EncodedString()
+    private func pullFileToDownloads(_ hit: QuickSearchWindowController.FileHit) {
+        let fsc = fs
+        hub.note("Downloading \(hit.name)…")
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let fm = FileManager.default
+            let dl = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+            var dest = dl.appendingPathComponent(URL(fileURLWithPath: hit.name).lastPathComponent)
+            var n = 2
+            while fm.fileExists(atPath: dest.path) && n < 1000 {
+                let ns = dest.lastPathComponent as NSString
+                let base = ns.deletingPathExtension, ext = ns.pathExtension
+                dest = dl.appendingPathComponent(ext.isEmpty ? "\(base)-\(n)" : "\(base)-\(n).\(ext)")
+                n += 1
+            }
+            let bid = "qs-\(hit.name.hashValue)"
+            TransferBoard.shared.start(bid, name: hit.name, size: Int64(hit.size), toPhone: false)
+            do {
+                fm.createFile(atPath: dest.path, contents: nil)
+                let fh = try FileHandle(forWritingTo: dest)
+                defer { try? fh.close() }
+                var off: UInt64 = 0
+                while off < hit.size {
+                    let data = try fsc.read(hit.path, offset: off, length: min(UInt64(FolderSync.streamChunkBytes), hit.size - off))
+                    if data.isEmpty { break }
+                    try fh.write(contentsOf: data)
+                    off += UInt64(data.count)
+                    TransferBoard.shared.progress(bid, done: Int64(off))
+                }
+                TransferBoard.shared.end(bid, ok: true)
+                DispatchQueue.main.async {
+                    NSWorkspace.shared.activateFileViewerSelecting([dest])
+                    self?.hub.note("Saved \(dest.lastPathComponent) to Downloads")
+                }
+            } catch {
+                try? fm.removeItem(at: dest)
+                TransferBoard.shared.end(bid, ok: false)
+                DispatchQueue.main.async {
+                    self?.hub.note("Couldn't download \(hit.name): \(error.localizedDescription)")
+                }
+            }
         }
-        s.send(["t": "sketch_open", "mime": "image/jpeg", "data": b64])
-        linkLog("sketch: requested on phone (base=\(b64.count) b64 chars)")
+    }
+
+    /// Interactive macOS region capture → downscaled JPEG (`≤ 1280 px`, q=0.80) straight to the phone's Markup UI.
+    @objc func openSketchOnPhone() {
+        guard session != nil else { return }
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("ferry-sketch-\(UUID().uuidString).png")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            proc.arguments = ["-i", "-x", tmp.path]
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+            } catch {
+                DispatchQueue.main.async { self?.openSketchBlank() }
+                return
+            }
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            guard proc.terminationStatus == 0,
+                  FileManager.default.fileExists(atPath: tmp.path),
+                  let img = NSImage(contentsOf: tmp) else {
+                return // User pressed Esc — quiet cancel
+            }
+            self?.sendSketchImage(img, source: "capture")
+        }
+    }
+
+    @objc func openSketchClipboard() {
+        guard session != nil else { return }
+        guard let img = NSImage(pasteboard: .general) else {
+            hub.note("No image on clipboard — try Capture & Annotate instead.")
+            return
+        }
+        sendSketchImage(img, source: "clipboard")
+    }
+
+    @objc func openSketchBlank() {
+        guard let s = session else { return }
+        s.send(["t": "sketch_open", "mime": "image/jpeg", "data": ""])
+        linkLog("sketch: requested blank canvas on phone")
+    }
+
+    private func sendSketchImage(_ img: NSImage, source: String) {
+        let b64 = Self.encodeScaledJPEG(img, maxSide: 1280, quality: 0.80, maxBytes: 900 * 1024) ?? ""
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let s = self.session else { return }
+            s.send(["t": "sketch_open", "mime": "image/jpeg", "data": b64])
+            linkLog("sketch: requested on phone (source=\(source), base=\(b64.count) b64 chars)")
+            self.hub.note(b64.isEmpty ? "Opened blank sketch on phone." : "Sent \(source) to phone for markup.")
+        }
+    }
+
+    private static func encodeScaledJPEG(_ img: NSImage, maxSide: CGFloat, quality: CGFloat, maxBytes: Int) -> String? {
+        var sz = img.size
+        guard sz.width > 0, sz.height > 0 else { return nil }
+        let longest = max(sz.width, sz.height)
+        if longest > maxSide {
+            let scale = maxSide / longest
+            sz = NSSize(width: floor(sz.width * scale), height: floor(sz.height * scale))
+        }
+        let target = NSImage(size: sz)
+        target.lockFocus()
+        img.draw(in: NSRect(origin: .zero, size: sz), from: .zero, operation: .copy, fraction: 1)
+        target.unlockFocus()
+        guard let tiff = target.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        var q = quality
+        while q >= 0.35 {
+            if let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: q]), jpeg.count <= maxBytes {
+                return jpeg.base64EncodedString()
+            }
+            q -= 0.15
+        }
+        return nil
     }
 
     @objc func showGuestWifiQR() {
-        let a = NSAlert()
-        a.messageText = "Guest Wi-Fi QR Code"
-        a.informativeText = "Enter network details to generate a local scannable Wi-Fi QR code (nothing leaves this Mac)."
-        let stack = NSStackView()
-        stack.orientation = .vertical; stack.spacing = 6
-        let ssid = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24)); ssid.placeholderString = "Wi-Fi name (SSID)"
-        let pass = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24)); pass.placeholderString = "Password (blank for open)"
-        stack.addArrangedSubview(ssid); stack.addArrangedSubview(pass)
-        a.accessoryView = stack
-        a.addButton(withTitle: "Show QR"); a.addButton(withTitle: "Cancel")
+        if let existing = v2.wifiQR {
+            existing.showWindow(nil)
+            existing.loadCurrentWifi()
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let ctrl = GuestWifiQRWindowController(
+            isConnected: { [weak self] in self?.session != nil },
+            sendToPhone: { [weak self] msg in self?.session?.send(msg) },
+            onClosed: { [weak self] in self?.v2.wifiQR = nil }
+        )
+        v2.wifiQR = ctrl
+        ctrl.showWindow(nil)
+        ctrl.loadCurrentWifi()
         NSApp.activate(ignoringOtherApps: true)
-        guard a.runModal() == .alertFirstButtonReturn else { return }
-        let name = ssid.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let img = WifiShare.qrImage(ssid: name, password: pass.stringValue, size: 240) else { return }
-        let qa = NSAlert()
-        qa.messageText = name
-        qa.informativeText = "Scan with any Android or iPhone Camera to join."
-        let iv = NSImageView(frame: NSRect(x: 0, y: 0, width: 220, height: 220))
-        iv.image = img; iv.imageScaling = .scaleProportionallyUpOrDown
-        qa.accessoryView = iv
-        qa.addButton(withTitle: "Done")
-        qa.runModal()
     }
 
     @objc func togglePhoneAudioSink() {
         guard let s = session else { return }
-        if v2.audioBridge?.running == true {
-            s.send(["t": "audio_stop"])
-            v2.audioBridge?.stop()
-            v2.audioBridge = nil
-            rebuildMenu()
+        if v2.audioBridge?.running == true && v2.audioBridge?.activeMode == "playback" {
+            stopAudioBridge()
             return
         }
-        let ab = v2.audioBridge ?? AudioBridgeMac()
-        v2.audioBridge = ab
-        ab.start(sampleRate: 16000)
-        s.send(["t": "audio_start", "mode": "playback", "sr": 16000])
-        rebuildMenu()
+        startAudioBridge(mode: "playback", transportKind: s.transportKind)
     }
 
     @objc func startPhoneMic() {
         guard let s = session else { return }
-        let ab = v2.audioBridge ?? AudioBridgeMac()
-        v2.audioBridge = ab
-        ab.start(sampleRate: 16000)
-        s.send(["t": "audio_start", "mode": "mic", "sr": 16000])
+        if v2.audioBridge?.running == true && v2.audioBridge?.activeMode == "mic" {
+            stopAudioBridge()
+            return
+        }
+        startAudioBridge(mode: "mic", transportKind: s.transportKind)
         let loop = AudioBridgeMac.detectLoopbackDevice()
         let c = UNMutableNotificationContent()
         c.title = "Wireless Phone Mic"
-        c.body = loop.map { "Audio arriving on Mac (loopback detected: \($0))." }
-            ?? "Audio arriving on Mac speakers. Install free BlackHole to route it into Zoom/Meet."
+        c.body = loop.map { "48 kHz audio ready on Mac (loopback detected: \($0))." }
+            ?? "Audio arriving on Mac speakers. Install free BlackHole from Hub to route into Zoom/Meet."
         center.add(UNNotificationRequest(identifier: "audio_v2", content: c, trigger: nil))
+    }
+
+    private func startAudioBridge(mode: String, transportKind: String) {
+        guard let s = session else { return }
+        let fmt = AudioBridgeProto.preferredFormat(transportKind: transportKind)
+        let ab = v2.audioBridge ?? AudioBridgeMac()
+        v2.audioBridge = ab
+        ab.onLevel = { [weak self] level in
+            self?.hub.updateAudioLevel(level)
+        }
+        ab.start(sampleRate: Double(fmt.sampleRate), mode: mode, codec: fmt.codec)
+        s.send(["t": "audio_start", "mode": mode, "sr": fmt.sampleRate, "codec": Int(fmt.codec)])
         rebuildMenu()
+        hub.refresh()
+    }
+
+    @objc func stopAudioBridge() {
+        session?.send(["t": "audio_stop"])
+        v2.audioBridge?.stop()
+        v2.audioBridge = nil
+        rebuildMenu()
+        hub.refresh()
     }
 
     @objc func toggleCallAutoPause() {
@@ -447,22 +695,37 @@ extension LinkController {
     }
 
     @objc func toggleSidecar() {
-        guard let s = session else { return }
+        guard session != nil else { return }
         if case .active = v2.sidecar?.status {
-            v2.sidecar?.stop { [weak s] msg in s?.send(msg) }
+            v2.sidecar?.stop { [weak self] msg in self?.session?.send(msg) }
             v2.sidecar = nil
             rebuildMenu()
             return
+        }
+        startSidecar(forceNonTablet: false)
+    }
+
+    private func startSidecar(forceNonTablet: Bool) {
+        guard let s = session else { return }
+        if !forceNonTablet && !v2.peerIsTablet {
+            let a = NSAlert()
+            a.messageText = "Connect an Android Tablet for Sidecar"
+            a.informativeText = "\(phoneName) reported a phone-sized screen. Sidecar works best on tablets (≥ 600 dp). You can still try it on this device."
+            a.addButton(withTitle: "Not Now")
+            a.addButton(withTitle: "Start Anyway")
+            NSApp.activate(ignoringOtherApps: true)
+            guard a.runModal() == .alertSecondButtonReturn else { return }
         }
         SidecarDisplay.enabledByUser = true
         let sc = v2.sidecar ?? SidecarDisplay()
         v2.sidecar = sc
         let st = sc.start(width: 1280, height: 800,
                           send: { [weak s] msg in s?.send(msg) },
-                          sendFrame: { [weak s] flags, data in
+                          sendFrame: { [weak s] flags, data, done in
+                              guard let s else { done(); return }
                               var pkt = Data(capacity: 1 + data.count)
                               pkt.append(flags); pkt.append(data)
-                              s?.sendChunk(V2ChunkID.sidecarVideo, pkt) {}
+                              s.sendChunk(V2ChunkID.sidecarVideo, pkt, done: done)
                           })
         if case .unavailable(let reason) = st {
             v2.sidecar = nil
@@ -481,7 +744,25 @@ extension LinkController {
         v2.folderSync = runner
         if let u = runner.chooseFolder() {
             hub.note("Sync folder set: \(u.lastPathComponent)")
+            startFolderSyncWatcherIfEnabled()
+            hub.refresh()
         }
+    }
+
+    @objc func openSyncFolder() {
+        let runner = v2.folderSync ?? FolderSyncRunner()
+        v2.folderSync = runner
+        if !runner.openFolder() {
+            hub.note("Choose a sync folder first.")
+        }
+    }
+
+    @objc func toggleFolderAutoSync() {
+        FolderSyncRunner.autoSyncEnabled.toggle()
+        startFolderSyncWatcherIfEnabled()
+        linkLog("foldersync: auto-sync \(FolderSyncRunner.autoSyncEnabled ? "on" : "off")")
+        rebuildMenu()
+        hub.refresh()
     }
 
     @objc func runFolderSync() {
@@ -515,6 +796,9 @@ extension LinkController {
         } else if cmd == "applist" {
             session?.send(["t": "app_list"])
             linkLog("v2: requested app_list")
+        } else if cmd.hasPrefix("applaunch:") {
+            let pkg = String(cmd.dropFirst(10))
+            launchAppOnPhoneScreen(.init(package: pkg, label: pkg))
         } else if cmd.hasPrefix("appopen:") {
             let pkg = String(cmd.dropFirst(8))
             openAppWindow(.init(package: pkg, label: pkg))
@@ -524,21 +808,22 @@ extension LinkController {
             for w in wins { w.window?.close() }
             linkLog("v2: closed \(wins.count) app windows")
         } else if cmd == "sketch" {
-            session?.send(["t": "sketch_open", "mime": "image/jpeg", "data": ""])
-            linkLog("v2: requested blank sketch")
+            openSketchBlank()
         } else if cmd == "sidecarprobe" {
-            linkLog("v2: sidecar CGVirtualDisplay available=\(SidecarDisplay.isPrivateApiAvailable())")
+            linkLog("v2: sidecar CGVirtualDisplay available=\(SidecarDisplay.isPrivateApiAvailable()) peerIsTablet=\(v2.peerIsTablet)")
         } else if cmd == "qrtest" {
             let ok = WifiShare.qrImage(ssid: "FerryTestNet", password: "TestPassword123", size: 220) != nil
             linkLog("v2: qrImage ok=\(ok)")
         } else if cmd == "roles" {
-            linkLog("v2: roles count=\(v2.deviceRoles.count) list=\(v2.deviceRoles.all.map { "\($0.formFactor.rawValue):\($0.transportKind)" }.joined(separator: ","))")
+            linkLog("v2: roles count=\(v2.deviceRoles.count) tablet=\(v2.peerIsTablet) list=\(v2.deviceRoles.all.map { "\($0.formFactor.rawValue):\($0.transportKind)" }.joined(separator: ","))")
         } else if cmd == "notifrules" {
             linkLog("v2: notifRules count=\(v2.notifRules.rules.count) allowlistOnly=\(v2.notifRules.allowlistOnly)")
         } else if cmd == "audiostop" {
-            session?.send(["t": "audio_stop"])
-            v2.audioBridge?.stop(); v2.audioBridge = nil
+            stopAudioBridge()
             linkLog("v2: audio stop sent")
+        } else if cmd == "audioprobe" {
+            let fmt = AudioBridgeProto.preferredFormat(transportKind: session?.transportKind ?? "wifi")
+            linkLog("v2: audio preferred sr=\(fmt.sampleRate) codec=\(fmt.codec) running=\(v2.audioBridge?.running == true)")
         } else if cmd.hasPrefix("fssha:") {
             let rel = String(cmd.dropFirst(6))
             let fsc = fs

@@ -5,9 +5,17 @@ import LinkCore
 
 /// Lazy, bounded-memory Audio Bridge output on Mac (phone audio sink -> Mac speakers, plus loopback detection for
 /// routing Wireless Phone Mic into Zoom/Meet/Teams via BlackHole or a virtual audio driver at $0).
+/// Supports both crystal-clear 48 kHz PCM16 (`codec=2`, USB/Wi-Fi) and 16 kHz IMA-ADPCM (`codec=1`, relay/direct).
 /// Allocates zero AVAudioEngine buffers until started; explicitly stops and releases on disconnect/close.
 public final class AudioBridgeMac {
     public private(set) var running = false
+    public private(set) var activeSampleRate: Double = 48000
+    public private(set) var activeMode: String = "playback"
+    public private(set) var activeCodec: UInt8 = AudioBridgeProto.codecPcm16Mono
+    public private(set) var level: Float = 0
+    public var onLevel: ((Float) -> Void)?
+    private var lastLevelPush: CFAbsoluteTime = 0
+
     public var volume: Float = 1.0 {
         didSet {
             lock.lock(); let p = player; let m = muted; let v = max(0, min(1, volume)); lock.unlock()
@@ -22,8 +30,9 @@ public final class AudioBridgeMac {
     }
 
     /// Strict cap on in-flight AVAudioPCMBuffer instances (~80 ms at 20 ms/packet) so clock drift or paused output
-    /// can never cause unbounded RAM growth.
+    /// can never cause unbounded RAM growth (at 48 kHz float32, 4 × 960 samples ≈ 15 KB).
     public static let maxPendingBuffers = 4
+    public static let blackHoleURL = URL(string: "https://github.com/ExistentialAudio/BlackHole")!
 
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
@@ -69,13 +78,21 @@ public final class AudioBridgeMac {
         return nil
     }
 
-    public func start(sampleRate: Double = 16000) {
+    public func start(sampleRate: Double = 48000, mode: String = "playback", codec: UInt8 = AudioBridgeProto.codecPcm16Mono) {
         lock.lock()
-        defer { lock.unlock() }
-        guard !running else { return }
-        let sr = (sampleRate == 16000 || sampleRate == 24000 || sampleRate == 48000) ? sampleRate : 16000
-        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sr, channels: 1, interleaved: false)
-        guard let fmt else { return }
+        let sr = (sampleRate == 16000 || sampleRate == 24000 || sampleRate == 48000) ? sampleRate : 48000
+        if running && activeSampleRate == sr {
+            activeMode = mode
+            activeCodec = codec
+            lock.unlock()
+            return
+        }
+        let oldEng = engine, oldNode = player
+        engine = nil; player = nil; format = nil; pendingBuffers = 0; running = false
+        lock.unlock()
+        oldNode?.stop(); oldEng?.stop()
+
+        guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sr, channels: 1, interleaved: false) else { return }
         let eng = AVAudioEngine()
         let node = AVAudioPlayerNode()
         eng.attach(node)
@@ -84,13 +101,19 @@ public final class AudioBridgeMac {
             try eng.start()
             node.volume = muted ? 0 : max(0, min(1, volume))
             node.play()
+            lock.lock()
             engine = eng
             player = node
             format = fmt
+            activeSampleRate = sr
+            activeMode = mode
+            activeCodec = codec
             pendingBuffers = 0
             droppedBuffers = 0
+            level = 0
             running = true
-            linkLog("audio: Mac speaker sink started at \(Int(sr)) Hz")
+            lock.unlock()
+            linkLog("audio: Mac speaker sink started at \(Int(sr)) Hz (codec=\(codec), mode=\(mode))")
         } catch {
             linkLog("audio: Mac speaker sink failed (\(error.localizedDescription))")
         }
@@ -98,6 +121,10 @@ public final class AudioBridgeMac {
 
     public func receivePacket(_ packetBytes: Data) {
         guard let pkt = AudioBridgeProto.Packet.decode(packetBytes) else { return }
+        let pktSr = Double(pkt.sampleRate)
+        if running && (pktSr == 16000 || pktSr == 24000 || pktSr == 48000) && pktSr != activeSampleRate {
+            start(sampleRate: pktSr, mode: activeMode, codec: pkt.codec)
+        }
         lock.lock()
         guard running, let player, let fmt = format else { lock.unlock(); return }
         if pendingBuffers >= Self.maxPendingBuffers {
@@ -106,10 +133,20 @@ public final class AudioBridgeMac {
             return
         }
         pendingBuffers += 1
+        let levelCb = onLevel
+        let prevLevel = level
+        let now = CFAbsoluteTimeGetCurrent()
+        let shouldPushLevel = (now - lastLevelPush) >= 0.065
+        if shouldPushLevel { lastLevelPush = now }
         lock.unlock()
 
-        var st = AudioBridgeProto.State(predictor: Int32(pkt.predictor), index: Int(pkt.stepIndex))
-        let out = AudioBridgeProto.decodeAdpcm(pkt.payload, sampleCount: pkt.payload.count * 2, state: &st)
+        let out: [Int16]
+        if pkt.codec == AudioBridgeProto.codecPcm16Mono {
+            out = AudioBridgeProto.decodePcm16(pkt.payload)
+        } else {
+            var st = AudioBridgeProto.State(predictor: Int32(pkt.predictor), index: Int(pkt.stepIndex))
+            out = AudioBridgeProto.decodeAdpcm(pkt.payload, sampleCount: pkt.payload.count * 2, state: &st)
+        }
         guard !out.isEmpty, let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(out.count)),
               let ch = buf.floatChannelData?[0] else {
             lock.lock(); pendingBuffers = max(0, pendingBuffers - 1); lock.unlock()
@@ -117,6 +154,14 @@ public final class AudioBridgeMac {
         }
         buf.frameLength = AVAudioFrameCount(out.count)
         for i in 0..<out.count { ch[i] = Float(out[i]) / 32768.0 }
+
+        let rms = AudioBridgeProto.rmsLevel(out)
+        let smooth = max(rms, prevLevel * 0.72)
+        lock.lock(); level = smooth; activeCodec = pkt.codec; lock.unlock()
+        if shouldPushLevel, let levelCb {
+            DispatchQueue.main.async { levelCb(smooth) }
+        }
+
         player.scheduleBuffer(buf) { [weak self] in
             guard let self else { return }
             self.lock.lock()
@@ -130,10 +175,13 @@ public final class AudioBridgeMac {
         let eng = engine, node = player
         engine = nil; player = nil; format = nil
         pendingBuffers = 0
+        level = 0
         running = false
+        let levelCb = onLevel
         lock.unlock()
         node?.stop()
         eng?.stop()
+        if let levelCb { DispatchQueue.main.async { levelCb(0) } }
         linkLog("audio: Mac speaker sink stopped")
     }
 }

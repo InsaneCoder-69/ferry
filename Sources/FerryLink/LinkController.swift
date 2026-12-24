@@ -1453,6 +1453,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             mirror?.airControl = phoneInput
             mirror?.phoneAppOld = phoneAppOld
+            updateV2PeerInfo(m)
             if let c = m["companion"] as? String {
                 linkLog("phone: companion association \(c)")
                 if c == "on" { refreshMacBeacon(allowPrompt: true) }   // Bluetooth was allowed when it was made
@@ -1846,7 +1847,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if let first = items.first?["thread"] { session?.send(["t": "sms_messages", "thread": first, "n": 80]) } else { smsCheck = false }
             }
             messages?.gotThreads(m)
-        case "contacts": contacts?.got(m)
+            v2.quickSearch?.gotThreads(m)
+        case "contacts":
+            contacts?.got(m)
+            v2.quickSearch?.gotContacts(m)
         case "contact_avatar": contacts?.gotAvatar(m)
         case "mms_part": messages?.gotMmsPart(m)
         case "sms_messages":
@@ -3703,6 +3707,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Turns the phone's Do Not Disturb on or off (menu, or ferry://focus/on|off from a macOS Focus automation in Shortcuts).
     func setPhoneFocus(_ on: Bool) {
         guard let s = session else { return linkLog("focus: phone not connected") }
+        // Record lastMacFocus here too so syncFocusTimer doesn't resend the same state 5 s later.
+        lastMacFocus = on
         s.send(["t": "focus_set", "on": on])
         linkLog("focus: asked the phone to turn Do Not Disturb \(on ? "on" : "off")")
     }

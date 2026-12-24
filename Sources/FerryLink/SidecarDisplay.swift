@@ -33,7 +33,7 @@ public final class SidecarDisplay: NSObject, SCStreamOutput, SCStreamDelegate {
     private var displayHeight: Int = 0
     private var stream: SCStream?
     private var encoder: VTCompressionSession?
-    private var onFrame: ((UInt8, Data) -> Void)?
+    private var onFrame: ((UInt8, Data, @escaping () -> Void) -> Void)?
     private var frameQueue = AppStream.BoundedFrameQueue<Data>(capacity: 2)
     private let encQueue = DispatchQueue(label: "ferry.sidecar.enc", qos: .userInteractive)
     private var inFlight = false
@@ -127,7 +127,7 @@ public final class SidecarDisplay: NSObject, SCStreamOutput, SCStreamDelegate {
     @discardableResult
     public func start(width: Int = 1280, height: Int = 800,
                       send: @escaping ([String: Any]) -> Void,
-                      sendFrame: @escaping (UInt8, Data) -> Void) -> Status {
+                      sendFrame: @escaping (UInt8, Data, @escaping () -> Void) -> Void) -> Status {
         guard Self.enabledByUser else {
             status = .unavailable("Sidecar is off by default. Enable it in Continuity settings first.")
             return status
@@ -151,7 +151,7 @@ public final class SidecarDisplay: NSObject, SCStreamOutput, SCStreamDelegate {
         status = .active(displayID: id, width: w, height: h)
         send(["t": "sidecar_open", "w": w, "h": h])
         setupEncoder(width: Int32(w), height: Int32(h))
-        startCapture(displayID: id, width: w, height: h)
+        startCapture(displayID: id, width: w, height: h, attemptsLeft: 5)
         linkLog("sidecar: active display=\(id) \(w)x\(h)")
         return status
     }
@@ -180,13 +180,21 @@ public final class SidecarDisplay: NSObject, SCStreamOutput, SCStreamDelegate {
         encoder = session
     }
 
-    private func startCapture(displayID: CGDirectDisplayID, width: Int, height: Int) {
+    private func startCapture(displayID: CGDirectDisplayID, width: Int, height: Int, attemptsLeft: Int) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, err in
             guard let self else { return }
-            guard err == nil, let disp = content?.displays.first(where: { $0.displayID == displayID }) else {
-                linkLog("sidecar: ScreenCaptureKit could not find virtual display \(displayID) (grant Screen Recording permission if prompted)")
+            guard case .active(let curID, _, _) = self.status, curID == displayID else { return }
+            if err != nil || content?.displays.first(where: { $0.displayID == displayID }) == nil {
+                if attemptsLeft > 1 {
+                    self.encQueue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.startCapture(displayID: displayID, width: width, height: height, attemptsLeft: attemptsLeft - 1)
+                    }
+                    return
+                }
+                linkLog("sidecar: ScreenCaptureKit could not find virtual display \(displayID) after retries (grant Screen Recording permission if prompted)")
                 return
             }
+            guard let disp = content?.displays.first(where: { $0.displayID == displayID }) else { return }
             let filter = SCContentFilter(display: disp, excludingWindows: [])
             let cfg = SCStreamConfiguration()
             cfg.width = width
@@ -281,12 +289,17 @@ public final class SidecarDisplay: NSObject, SCStreamOutput, SCStreamDelegate {
         let flags = next[next.startIndex]
         let payload = Data(next[(next.startIndex + 1)...])
         lock.unlock()
-        cb(flags, payload)
-        lock.lock()
-        let more = frameQueue.count > 0
-        if !more { inFlight = false }
-        lock.unlock()
-        if more { encQueue.async { [weak self] in self?.drainNext() } }
+        // Real completion-based backpressure: only pop the next queued frame once the transport finishes sending this one.
+        var finished = false
+        let doneLock = NSLock()
+        cb(flags, payload) { [weak self] in
+            doneLock.lock()
+            let first = !finished
+            finished = true
+            doneLock.unlock()
+            guard first, let self else { return }
+            self.encQueue.async { [weak self] in self?.drainNext() }
+        }
     }
 
     /// Maps normalized touch/stylus coordinates (`0...1`) from the tablet back into the virtual display bounds.

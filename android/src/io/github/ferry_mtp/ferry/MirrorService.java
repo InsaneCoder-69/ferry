@@ -74,6 +74,17 @@ public class MirrorService extends Service {
     private boolean stopping, paused;
     /** Sharing a live picture right now (not paused or stopping). */
     static boolean streaming() { MirrorService m = instance; return m != null && !m.paused && !m.stopping && m.projection != null; }
+    /** Exposes the active MediaProjection to AudioCaptureService so Phone Audio reuses it with ZERO second prompt. */
+    static MediaProjection activeProjection() {
+        MirrorService m = instance;
+        return (m != null && !m.stopping && m.projection != null) ? m.projection : null;
+    }
+    /** Brings brightness back right away when Sketch/Markup opens during a dimmed Phone Screen session. */
+    static void restoreBrightnessForSketch(android.content.Context c) {
+        MirrorService m = instance;
+        if (m != null) m.userHere = true;
+        restoreBrightness(c);
+    }
     private android.os.PowerManager.WakeLock wake;
     /** Wi-Fi power saving off while the Mac shows the phone: it adds tens of ms (and jitter) to every frame and touch. */
     private android.net.wifi.WifiManager.WifiLock wifi;
@@ -628,6 +639,7 @@ public class MirrorService extends Service {
 
     @Override public void onDestroy() {
         stopping = true;
+        AudioCaptureService.stopIfReusingProjection();
         instance = null;
         releaseScreen();
         getSystemService(DisplayManager.class).unregisterDisplayListener(rotation);

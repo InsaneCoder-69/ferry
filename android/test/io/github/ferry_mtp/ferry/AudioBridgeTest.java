@@ -15,6 +15,15 @@ public class AudioBridgeTest {
         short[] out = AudioBridge.decodeAdpcm(adpcm, vec.length, dec);
         check(out.length == vec.length, "decoded length matches");
 
+        byte[] pcmBytes = AudioBridge.encodePcm16(vec);
+        check(pcmBytes.length == vec.length * 2, "pcm16 2 bytes per sample");
+        byte[] pcmPkt = AudioBridge.packPacket(AudioBridge.DIR_PHONE_TO_MAC, AudioBridge.CODEC_PCM16_MONO, 48000, 9, 0, 0, pcmBytes);
+        check(pcmPkt[2] == AudioBridge.CODEC_PCM16_MONO && pcmPkt.length == AudioBridge.HEADER_BYTES + pcmBytes.length, "pcm16 packet header valid");
+        short[] pcmBack = AudioBridge.decodePcm16(pcmBytes);
+        boolean exact = pcmBack.length == vec.length;
+        for (int i = 0; exact && i < vec.length; i++) if (pcmBack[i] != vec[i]) exact = false;
+        check(exact, "pcm16 lossless round-trip");
+
         AudioBridge.JitterBuffer jb = new AudioBridge.JitterBuffer(16000, 60);
         short[] overflow = new short[jb.maxSamples + 200];
         jb.push(overflow);

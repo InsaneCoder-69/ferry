@@ -1011,9 +1011,10 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     void sendInfo() {
+        boolean isTablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
         send(json("info").put2("model", Build.MANUFACTURER + " " + Build.MODEL).put2("android", Build.VERSION.RELEASE)
                 .put2("input", FerryInput.on()).put2("inputPaused", FerryInput.pausedForPayment(this)).put2("inputSwitched", FerryInput.switchedOn(this)).put2("userFiles", userPickedFiles && usbMtp).put2("files", FsServer.allowed()).put2("ver", appVersion())
-                .put2("companion", Companion.state(this)).put2("direct", directOn(this) ? 1 : null));      // P3.5: offers welcome
+                .put2("companion", Companion.state(this)).put2("tablet", isTablet).put2("direct", directOn(this) ? 1 : null));      // P3.5: offers welcome
     }
 
     /** Far apart on the relay and something says the Mac may be near (Wi-Fi change, wake, Bluetooth): try nearby once
@@ -1782,6 +1783,43 @@ public class LinkService extends Service implements Link.Listener {
             case "contact_avatar": { long cid = m.optLong("cid", 0); if (cid > 0) laneWorker.execute(() -> send(json("contact_avatar").put2("cid", cid).put2("png", Contacts.avatarBase64(this, cid)))); break; }
             case "mms_part": { long pid = m.optLong("partId", 0); boolean thumb = m.optBoolean("thumb", true); smsWork.execute(() -> SmsThreads.sendMmsPart(this, pid, thumb)); break; }
             case "app_icon": { String pkg = m.optString("pkg", ""); if (!pkg.isEmpty()) laneWorker.execute(() -> send(json("app_icon").put2("pkg", pkg).put2("png", AppCatalog.iconBase64(this, pkg)))); break; }
+            case "app_launch": {
+                String pkg = m.optString("pkg", ""), act = m.optString("act", "");
+                if (pkg.isEmpty()) break;
+                main.post(() -> {
+                    try {
+                        Intent li = null;
+                        if (!act.isEmpty()) {
+                            Intent cand = new Intent(Intent.ACTION_MAIN)
+                                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                                    .setComponent(new android.content.ComponentName(pkg, act));
+                            if (getPackageManager().resolveActivity(cand, 0) != null) li = cand;
+                        }
+                        if (li == null) li = getPackageManager().getLaunchIntentForPackage(pkg);
+                        if (li == null) {
+                            send(json("app_launch_result").put2("ok", false).put2("pkg", pkg).put2("reason", "not_found"));
+                            return;
+                        }
+                        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                        openFromBackground(li, 0);
+                        send(json("app_launch_result").put2("ok", true).put2("pkg", pkg));
+                        FerryInput.log("app_launch: opened " + pkg);
+                    } catch (Throwable err) {
+                        send(json("app_launch_result").put2("ok", false).put2("pkg", pkg).put2("reason", err.getClass().getSimpleName()));
+                    }
+                });
+                break;
+            }
+            case "wifi_qr_show": {
+                String ssid = m.optString("ssid", ""), pass = m.optString("pass", ""), sec = m.optString("sec", "wpa2");
+                if (ssid.isEmpty()) break;
+                Intent qi = new Intent(this, MainActivity.class)
+                        .setAction(MainActivity.ACTION_SHOW_WIFI_QR)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("ssid", ssid).putExtra("pass", pass).putExtra("sec", sec);
+                main.post(() -> openFromBackground(qi, 111));
+                break;
+            }
             case "app_open": {
                 String pkg = m.optString("pkg", ""), act = m.optString("act", "");
                 int w = m.optInt("w", 720), h = m.optInt("h", 1280), dpi = m.optInt("dpi", 280);
@@ -1823,11 +1861,27 @@ public class LinkService extends Service implements Link.Listener {
             }
             case "audio_start": {
                 String mode = m.optString("mode", "mic");
-                int sr = m.optInt("sr", 16000);
+                int sr = m.optInt("sr", 48000);
+                int codec = m.optInt("codec", AudioBridge.CODEC_PCM16_MONO);
+                boolean playback = "playback".equals(mode);
+                if (playback && MirrorService.activeProjection() != null) {
+                    // Reuse Phone Screen's live MediaProjection directly — ZERO second consent prompt!
+                    Intent si = new Intent(this, AudioCaptureService.class)
+                            .putExtra(AudioCaptureService.EXTRA_MODE, "playback")
+                            .putExtra(AudioCaptureService.EXTRA_SR, sr)
+                            .putExtra(AudioCaptureService.EXTRA_CODEC, codec)
+                            .putExtra(AudioCaptureService.EXTRA_REUSE_PROJECTION, true);
+                    main.post(() -> {
+                        try { startForegroundService(si); }
+                        catch (Throwable err) { send(json("audio_state").put2("state", "error").put2("mode", "playback").put2("reason", err.getClass().getSimpleName())); }
+                    });
+                    break;
+                }
                 Intent ai = new Intent(this, AudioCaptureActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        .putExtra(AudioCaptureActivity.EXTRA_MODE, "playback".equals(mode) ? "playback" : "mic")
-                        .putExtra(AudioCaptureActivity.EXTRA_SR, sr);
+                        .putExtra(AudioCaptureActivity.EXTRA_MODE, playback ? "playback" : "mic")
+                        .putExtra(AudioCaptureActivity.EXTRA_SR, sr)
+                        .putExtra(AudioCaptureService.EXTRA_CODEC, codec);
                 main.post(() -> openFromBackground(ai, 109));
                 break;
             }

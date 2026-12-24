@@ -139,6 +139,13 @@ final class HubWindowController: NSWindowController {
     private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch(), ucSwitch = NSSwitch(), dndSwitch = NSSwitch()
     private let otpSwitch = NSSwitch(), focusSyncSwitch = NSSwitch(), callPauseSwitch = NSSwitch()
     private var audioTile: HubTile?
+    private let audioStrip = NSStackView()
+    private let audioStripTitle = NSTextField(labelWithString: "")
+    private let audioMeter = NSProgressIndicator()
+    private let audioVolume = NSSlider()
+    private let audioMuteBtn = NSButton(title: "Mute", target: nil, action: nil)
+    private let audioBlackHoleBtn = NSButton(title: "Get BlackHole", target: nil, action: nil)
+    private let audioStopBtn = NSButton(title: "Stop", target: nil, action: nil)
     private let needsBox = NSStackView()
     private let setupBox = NSStackView()
     private let lockDetail = NSTextField(labelWithString: "")
@@ -204,9 +211,9 @@ final class HubWindowController: NSWindowController {
             { let t = tile("Phone Audio", "Stream phone audio to this Mac", "waveform", .systemPurple, #selector(LinkController.togglePhoneAudioSink), phone: true)
               audioTile = t; return t }()])
         let continuityRow = section("Continuity", [
-            tile("Android Apps", "Browse & launch phone apps", "square.grid.2x2.fill", .systemIndigo, #selector(LinkController.openAppLauncher), phone: true),
-            tile("Quick Search", "Search recent clips & actions", "magnifyingglass", .systemTeal, #selector(LinkController.openQuickSearch), phone: false),
-            tile("Sketch", "Mark up on phone & paste back", "pencil.tip.crop.circle", .systemPink, #selector(LinkController.openSketchOnPhone), phone: true),
+            tile("Android Apps", "Launch apps on Phone Screen", "square.grid.2x2.fill", .systemIndigo, #selector(LinkController.openAppLauncher), phone: true),
+            tile("Quick Search", "Search apps, contacts & files", "magnifyingglass", .systemTeal, #selector(LinkController.openQuickSearch), phone: false),
+            tile("Sketch", "Capture & mark up on phone", "pencil.tip.crop.circle", .systemPink, #selector(LinkController.openSketchOnPhone), phone: true),
             tile("Folder Sync", "Sync a folder both ways", "arrow.triangle.2.circlepath.circle.fill", .systemCyan, #selector(LinkController.runFolderSync), phone: true)])
         // "Share This Mac's Wi-Fi with Phone" stays in the menu only: reading a Wi-Fi password needs the Mac's administrator
         // password, and the phone is nearly always on this Wi-Fi already (Ferry links over it).
@@ -242,9 +249,10 @@ final class HubWindowController: NSWindowController {
         loginButton.setButtonType(.switch)
         let settings = section("More", [
             NSStackView(views: [
-                more("Choose Sync Folder…", "Pick a local folder to sync with Download/FerrySync on your phone", #selector(LinkController.chooseFolderSync)),
-                more("Phone Mic…", "Use your phone's microphone over the encrypted link (BlackHole optional)", #selector(LinkController.startPhoneMic)),
-                more("Tablet Sidecar", "Extend this Mac's screen onto a paired Android tablet (opt-in)", #selector(LinkController.toggleSidecar))
+                more("Choose Sync Folder…", "Pick a local folder to sync recursively with Download/FerrySync on your phone", #selector(LinkController.chooseFolderSync)),
+                more("Open Sync Folder", "Reveal your synced Mac folder in Finder", #selector(LinkController.openSyncFolder)),
+                more("Phone Mic…", "Use your phone's mic at 48 kHz over the encrypted link (BlackHole optional)", #selector(LinkController.startPhoneMic)),
+                more("Tablet Sidecar", "Extend this Mac's screen onto a paired Android tablet", #selector(LinkController.toggleSidecar))
             ]),
             NSStackView(views: [
                 more("Far-Apart Relay…", "Where the phone and this Mac meet when they're far apart", #selector(LinkController.askRelay)),
@@ -304,7 +312,29 @@ final class HubWindowController: NSWindowController {
         setupBox.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         setupBox.wantsLayer = true; setupBox.layer?.cornerRadius = 10
         setupBox.isHidden = true
-        let stack = NSStackView(views: [top, setupBox, needsBox, transferRow, see, send, continuityRow, phoneRow, netRow, auto, recent, settings, hint])
+
+        // Live Audio Bridge strip (hidden unless Phone Audio or Phone Mic is active — zero idle clutter).
+        audioStripTitle.font = .systemFont(ofSize: 12, weight: .semibold)
+        audioMeter.isIndeterminate = false; audioMeter.minValue = 0; audioMeter.maxValue = 1; audioMeter.controlSize = .small
+        audioMeter.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        audioVolume.minValue = 0; audioVolume.maxValue = 1; audioVolume.doubleValue = 1.0; audioVolume.controlSize = .small
+        audioVolume.widthAnchor.constraint(equalToConstant: 100).isActive = true
+        audioVolume.target = self; audioVolume.action = #selector(audioVolumeChanged(_:))
+        audioMuteBtn.bezelStyle = .rounded; audioMuteBtn.controlSize = .small
+        audioMuteBtn.target = self; audioMuteBtn.action = #selector(audioMuteClicked)
+        audioBlackHoleBtn.bezelStyle = .rounded; audioBlackHoleBtn.controlSize = .small
+        audioBlackHoleBtn.target = self; audioBlackHoleBtn.action = #selector(openBlackHoleURL)
+        audioStopBtn.bezelStyle = .rounded; audioStopBtn.controlSize = .small
+        audioStopBtn.target = link; audioStopBtn.action = #selector(LinkController.stopAudioBridge)
+        audioStrip.orientation = .horizontal; audioStrip.alignment = .centerY; audioStrip.spacing = 8
+        audioStrip.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        audioStrip.wantsLayer = true; audioStrip.layer?.cornerRadius = 10
+        [audioStripTitle, audioMeter, audioVolume, audioMuteBtn, audioBlackHoleBtn, audioStopBtn].forEach {
+            audioStrip.addArrangedSubview($0)
+        }
+        audioStrip.isHidden = true
+
+        let stack = NSStackView(views: [top, setupBox, needsBox, audioStrip, transferRow, see, send, continuityRow, phoneRow, netRow, auto, recent, settings, hint])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 38, left: 22, bottom: 18, right: 22)
         // Nothing in the window may be squeezed: when a row appears or the Recent list grows, the window grows instead.
@@ -461,8 +491,22 @@ final class HubWindowController: NSWindowController {
         otpSwitch.state = link.autoCopyOtp ? .on : .off
         focusSyncSwitch.state = link.autoSyncFocus ? .on : .off
         callPauseSwitch.state = link.callAutoPauseEnabled ? .on : .off
-        let audioOn = link.v2.audioBridge?.running == true
-        audioTile?.show(detail: audioOn ? "Streaming audio · click to stop" : "Stream phone audio to this Mac", on: audioOn)
+        let ab = link.v2.audioBridge
+        let audioOn = ab?.running == true
+        let audioBadge = audioOn ? "\(Int(ab?.activeSampleRate ?? 48000) / 1000) kHz \(ab?.activeCodec == AudioBridgeProto.codecPcm16Mono ? "Hi-Fi" : "ADPCM")" : ""
+        audioTile?.show(detail: audioOn ? "\(audioBadge) · click to stop" : "Stream phone audio to this Mac", on: audioOn)
+        let wasHidden = audioStrip.isHidden
+        audioStrip.isHidden = !audioOn
+        if audioOn, let ab {
+            (window?.contentView?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+                audioStrip.layer?.backgroundColor = NSColor.systemPurple.withAlphaComponent(0.14).cgColor
+            }
+            audioStripTitle.stringValue = (ab.activeMode == "mic" ? "Phone Mic" : "Phone Audio") + " · " + audioBadge
+            audioVolume.doubleValue = Double(ab.volume)
+            audioMuteBtn.title = ab.muted ? "Unmute" : "Mute"
+            audioBlackHoleBtn.isHidden = !(ab.activeMode == "mic" && AudioBridgeMac.detectLoopbackDevice() == nil)
+        }
+        if wasHidden != audioStrip.isHidden { fitWindow() }
         refreshWired()
         // P5.1: the Mac's own setup, one ordered list with a tick per step; hidden once every needed step is done.
         link.readMacNotifications()
@@ -534,6 +578,25 @@ final class HubWindowController: NSWindowController {
             activityStack.addArrangedSubview(l)
         }
         fitWindow()
+    }
+
+    func updateAudioLevel(_ level: Float) {
+        guard !audioStrip.isHidden else { return }
+        audioMeter.doubleValue = Double(level)
+    }
+
+    @objc private func audioVolumeChanged(_ sender: NSSlider) {
+        link?.v2.audioBridge?.volume = Float(sender.doubleValue)
+    }
+
+    @objc private func audioMuteClicked() {
+        guard let ab = link?.v2.audioBridge else { return }
+        ab.muted.toggle()
+        audioMuteBtn.title = ab.muted ? "Unmute" : "Mute"
+    }
+
+    @objc private func openBlackHoleURL() {
+        NSWorkspace.shared.open(AudioBridgeMac.blackHoleURL)
     }
 
     func show() { refresh(); showWindow(nil); NSApp.activate(ignoringOtherApps: true) }

@@ -8,24 +8,27 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.widget.Button;
-import android.widget.HorizontalScrollView;
+import android.view.WindowManager;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Continuity Sketch / Markup activity. Pure Canvas pen/highlighter/undo/clear over an optional screenshot/image.
- * Strictly light on RAM: passes large base images via a cache temp file (avoiding Binder TransactionTooLargeException),
- * holds at most ONE downsampled Bitmap recycled in onDestroy(), and caps strokes at 500.
+ * Continuity Sketch / Markup activity.
+ * Smooth quadratic Bézier pen & highlighter, 5 color swatches, undo/clear, M3Theme top bar with pill Send button,
+ * and automatic screen brightness lift when opened over a dimmed Phone Screen session.
+ * Strictly light on RAM: cache temp file (no Binder TransactionTooLargeException), ONE downsampled Bitmap recycled
+ * in onDestroy(), and max 500 strokes.
  */
 public class SketchActivity extends Activity {
     private static final String TAG = "FerrySketch";
@@ -34,13 +37,35 @@ public class SketchActivity extends Activity {
     private static final int MAX_BASE_DIM = 1280;
     private static final int MAX_STROKES = 500;
 
+    private static final int[] SWATCH_COLORS = {
+        Color.parseColor("#EF4444"), // Red
+        Color.parseColor("#3B82F6"), // Blue
+        Color.parseColor("#10B981"), // Green
+        Color.parseColor("#F59E0B"), // Amber / Highlighter
+        Color.parseColor("#111827")  // Ink
+    };
+
     private SketchView sketchView;
     private Bitmap baseBitmap;
     private File tempBaseFile;
+    private int selectedColor = SWATCH_COLORS[0];
+    private boolean highlighter = false;
+    private final List<View> swatchViews = new ArrayList<>();
+    private TextView penChip, hiChip;
+    private float dp;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        dp = getResources().getDisplayMetrics().density;
+
+        // If Phone Screen dimmed the backlight, bring the user's brightness right back so markup is crisp & readable.
+        MirrorService.restoreBrightnessForSketch(this);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        WindowManager.LayoutParams wlp = getWindow().getAttributes();
+        wlp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        getWindow().setAttributes(wlp);
+
         String path = getIntent().getStringExtra(EXTRA_BASE_PATH);
         if (path != null && !path.isEmpty()) {
             try {
@@ -59,34 +84,140 @@ public class SketchActivity extends Activity {
             }
         }
 
+        int surface = M3Theme.surface(this);
+        int card = M3Theme.surfaceCard(this);
+        int text = M3Theme.onSurface(this);
+        int accent = M3Theme.accent(this);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(M3Theme.surface(this));
+        root.setBackgroundColor(surface);
+        root.setFitsSystemWindows(true);
 
+        // Top action bar: Cancel · Markup · Send pill
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(card);
+        top.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        TextView cancel = makeChip("Cancel", Color.TRANSPARENT, text, v -> finish());
+        TextView title = new TextView(this);
+        title.setText(baseBitmap != null ? "Markup" : "Sketch");
+        title.setTextSize(17);
+        title.setTextColor(text);
+        title.setGravity(Gravity.CENTER);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+
+        TextView send = makeChip(getString(R.string.sketch_send), accent, Color.WHITE, v -> sendAndFinish());
+        send.setPadding(dp(16), dp(8), dp(16), dp(8));
+
+        top.addView(cancel);
+        top.addView(title, tp);
+        top.addView(send);
+        root.addView(top, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // Canvas area
         sketchView = new SketchView(this, baseBitmap);
-        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        root.addView(sketchView, vp);
+        sketchView.setBrush(selectedColor, highlighter);
+        root.addView(sketchView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        HorizontalScrollView barScroll = new HorizontalScrollView(this);
-        barScroll.setHorizontalScrollBarEnabled(false);
-        barScroll.setBackgroundColor(M3Theme.surfaceCard(this));
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(16, 12, 16, 16);
+        // Bottom toolbar: 5 color dots + Pen / Highlight + Undo / Clear
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        bottom.setBackgroundColor(card);
+        bottom.setPadding(dp(14), dp(10), dp(14), dp(14));
 
-        Button pen = makeBtn("Pen", () -> sketchView.setHighlighter(false));
-        Button hi = makeBtn("Highlight", () -> sketchView.setHighlighter(true));
-        Button undo = makeBtn("Undo", () -> sketchView.undo());
-        Button clear = makeBtn("Clear", () -> sketchView.clearAll());
-        Button done = makeBtn(getString(R.string.sketch_send), this::sendAndFinish);
-        bar.addView(pen); bar.addView(hi); bar.addView(undo); bar.addView(clear); bar.addView(done);
-        barScroll.addView(bar);
-        root.addView(barScroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout swatches = new LinearLayout(this);
+        swatches.setOrientation(LinearLayout.HORIZONTAL);
+        swatches.setGravity(Gravity.CENTER);
+        swatchViews.clear();
+        for (int c : SWATCH_COLORS) {
+            View dot = new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            lp.setMargins(dp(8), 0, dp(8), 0);
+            dot.setTag(c);
+            dot.setOnClickListener(v -> {
+                selectedColor = c;
+                sketchView.setBrush(selectedColor, highlighter);
+                refreshToolUI(accent, text);
+            });
+            swatches.addView(dot, lp);
+            swatchViews.add(dot);
+        }
+        bottom.addView(swatches);
+
+        LinearLayout tools = new LinearLayout(this);
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        tools.setGravity(Gravity.CENTER);
+        tools.setPadding(0, dp(10), 0, 0);
+
+        penChip = makeChip("Pen", Color.TRANSPARENT, text, v -> {
+            highlighter = false;
+            sketchView.setBrush(selectedColor, false);
+            refreshToolUI(accent, text);
+        });
+        hiChip = makeChip("Highlight", Color.TRANSPARENT, text, v -> {
+            highlighter = true;
+            sketchView.setBrush(selectedColor, true);
+            refreshToolUI(accent, text);
+        });
+        TextView undo = makeChip("Undo", Color.TRANSPARENT, text, v -> sketchView.undo());
+        TextView clear = makeChip("Clear", Color.TRANSPARENT, text, v -> sketchView.clearAll());
+
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cp.setMargins(dp(4), 0, dp(4), 0);
+        tools.addView(penChip, cp);
+        tools.addView(hiChip, cp);
+        tools.addView(undo, cp);
+        tools.addView(clear, cp);
+        bottom.addView(tools);
+
+        root.addView(bottom, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        refreshToolUI(accent, text);
         setContentView(root);
-        Log.i(TAG, "sketch: opened");
+        Log.i(TAG, "sketch: opened (hasBase=" + (baseBitmap != null) + ")");
+    }
+
+    private int dp(int v) { return Math.round(v * dp); }
+
+    private TextView makeChip(String label, int bgColor, int fgColor, View.OnClickListener onClick) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(fgColor);
+        tv.setTextSize(14);
+        tv.setTypeface(null, android.graphics.Typeface.BOLD);
+        tv.setPadding(dp(12), dp(7), dp(12), dp(7));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(999));
+        bg.setColor(bgColor);
+        tv.setBackground(bg);
+        tv.setOnClickListener(onClick);
+        return tv;
+    }
+
+    private void refreshToolUI(int accent, int text) {
+        for (View v : swatchViews) {
+            int c = (Integer) v.getTag();
+            GradientDrawable gd = new GradientDrawable();
+            gd.setShape(GradientDrawable.OVAL);
+            gd.setColor(c);
+            gd.setStroke(c == selectedColor ? dp(3) : dp(1),
+                    c == selectedColor ? accent : Color.argb(64, 128, 128, 128));
+            v.setBackground(gd);
+        }
+        GradientDrawable penBg = new GradientDrawable();
+        penBg.setCornerRadius(dp(999));
+        penBg.setColor(!highlighter ? accent : Color.argb(26, 128, 128, 128));
+        penChip.setBackground(penBg);
+        penChip.setTextColor(!highlighter ? Color.WHITE : text);
+
+        GradientDrawable hiBg = new GradientDrawable();
+        hiBg.setCornerRadius(dp(999));
+        hiBg.setColor(highlighter ? accent : Color.argb(26, 128, 128, 128));
+        hiChip.setBackground(hiBg);
+        hiChip.setTextColor(highlighter ? Color.WHITE : text);
     }
 
     private static Bitmap decodeBounded(File f) {
@@ -98,17 +229,6 @@ public class SketchActivity extends Activity {
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = sample;
         return BitmapFactory.decodeFile(f.getPath(), opts);
-    }
-
-    private Button makeBtn(String title, Runnable action) {
-        Button b = new Button(this);
-        b.setText(title);
-        b.setAllCaps(false);
-        b.setMinimumWidth(0);
-        b.setMinWidth(0);
-        b.setPadding(24, 8, 24, 8);
-        b.setOnClickListener(v -> action.run());
-        return b;
     }
 
     private void sendAndFinish() {
@@ -144,34 +264,41 @@ public class SketchActivity extends Activity {
     private static final class Stroke {
         final Path path = new Path();
         final Paint paint;
-        Stroke(boolean highlighter) {
+        float lastX, lastY;
+        Stroke(int color, boolean highlighter, float density) {
             paint = new Paint(Paint.ANTI_ALIAS_FLAG);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
             if (highlighter) {
-                paint.setColor(Color.argb(96, 255, 224, 0));
-                paint.setStrokeWidth(28f);
+                paint.setColor(Color.argb(98, Color.red(color), Color.green(color), Color.blue(color)));
+                paint.setStrokeWidth(22f * density);
             } else {
-                paint.setColor(Color.parseColor("#111827"));
-                paint.setStrokeWidth(6f);
+                paint.setColor(color);
+                paint.setStrokeWidth(4.5f * density);
             }
         }
     }
 
     private static final class SketchView extends View {
         Bitmap base;
+        private final float density;
         private final List<Stroke> strokes = new ArrayList<>();
         private Stroke current;
+        private int color = Color.parseColor("#EF4444");
         private boolean highlighter;
 
         SketchView(Context ctx, Bitmap base) {
             super(ctx);
             this.base = base;
+            this.density = ctx.getResources().getDisplayMetrics().density;
             setContentDescription(ctx.getString(R.string.sketch_title));
         }
 
-        void setHighlighter(boolean on) { highlighter = on; }
+        void setBrush(int color, boolean highlighter) {
+            this.color = color;
+            this.highlighter = highlighter;
+        }
         void undo() { if (!strokes.isEmpty()) { strokes.remove(strokes.size() - 1); invalidate(); } }
         void clearAll() { strokes.clear(); current = null; invalidate(); }
 
@@ -181,18 +308,30 @@ public class SketchActivity extends Activity {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     if (strokes.size() >= MAX_STROKES) strokes.remove(0);
-                    current = new Stroke(highlighter);
+                    current = new Stroke(color, highlighter, density);
                     current.path.moveTo(x, y);
+                    current.lastX = x;
+                    current.lastY = y;
                     strokes.add(current);
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    if (current != null) { current.path.lineTo(x, y); invalidate(); }
+                    if (current != null) {
+                        float mx = (x + current.lastX) * 0.5f;
+                        float my = (y + current.lastY) * 0.5f;
+                        current.path.quadTo(current.lastX, current.lastY, mx, my);
+                        current.lastX = x;
+                        current.lastY = y;
+                        invalidate();
+                    }
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    current = null;
-                    invalidate();
+                    if (current != null) {
+                        current.path.lineTo(x, y);
+                        current = null;
+                        invalidate();
+                    }
                     return true;
             }
             return super.onTouchEvent(e);
@@ -200,7 +339,7 @@ public class SketchActivity extends Activity {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            canvas.drawColor(Color.WHITE);
+            canvas.drawColor(base != null ? Color.parseColor("#111318") : Color.WHITE);
             if (base != null && !base.isRecycled()) {
                 float sx = (float) getWidth() / base.getWidth();
                 float sy = (float) getHeight() / base.getHeight();
@@ -219,7 +358,6 @@ public class SketchActivity extends Activity {
         Bitmap renderFlat() {
             int vw = Math.max(1, getWidth());
             int vh = Math.max(1, getHeight());
-            // Uniform scale preserves aspect ratio so tall screens are never squashed.
             float scale = Math.min(1f, 1280f / Math.max(vw, vh));
             int w = Math.max(1, Math.round(vw * scale));
             int h = Math.max(1, Math.round(vh * scale));

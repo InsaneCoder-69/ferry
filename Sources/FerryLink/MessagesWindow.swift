@@ -137,6 +137,7 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         }
         status.stringValue = threads.isEmpty ? "No text messages on the phone." : (shown.count == threads.count ? "\(threads.count) conversations" : "\(shown.count) of \(threads.count) conversations")
         if let n = pendingTo { pendingTo = nil; compose(to: n) }
+        if let tid = pendingThreadId { pendingThreadId = nil; selectThread(id: tid) }
     }
 
     /// The phone's answer to sms_messages.
@@ -339,6 +340,18 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         else { list.deselectAll(nil); newTo = n; showConversation(nil) }
         window?.makeFirstResponder(field)
     }
+
+    /// Opens an existing conversation directly by Android thread ID (used by Quick Search).
+    func selectThread(id: Int64) {
+        let vis = visibleThreads
+        if let i = vis.firstIndex(where: { $0.id == id }) {
+            list.selectRowIndexes([i], byExtendingSelection: false)
+            list.scrollRowToVisible(i)
+            return
+        }
+        pendingThreadId = id
+    }
+    private var pendingThreadId: Int64?
     private var pendingTo: String?
 
     @objc private func newMessage() {

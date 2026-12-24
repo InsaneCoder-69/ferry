@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
@@ -23,7 +24,8 @@ public class AudioCaptureActivity extends Activity {
     private static final int REQ_PROJ = 2;
 
     private String mode = "mic";
-    private int sampleRate = 16000;
+    private int sampleRate = 48000;
+    private int codec = AudioBridge.CODEC_PCM16_MONO;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -31,9 +33,21 @@ public class AudioCaptureActivity extends Activity {
         if (savedInstanceState != null) return;
         mode = getIntent().getStringExtra(EXTRA_MODE);
         if (mode == null) mode = "mic";
-        sampleRate = getIntent().getIntExtra(EXTRA_SR, 16000);
+        sampleRate = getIntent().getIntExtra(EXTRA_SR, 48000);
+        codec = getIntent().getIntExtra(AudioCaptureService.EXTRA_CODEC, AudioBridge.CODEC_PCM16_MONO);
 
         if ("playback".equals(mode)) {
+            MediaProjection shared = MirrorService.activeProjection();
+            if (shared != null) {
+                Intent si = new Intent(this, AudioCaptureService.class)
+                        .putExtra(AudioCaptureService.EXTRA_MODE, "playback")
+                        .putExtra(AudioCaptureService.EXTRA_SR, sampleRate)
+                        .putExtra(AudioCaptureService.EXTRA_CODEC, codec)
+                        .putExtra(AudioCaptureService.EXTRA_REUSE_PROJECTION, true);
+                startForegroundService(si);
+                finish();
+                return;
+            }
             MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
             if (m == null) { reportError("unavailable"); finish(); return; }
             Intent ask = Build.VERSION.SDK_INT >= 34
@@ -56,7 +70,8 @@ public class AudioCaptureActivity extends Activity {
     private void startMicService() {
         Intent si = new Intent(this, AudioCaptureService.class)
                 .putExtra(AudioCaptureService.EXTRA_MODE, "mic")
-                .putExtra(AudioCaptureService.EXTRA_SR, sampleRate);
+                .putExtra(AudioCaptureService.EXTRA_SR, sampleRate)
+                .putExtra(AudioCaptureService.EXTRA_CODEC, codec);
         startForegroundService(si);
     }
 
@@ -88,6 +103,7 @@ public class AudioCaptureActivity extends Activity {
                 Intent si = new Intent(this, AudioCaptureService.class)
                         .putExtra(AudioCaptureService.EXTRA_MODE, "playback")
                         .putExtra(AudioCaptureService.EXTRA_SR, sampleRate)
+                        .putExtra(AudioCaptureService.EXTRA_CODEC, codec)
                         .putExtra("code", resultCode)
                         .putExtra("data", data);
                 startForegroundService(si);

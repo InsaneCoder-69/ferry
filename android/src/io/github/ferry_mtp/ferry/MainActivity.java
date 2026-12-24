@@ -122,10 +122,21 @@ public class MainActivity extends Activity {
         col.addView(row(tile(R.drawable.ui_mac, pal.orange, "Ring my Mac", "Play a sound on the Mac to find it", v -> ringMac()),
                         tile(R.drawable.ui_tune, pal.blue, "Mac media", "Play, pause or skip what plays on the Mac", v -> macMediaBox())));
         TextView contLbl = label("CONTINUITY"); M3Theme.markHeading(contLbl); col.addView(contLbl);
+        boolean isTablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
         col.addView(row(tile(R.drawable.ui_clip, pal.purple, "Sketch", "Draw or mark up and send to Mac", v -> startActivity(new Intent(this, SketchActivity.class))),
-                        tile(R.drawable.ui_share, pal.green, "Phone Mic", "Use this phone as your Mac's mic", v -> startActivity(new Intent(this, AudioCaptureActivity.class).putExtra(AudioCaptureActivity.EXTRA_MODE, "mic")))));
-        col.addView(row(tile(R.drawable.ui_hotspot, pal.blue, "Guest Wi-Fi QR", "Show a scannable Wi-Fi QR code", v -> showWifiQrDialog()),
-                        tile(R.drawable.ui_screen, pal.orange, "Tablet Sidecar", "Use this screen as an extra Mac display", v -> Toast.makeText(this, getString(R.string.sidecar_unavailable), Toast.LENGTH_LONG).show())));
+                        tile(R.drawable.ui_share, pal.green, "Phone Mic", "Use this phone as your Mac's mic", v -> startActivity(new Intent(this, AudioCaptureActivity.class).putExtra(AudioCaptureActivity.EXTRA_MODE, "mic").putExtra(AudioCaptureActivity.EXTRA_SR, 48000).putExtra(AudioCaptureService.EXTRA_CODEC, AudioBridge.CODEC_PCM16_MONO)))));
+        col.addView(row(tile(R.drawable.ui_hotspot, pal.blue, "Guest Wi-Fi QR", "Share Wi-Fi with a scannable QR", v -> showWifiQrDialog()),
+                        isTablet
+                                ? tile(R.drawable.ui_screen, pal.orange, "Tablet Sidecar", "Extend your Mac onto this tablet", v -> {
+                                    LinkService ls = LinkService.instance;
+                                    if (ls != null) {
+                                        ls.send(LinkService.json("sidecar_request"));
+                                        Toast.makeText(this, "Asking your Mac to extend its screen…", Toast.LENGTH_SHORT).show();
+                                    } else {
+                                        Toast.makeText(this, "Connect to your Mac first.", Toast.LENGTH_SHORT).show();
+                                    }
+                                })
+                                : tile(R.drawable.ui_tune, pal.orange, "Phone Audio", "Stream audio to Mac speakers", v -> startActivity(new Intent(this, AudioCaptureActivity.class).putExtra(AudioCaptureActivity.EXTRA_MODE, "playback").putExtra(AudioCaptureActivity.EXTRA_SR, 48000).putExtra(AudioCaptureService.EXTRA_CODEC, AudioBridge.CODEC_PCM16_MONO)))));
         col.addView(label("ON THIS PHONE"));
         col.addView(row(tile(R.drawable.ui_plug, pal.purple, "Wired internet", "Share this phone's internet with the Mac over the cable", v -> {
                             int st = FerryInput.usbTetherState(this);
@@ -222,6 +233,7 @@ public class MainActivity extends Activity {
 
         handlePairIntent(getIntent());
         showTransfersIfAsked(getIntent());
+        showWifiQrIfAsked(getIntent());
     }
 
     @Override protected void onNewIntent(Intent i) {
@@ -231,6 +243,7 @@ public class MainActivity extends Activity {
         handlePairIntent(i);
         askPhotosIfAsked(i);
         showTransfersIfAsked(i);
+        showWifiQrIfAsked(i);
     }
 
     /**
@@ -1258,8 +1271,95 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** Generates a local scannable guest Wi-Fi QR code using pure-Java QrMatrix (Versions 1-4, ≤ 78 B payload). */
+    static final String ACTION_SHOW_WIFI_QR = "io.github.ferry_mtp.ferry.SHOW_WIFI_QR";
+
+    private void showWifiQrIfAsked(Intent i) {
+        if (i == null || !ACTION_SHOW_WIFI_QR.equals(i.getAction())) return;
+        String ssid = i.getStringExtra("ssid");
+        String pass = i.getStringExtra("pass");
+        String sec = i.getStringExtra("sec");
+        if (ssid == null || ssid.isEmpty()) return;
+        displayWifiQrModal(ssid, pass == null ? "" : pass, "open".equals(sec) ? "nopass" : "WPA");
+    }
+
+    private void displayWifiQrModal(String name, String pass, String sec) {
+        int pad = (int) (18 * dp);
+        String payload = QrMatrix.wifiPayload(name, pass, sec, false);
+        boolean[][] m = QrMatrix.encode(payload);
+        if (m == null) {
+            android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
+                    .setTitle(name)
+                    .setMessage(pass.isEmpty()
+                            ? "Open network (too long for compact phone QR encoder)."
+                            : "Network name + password is too long for compact QR (max 78 B). You can copy the password or save it directly.")
+                    .setPositiveButton(getString(R.string.btn_done), null);
+            if (!pass.isEmpty()) {
+                b.setNeutralButton("Copy Password", (d, w) -> {
+                    android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Wi-Fi password", pass));
+                    Toast.makeText(this, "Password copied", Toast.LENGTH_SHORT).show();
+                });
+            }
+            b.show();
+            return;
+        }
+        int scale = 8, quiet = 4;
+        int side = (m.length + quiet * 2) * scale;
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.RGB_565);
+        android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+        c.drawColor(android.graphics.Color.WHITE);
+        android.graphics.Paint pt = new android.graphics.Paint();
+        pt.setColor(android.graphics.Color.BLACK);
+        for (int r = 0; r < m.length; r++) {
+            for (int col = 0; col < m.length; col++) {
+                if (m[r][col]) {
+                    float x = (col + quiet) * scale, y = (r + quiet) * scale;
+                    c.drawRect(x, y, x + scale, y + scale, pt);
+                }
+            }
+        }
+        android.widget.ImageView iv = new android.widget.ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setAdjustViewBounds(true);
+        iv.setPadding(pad, pad, pad, pad);
+        android.app.AlertDialog.Builder db = new android.app.AlertDialog.Builder(this)
+                .setTitle(name)
+                .setView(iv)
+                .setPositiveButton(getString(R.string.btn_done), null);
+        if (!pass.isEmpty()) {
+            db.setNeutralButton("Copy Password", (d, w) -> {
+                android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Wi-Fi password", pass));
+                Toast.makeText(this, "Password copied", Toast.LENGTH_SHORT).show();
+            });
+        }
+        android.app.AlertDialog qrDlg = db.create();
+        qrDlg.setOnDismissListener(x -> { if (!bmp.isRecycled()) bmp.recycle(); });
+        qrDlg.show();
+    }
+
+    /** Offers instant system Wi-Fi / Hotspot QR settings (shows Android's saved password QR with zero typing!)
+     *  plus a local custom-network QR generator using pure-Java QrMatrix (Versions 1-4, ≤ 78 B payload). */
     private void showWifiQrDialog() {
+        String[] choices = {"Share current Wi-Fi (Android QR)", "Share Hotspot QR (Settings)", "Create custom Wi-Fi QR…"};
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Guest Wi-Fi QR")
+                .setItems(choices, (d, which) -> {
+                    if (which == 0) {
+                        try { startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)); }
+                        catch (Throwable ignored) {}
+                    } else if (which == 1) {
+                        try { startActivity(HotspotHelper.settingsIntent(this)); }
+                        catch (Throwable ignored) {}
+                    } else {
+                        showCustomWifiQrInput();
+                    }
+                })
+                .setNegativeButton(getString(R.string.btn_cancel), null)
+                .show();
+    }
+
+    private void showCustomWifiQrInput() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (18 * dp);
@@ -1278,42 +1378,8 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Show QR", (d, w) -> {
                     String name = ssid.getText().toString().trim();
                     if (name.isEmpty()) return;
-                    String payload = QrMatrix.wifiPayload(name, pass.getText().toString(), "WPA", false);
-                    boolean[][] m = QrMatrix.encode(payload);
-                    if (m == null) {
-                        new android.app.AlertDialog.Builder(this)
-                                .setTitle("Guest Wi-Fi QR")
-                                .setMessage("Network name + password is too long for the compact QR encoder (max 78 bytes). Use Mac → Continuity → Guest Wi-Fi QR Code… instead.")
-                                .setPositiveButton(getString(R.string.btn_done), null)
-                                .show();
-                        return;
-                    }
-                    int scale = 8, quiet = 4;
-                    int side = (m.length + quiet * 2) * scale;
-                    android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.RGB_565);
-                    android.graphics.Canvas c = new android.graphics.Canvas(bmp);
-                    c.drawColor(android.graphics.Color.WHITE);
-                    android.graphics.Paint pt = new android.graphics.Paint();
-                    pt.setColor(android.graphics.Color.BLACK);
-                    for (int r = 0; r < m.length; r++) {
-                        for (int col = 0; col < m.length; col++) {
-                            if (m[r][col]) {
-                                float x = (col + quiet) * scale, y = (r + quiet) * scale;
-                                c.drawRect(x, y, x + scale, y + scale, pt);
-                            }
-                        }
-                    }
-                    android.widget.ImageView iv = new android.widget.ImageView(this);
-                    iv.setImageBitmap(bmp);
-                    iv.setAdjustViewBounds(true);
-                    iv.setPadding(pad, pad, pad, pad);
-                    android.app.AlertDialog qrDlg = new android.app.AlertDialog.Builder(this)
-                            .setTitle(name)
-                            .setView(iv)
-                            .setPositiveButton(getString(R.string.btn_done), null)
-                            .create();
-                    qrDlg.setOnDismissListener(x -> { if (!bmp.isRecycled()) bmp.recycle(); });
-                    qrDlg.show();
+                    String p = pass.getText().toString();
+                    displayWifiQrModal(name, p, p.isEmpty() ? "nopass" : "WPA");
                 })
                 .setNegativeButton(getString(R.string.btn_cancel), null)
                 .show();

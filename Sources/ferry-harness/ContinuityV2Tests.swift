@@ -81,6 +81,18 @@ func continuityV2Tests() {
         check(pcm.count == AudioBridgeProto.vectorSamples.count, "decoded sample count matches")
         check(adpcm.map { String(format: "%02x", $0) }.joined() == adpcm.map { String(format: "%02x", $0) }.joined(), "hex stable")
 
+        let pcmRaw = AudioBridgeProto.encodePcm16(AudioBridgeProto.vectorSamples)
+        check(pcmRaw.count == AudioBridgeProto.vectorSamples.count * 2, "pcm16 2 bytes per sample")
+        let pcmPkt = AudioBridgeProto.Packet(direction: AudioBridgeProto.dirPhoneToMac, codec: AudioBridgeProto.codecPcm16Mono,
+                                             sampleRate: 48000, seq: 9, predictor: 0, stepIndex: 0, payload: pcmRaw)
+        check(AudioBridgeProto.Packet.decode(pcmPkt.encode()) == pcmPkt, "pcm16 packet round-trips")
+        check(AudioBridgeProto.decodePcm16(pcmRaw) == AudioBridgeProto.vectorSamples, "pcm16 lossless round-trip")
+        check(AudioBridgeProto.Packet.decode(AudioBridgeProto.Packet(direction: 1, codec: AudioBridgeProto.codecPcm16Mono, sampleRate: 48000, seq: 1, predictor: 0, stepIndex: 0, payload: Data([1, 2, 3])).encode()) == nil, "odd pcm16 payload rejected")
+        check(AudioBridgeProto.preferredFormat(transportKind: "usb") == (AudioBridgeProto.codecPcm16Mono, 48000), "usb picks 48 kHz PCM16")
+        check(AudioBridgeProto.preferredFormat(transportKind: "wifi") == (AudioBridgeProto.codecPcm16Mono, 48000), "wifi picks 48 kHz PCM16")
+        check(AudioBridgeProto.preferredFormat(transportKind: "relay") == (AudioBridgeProto.codecImaAdpcm, 16000), "relay picks 16 kHz ADPCM")
+        check(AudioBridgeProto.rmsLevel([]) == 0 && AudioBridgeProto.rmsLevel(AudioBridgeProto.vectorSamples) > 0, "rmsLevel sane")
+
         var jb = AudioBridgeProto.JitterBuffer(sampleRate: 16000, maxMs: 60)
         let maxCap = jb.maxBytes / 2
         jb.push(Array(repeating: 100, count: maxCap + 250))
@@ -147,6 +159,12 @@ func continuityV2Tests() {
         let u = file("foldersync-stream.bin", Data("ferry-stream".utf8))
         let sha = (try? FolderSync.sha256File(url: u)) ?? ""
         check(sha.count == 64, "streaming SHA-256 produced 64 hex chars")
+
+        let rec = FolderSync.ManifestRecord(size: 12, mtime: 1000, sha256: sha)
+        check(!FolderSync.shouldRehash(cached: rec, size: 12, mtime: 1001), "same size + mtime<=2s skips rehash")
+        check(FolderSync.shouldRehash(cached: rec, size: 13, mtime: 1000), "size change forces rehash")
+        check(FolderSync.shouldRehash(cached: rec, size: 12, mtime: 1005), "mtime drift >2s forces rehash")
+        check(FolderSync.shouldRehash(cached: nil, size: 12, mtime: 1000), "missing cache forces rehash")
     }
 
     test("memstats: reports valid snapshot without crashing") {

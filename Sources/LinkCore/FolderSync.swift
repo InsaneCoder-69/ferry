@@ -22,6 +22,26 @@ public enum FolderSync {
         }
     }
 
+    /// Cached manifest metadata allowing unchanged files to skip re-hashing on repeat syncs (`< 20 ms`).
+    public struct ManifestRecord: Equatable, Codable, Sendable {
+        public let size: UInt64
+        public let mtime: Int64
+        public let sha256: String
+
+        public init(size: UInt64, mtime: Int64, sha256: String) {
+            self.size = size
+            self.mtime = mtime
+            self.sha256 = sha256
+        }
+    }
+
+    /// Returns `true` when we must re-hash a file (size changed, mtime drifted beyond 2 s FAT/MTP jitter, or missing SHA).
+    public static func shouldRehash(cached: ManifestRecord?, size: UInt64, mtime: Int64) -> Bool {
+        guard let cached, cached.sha256.count == 64 else { return true }
+        if cached.size != size { return true }
+        return abs(cached.mtime - mtime) > 2
+    }
+
     public enum Op: Equatable, Sendable {
         case push(path: String)
         case pull(path: String)

@@ -1,11 +1,12 @@
 import AppKit
 import LinkCore
 
-/// Searchable quick launcher panel for Android apps. Strictly lazy: fetches the app list on open, keeps at most
-/// 32 × 48×48 PNG icons in `AppStream.IconCache`, and purges the icon cache on close.
+/// Searchable quick launcher panel for Android apps. Strictly lazy: shows the session-cached list instantly on
+/// reopen, refreshes silently in the background, keeps at most 32 × 48×48 PNG icons in `AppStream.IconCache`,
+/// and purges the icon cache on close.
 final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private let send: ([String: Any]) -> Void
-    private let onLaunch: (AppStream.Entry) -> Void
+    private let onLaunch: (AppStream.Entry, Bool) -> Void
     private let onClosed: () -> Void
     private var all: [AppStream.Entry] = []
     private var shown: [AppStream.Entry] = []
@@ -15,26 +16,29 @@ final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, N
     private let search = NSSearchField()
     private let list = NSTableView()
     private let status = NSTextField(labelWithString: "Loading apps from phone…")
-    private let openButton = NSButton(title: "Open in Window", target: nil, action: nil)
+    private let openButton = NSButton(title: "Open on Phone Screen", target: nil, action: nil)
 
-    init(phoneName: String, send: @escaping ([String: Any]) -> Void,
-         onLaunch: @escaping (AppStream.Entry) -> Void, onClosed: @escaping () -> Void) {
+    init(phoneName: String, initialApps: [AppStream.Entry] = [],
+         send: @escaping ([String: Any]) -> Void,
+         onLaunch: @escaping (AppStream.Entry, Bool) -> Void,
+         onClosed: @escaping () -> Void) {
         self.send = send; self.onLaunch = onLaunch; self.onClosed = onClosed
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 520),
+        self.all = initialApps
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 540),
                          styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         w.title = "Android Apps"; w.subtitle = phoneName
         w.isReleasedWhenClosed = false
-        w.minSize = NSSize(width: 340, height: 300)
+        w.minSize = NSSize(width: 340, height: 320)
         super.init(window: w)
         w.delegate = self
 
-        search.placeholderString = "Search phone apps"
+        search.placeholderString = "Search \(phoneName) apps…"
         search.delegate = self; search.sendsSearchStringImmediately = true
         search.target = self; search.action = #selector(filter)
 
         let col = NSTableColumn(identifier: .init("app"))
         col.resizingMask = .autoresizingMask
-        list.addTableColumn(col); list.headerView = nil; list.rowHeight = 40
+        list.addTableColumn(col); list.headerView = nil; list.rowHeight = 44
         list.dataSource = self; list.delegate = self; list.style = .inset
         list.doubleAction = #selector(launchSelected); list.target = self
         list.setAccessibilityLabel("Phone apps")
@@ -44,7 +48,7 @@ final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, N
         openButton.bezelStyle = .rounded; openButton.isEnabled = false
 
         status.textColor = .secondaryLabelColor; status.lineBreakMode = .byTruncatingTail
-        let note = NSTextField(wrappingLabelWithString: "Opens up to 2 apps in floating windows using Android VirtualDisplay. Some OEMs block secondary displays and fall back to Phone Screen.")
+        let note = NSTextField(wrappingLabelWithString: "Launches straight into Phone Screen in one click — no extra Android permissions or Shizuku required.")
         note.font = .systemFont(ofSize: 11); note.textColor = .tertiaryLabelColor
 
         let bar = NSStackView(views: [openButton, status]); bar.orientation = .horizontal; bar.spacing = 8
@@ -57,18 +61,14 @@ final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, N
         w.contentView = stack
         w.initialFirstResponder = search
         w.center()
+        if !all.isEmpty { filter() }
     }
     required init?(coder: NSCoder) { nil }
 
     func load() { send(["t": "app_list"]) }
 
-    func gotList(_ m: [String: Any]) {
-        let items = m["items"] as? [[String: Any]] ?? []
-        all = items.compactMap { o in
-            guard let pkg = o["pkg"] as? String, !pkg.isEmpty else { return nil }
-            let label = (o["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? pkg
-            return AppStream.Entry(package: pkg, label: label, activity: o["act"] as? String ?? "")
-        }
+    func gotList(_ items: [AppStream.Entry]) {
+        all = items
         filter()
     }
 
@@ -93,12 +93,40 @@ final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     func controlTextDidChange(_ obj: Notification) { filter() }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.moveDown(_:)) {
+            guard !shown.isEmpty else { return true }
+            let next = min(shown.count - 1, max(0, list.selectedRow + 1))
+            list.selectRowIndexes([next], byExtendingSelection: false)
+            list.scrollRowToVisible(next)
+            return true
+        }
+        if sel == #selector(NSResponder.moveUp(_:)) {
+            guard !shown.isEmpty else { return true }
+            let prev = max(0, list.selectedRow - 1)
+            list.selectRowIndexes([prev], byExtendingSelection: false)
+            list.scrollRowToVisible(prev)
+            return true
+        }
+        if sel == #selector(NSResponder.insertNewline(_:)) {
+            launchSelected()
+            return true
+        }
+        if sel == #selector(NSResponder.cancelOperation(_:)) {
+            window?.close()
+            return true
+        }
+        return false
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) { openButton.isEnabled = list.selectedRow >= 0 }
 
     @objc private func launchSelected() {
         let row = list.selectedRow
         guard row >= 0 && row < shown.count else { return }
-        onLaunch(shown[row])
+        let experimentalWindow = NSEvent.modifierFlags.contains(.option)
+        onLaunch(shown[row], experimentalWindow)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
@@ -106,6 +134,7 @@ final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, N
         let e = shown[row]
         let iv = NSImageView()
         iv.imageScaling = .scaleProportionallyUpOrDown
+        iv.wantsLayer = true; iv.layer?.cornerRadius = 6; iv.layer?.masksToBounds = true
         if let png = icons.get(e.package), let img = NSImage(data: png) {
             iv.image = img
         } else {
@@ -114,14 +143,14 @@ final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, N
                 send(["t": "app_icon", "pkg": e.package])
             }
         }
-        iv.widthAnchor.constraint(equalToConstant: 24).isActive = true
-        iv.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        iv.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        iv.heightAnchor.constraint(equalToConstant: 28).isActive = true
         let title = NSTextField(labelWithString: e.label)
         title.font = .systemFont(ofSize: 13, weight: .medium)
         let sub = NSTextField(labelWithString: e.package)
         sub.font = .systemFont(ofSize: 10); sub.textColor = .tertiaryLabelColor; sub.lineBreakMode = .byTruncatingTail
         let text = NSStackView(views: [title, sub]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 1
-        let h = NSStackView(views: [iv, text]); h.orientation = .horizontal; h.spacing = 8; h.alignment = .centerY
+        let h = NSStackView(views: [iv, text]); h.orientation = .horizontal; h.spacing = 10; h.alignment = .centerY
         return h
     }
 

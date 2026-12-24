@@ -22,6 +22,7 @@ final class AudioBridge {
     static final int DIR_PHONE_TO_MAC = 1;
     static final int DIR_MAC_TO_PHONE = 2;
     static final int CODEC_IMA_ADPCM = 1;
+    static final int CODEC_PCM16_MONO = 2;
     static final int HEADER_BYTES = 12;
 
     private static final int[] STEP_TABLE = {
@@ -102,11 +103,33 @@ final class AudioBridge {
         return (short) st.predictor;
     }
 
+    static byte[] encodePcm16(short[] samples) {
+        byte[] out = new byte[samples.length * 2];
+        for (int i = 0; i < samples.length; i++) {
+            out[i * 2] = (byte) (samples[i] & 0xFF);
+            out[i * 2 + 1] = (byte) ((samples[i] >> 8) & 0xFF);
+        }
+        return out;
+    }
+
+    static short[] decodePcm16(byte[] data) {
+        int n = data.length / 2;
+        short[] out = new short[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = (short) ((data[i * 2] & 0xFF) | ((data[i * 2 + 1] & 0xFF) << 8));
+        }
+        return out;
+    }
+
     static byte[] packPacket(int dir, int sampleRate, int seq, int predictor, int stepIndex, byte[] payload) {
+        return packPacket(dir, CODEC_IMA_ADPCM, sampleRate, seq, predictor, stepIndex, payload);
+    }
+
+    static byte[] packPacket(int dir, int codec, int sampleRate, int seq, int predictor, int stepIndex, byte[] payload) {
         byte[] out = new byte[HEADER_BYTES + payload.length];
         out[0] = (byte) VERSION;
         out[1] = (byte) dir;
-        out[2] = (byte) CODEC_IMA_ADPCM;
+        out[2] = (byte) codec;
         out[3] = (byte) stepIndex;
         out[4] = (byte) (sampleRate >> 8);
         out[5] = (byte) sampleRate;
@@ -173,22 +196,25 @@ final class AudioBridge {
     private Thread thread;
     private volatile boolean running;
 
-    synchronized boolean startMic(int sampleRate, PacketSink sink) {
+    synchronized boolean startMic(int sampleRate, int codec, PacketSink sink) {
         stop();
-        int sr = (sampleRate == 16000 || sampleRate == 24000 || sampleRate == 48000) ? sampleRate : 16000;
+        int sr = (sampleRate == 16000 || sampleRate == 24000 || sampleRate == 48000) ? sampleRate : 48000;
+        int useCodec = (codec == CODEC_PCM16_MONO) ? CODEC_PCM16_MONO : CODEC_IMA_ADPCM;
         int frameSamples = sr / 50; // 20 ms frames
         int minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         int bufBytes = Math.max(minBuf, frameSamples * 2 * 4);
         try {
-            recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sr,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes);
+            int source = (useCodec == CODEC_PCM16_MONO)
+                    ? MediaRecorder.AudioSource.MIC
+                    : MediaRecorder.AudioSource.VOICE_COMMUNICATION;
+            recorder = new AudioRecord(source, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes);
             if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                 stop();
                 return false;
             }
             recorder.startRecording();
-            startLoop(sr, frameSamples, sink);
-            Log.i(TAG, "audio: mic started at " + sr + " Hz");
+            startLoop(sr, useCodec, frameSamples, sink);
+            Log.i(TAG, "audio: mic started at " + sr + " Hz codec=" + useCodec);
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "audio: mic failed (" + t.getClass().getSimpleName() + ")");
@@ -197,10 +223,11 @@ final class AudioBridge {
         }
     }
 
-    synchronized boolean startPlaybackCapture(MediaProjection projection, int sampleRate, PacketSink sink) {
+    synchronized boolean startPlaybackCapture(MediaProjection projection, int sampleRate, int codec, PacketSink sink) {
         stop();
         if (projection == null) return false;
-        int sr = (sampleRate == 16000 || sampleRate == 24000 || sampleRate == 48000) ? sampleRate : 16000;
+        int sr = (sampleRate == 16000 || sampleRate == 24000 || sampleRate == 48000) ? sampleRate : 48000;
+        int useCodec = (codec == CODEC_PCM16_MONO) ? CODEC_PCM16_MONO : CODEC_IMA_ADPCM;
         int frameSamples = sr / 50;
         try {
             AudioPlaybackCaptureConfiguration cfg = new AudioPlaybackCaptureConfiguration.Builder(projection)
@@ -223,8 +250,8 @@ final class AudioBridge {
                 return false;
             }
             recorder.startRecording();
-            startLoop(sr, frameSamples, sink);
-            Log.i(TAG, "audio: playback capture started at " + sr + " Hz");
+            startLoop(sr, useCodec, frameSamples, sink);
+            Log.i(TAG, "audio: playback capture started at " + sr + " Hz codec=" + useCodec);
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "audio: playback capture failed (" + t.getClass().getSimpleName() + ")");
@@ -233,7 +260,7 @@ final class AudioBridge {
         }
     }
 
-    private void startLoop(int sr, int frameSamples, PacketSink sink) {
+    private void startLoop(int sr, int codec, int frameSamples, PacketSink sink) {
         running = true;
         final AudioRecord rec = recorder;
         thread = new Thread(() -> {
@@ -244,10 +271,15 @@ final class AudioBridge {
                 int got = rec.read(pcm, 0, frameSamples);
                 if (got <= 0) continue;
                 short[] slice = got == frameSamples ? pcm : Arrays.copyOf(pcm, got);
-                int pred = st.predictor;
-                int idx = st.index;
-                byte[] adpcm = encodeAdpcm(slice, st);
-                sink.onPacket(packPacket(DIR_PHONE_TO_MAC, sr, seq++ & 0xFFFF, pred, idx, adpcm));
+                if (codec == CODEC_PCM16_MONO) {
+                    byte[] raw = encodePcm16(slice);
+                    sink.onPacket(packPacket(DIR_PHONE_TO_MAC, CODEC_PCM16_MONO, sr, seq++ & 0xFFFF, 0, 0, raw));
+                } else {
+                    int pred = st.predictor;
+                    int idx = st.index;
+                    byte[] adpcm = encodeAdpcm(slice, st);
+                    sink.onPacket(packPacket(DIR_PHONE_TO_MAC, CODEC_IMA_ADPCM, sr, seq++ & 0xFFFF, pred, idx, adpcm));
+                }
             }
         }, "ferry-audio-tx");
         thread.setDaemon(true);
