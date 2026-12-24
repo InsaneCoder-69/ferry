@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import MediaPlayer
 import LinkCore
 
@@ -25,10 +26,17 @@ final class PhoneMedia {
         if let n = now {
             let track = "\(n.pkg)\u{0}\(n.title)\u{0}\(n.artist)\u{0}\(n.album)"
             if track != lastArtTrack { lastArtTrack = track; lastArtwork = nil }
-            if let b64 = m["art"] as? String {
-                if b64.isEmpty { lastArtwork = nil }
-                else if b64.count <= 40_000, let d = Data(base64Encoded: b64), let img = NSImage(data: d) {
-                    lastArtwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            if let b64 = m["art"] as? String, !b64.isEmpty, b64.count <= 40_000, let d = Data(base64Encoded: b64) {
+                if let src = CGImageSourceCreateWithData(d as CFData, nil),
+                   let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                    let size = CGSize(width: cg.width, height: cg.height)
+                    // Build a fresh NSImage per request from the immutable CGImage so background calls are thread-safe.
+                    lastArtwork = MPMediaItemArtwork(boundsSize: size) { _ in NSImage(cgImage: cg, size: size) }
+                    linkLog("media: artwork received (\(d.count) B, \(cg.width)x\(cg.height))")
+                } else if let img = NSImage(data: d) {
+                    let size = img.size
+                    lastArtwork = MPMediaItemArtwork(boundsSize: size) { _ in NSImage(data: d) ?? img }
+                    linkLog("media: artwork received (\(d.count) B)")
                 }
             }
         } else {

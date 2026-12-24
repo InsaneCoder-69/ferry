@@ -358,4 +358,29 @@ public class NotifListener extends NotificationListenerService {
         NotifListener l = instance;
         if (l != null) try { l.cancelNotification(key); Log.i(LinkService.TAG, "dismissed " + key); } catch (Exception e) { Log.w(LinkService.TAG, "dismiss failed", e); }
     }
+
+    /** Returns the active media notification's large icon (album art cached offline by Android/player). */
+    static android.graphics.drawable.Icon mediaArtIcon(android.media.session.MediaSession.Token token, String pkg) {
+        NotifListener l = instance;
+        if (l == null) return null;
+        try {
+            StatusBarNotification[] list = l.getActiveNotifications();
+            if (list == null) return null;
+            android.graphics.drawable.Icon pkgFallback = null;
+            for (StatusBarNotification sbn : list) {
+                Notification n = sbn.getNotification();
+                if (n == null || n.extras == null) continue;
+                android.media.session.MediaSession.Token t = n.extras.getParcelable(
+                        Notification.EXTRA_MEDIA_SESSION, android.media.session.MediaSession.Token.class);
+                if (t == null) continue;
+                android.graphics.drawable.Icon icon = n.getLargeIcon();
+                if (icon == null) continue;
+                if (token != null && token.equals(t)) return icon;
+                if (pkgFallback == null && pkg != null && pkg.equals(sbn.getPackageName())) pkgFallback = icon;
+            }
+            return pkgFallback;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 }
