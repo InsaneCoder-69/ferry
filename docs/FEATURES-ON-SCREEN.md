@@ -59,3 +59,19 @@ need the Mac password, which the trust rule counts as a cost. Ferry needs no Dev
 paths were removed 2026-12-09 (owner: users never turn Developer options on).
 
 Removed 2026-12-09 (owner): the phone camera on the Mac (webcam). Not in Ferry on either side; no camera permission on the phone.
+
+## Ferry 2.2.0 modular additions (lazy, opt-in, RAM-capped)
+
+| Feature | Module(s) | Honest availability / wall note |
+|---|---|---|
+| Per-app floating windows | `AppStream.swift`, `AppLauncherWindow.swift`, `AppMirrorWindow.swift`, `AppCatalog.java`, `AppWindowService.java` | Up to 2 concurrent `VirtualDisplay` windows; OEMs blocking secondary displays fall back cleanly to Phone Screen |
+| Multi-device simultaneous hub | `DeviceRoles.swift` | Phone + tablet coexist concurrently with split roles (max 4 peers) |
+| Android Tablet Sidecar (off by default) | `SidecarDisplay.swift`, `SidecarActivity.java` | Uses private macOS `CGVirtualDisplay` lookup; reports unavailable honestly if absent |
+| Audio Bridge + Call Auto-Pause | `CallMediaPause.swift`, `AudioBridgeProto.swift`, `AudioBridgeMac.swift`, `AudioBridge.java` | IMA-ADPCM 4:1 codec (no external libs); Wireless Mic detects BlackHole/loopback automatically; native mic plugin needs paid Team ID |
+| Folder Sync (opt-in) | `FolderSync.swift`, `FolderSync.java` | Streaming 64 KB chunks, concurrency 1, atomic temp+rename, paused on cellular/relay by default |
+| Guest Wi-Fi QR | `QrCode.swift`, `QrMatrix.java`, `WifiShare.swift` | Pure Swift/Java V1–4 QR matrix + macOS `CIQRCodeGenerator` |
+| Continuity Sketch | `SketchActivity.java` | Pure Canvas pen/highlighter/undo/clear, single recycled bitmap |
+| Cross-Device Quick Search | `QuickSearchWindow.swift` | Zero background indexing RAM; queries lazily when opened |
+| Notification rules | `NotifRules.swift` | Per-app mute, allowlist, and Focus priority |
+| RCS button in Messages | `MessagesWindow.swift` | Opens Google Messages Web honestly (Android keeps RCS private) |
+| Material 3 Expressive + 5 locales | `M3Theme.java`, `values-{hi,es,fr,de}/strings.xml`, `OemDoctor.java` | Pure Java dynamic color + 5-step onboarding checklist (no Compose/Kotlin/AndroidX) |

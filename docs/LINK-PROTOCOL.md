@@ -325,3 +325,18 @@ s <member fp> <signer fp> <signature b64>                (one per signed add, so
 Phone side, no new hook: Join without a code in Ferry's pair box, or the existing `ACTION_PAIR` intent with a `host` and no `code`.
 
 Without a phone: `scripts/keyring-e2e.sh` runs the phone's real `Link.join` and `Link.open` (host stand-ins for `android.util.Base64` and `org.json` in `android/test-e2e`) against the Mac's real `LinkServer` (`FERRY_KEYRING_SERVE=<port> ferry-harness`, loopback only, no Bonjour).
+
+## Ferry 2.2.0 Modular Continuity Extensions
+
+All extensions below are strictly lazy (zero buffers/encoders/displays allocated until opened), RAM-capped, and ignore unknown messages on older peers for backward compatibility.
+
+| Subsystem | Messages / Wire Format | RAM & Safety Bounds |
+|---|---|---|
+| Per-App Windows (`AppStream` / `AppCatalog` / `AppWindowService`) | `app_list`, `app_icon` (`pkg`), `app_open` (`pkg`, `act`, `w`, `h`, `dpi`), `app_close` (`pkg`), `app_state` (`live`/`fallback`/`closed`, `reason`) | Max 2 concurrent `VirtualDisplay` windows; LRU icon cache max 32 × 48×48 PNG (192 KB); frame queue max 3 (drop-oldest); graceful `os_blocked` fallback |
+| Multi-Device Hub (`DeviceRoles`) | Uses keyring member IDs and form-factor (`phone`/`tablet`) with split roles (`comms`, `display`, `files`, `clipboard`) | Max 4 concurrent paired peers; incoming paired device does not kick another with `bye/busy` |
+| Tablet Sidecar (`SidecarDisplay` / `SidecarActivity`, opt-in, off by default) | `sidecar_open` (`w`, `h`), `sidecar_close`, `sidecar_input` (`a`, `x`, `y`, `stylus`), `sidecar_state` | Dynamic `CGVirtualDisplay` lookup (private macOS API); honest unavailable message if absent; frame queue max 2 (drop-oldest) |
+| Audio Bridge (`AudioBridgeProto` / `AudioBridge` / `AudioBridgeMac`) | 12-byte header (`v=1`, `dir`, `codec=1` IMA-ADPCM, `stepIndex`, `sampleRate`, `seq`, `predictor`, `len`) + 4-bit IMA-ADPCM nibbles | Zero external libs; 4:1 compression (16 kHz mono = 8 KB/s); bounded 20–60 ms jitter ring buffer; `RECORD_AUDIO` requested only when Wireless Mic enabled |
+| Continuity Sketch (`SketchActivity`) | `sketch_result` (`mime`: `image/jpeg`, `data`: base64 JPEG ≤ 1 MB) | Single mutable base Bitmap recycled immediately in `onDestroy()` |
+| Folder Sync (`FolderSync`) | Manifest SHA-256 diff over existing `FsServer`/`FsClient`; `.conflict-<ts>` naming | Concurrency = 1; streams 64 KB chunks to disk; atomic temp+rename; rejects `..`/absolute/backslash paths; paused on cellular/relay by default |
+| Guest Wi-Fi QR (`QrCode` / `QrMatrix`) | Standard `WIFI:T:<WPA\|WEP\|nopass>;S:<ssid>;P:<pass>;H:<bool>;;` payload | Pure Swift/Java Version 1–4 Byte-mode EC Level L matrix (≤ 78 B); Mac UI also uses `CIQRCodeGenerator` |
+| RAM Telemetry (`MemSnapshot` / `MemStats`) | Diagnostic-only (`memstats` test hook on Mac); never sent over the network | Zero overhead when idle; `LogRedact`-safe output |

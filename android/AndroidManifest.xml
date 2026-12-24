@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.ferry_mtp.ferry" android:versionCode="238" android:versionName="2.1.6">
+    package="io.github.ferry_mtp.ferry" android:versionCode="239" android:versionName="2.2.0">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
@@ -38,6 +38,8 @@
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />
+    <!-- Optional: requested ONLY when the user explicitly enables Wireless Phone Mic (AudioBridge). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Companion association with the paired Mac (ecosystem steps 0-1): all "normal", granted with the association. -->
     <uses-permission android:name="android.permission.REQUEST_COMPANION_RUN_IN_BACKGROUND" />
     <uses-permission android:name="android.permission.REQUEST_COMPANION_USE_DATA_IN_BACKGROUND" />
@@ -101,6 +103,12 @@
             android:taskAffinity="" android:theme="@android:style/Theme.DeviceDefault.Dialog.Alert" />
         <activity android:name=".WakeActivity" android:exported="false" android:excludeFromRecents="true"
             android:taskAffinity="" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".SidecarActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+        <activity android:name=".SketchActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <service android:name=".MirrorService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />
         <service android:name=".FerryInput" android:exported="false" android:label="Ferry: use from Mac"

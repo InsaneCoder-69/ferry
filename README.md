@@ -17,7 +17,7 @@ iPhone owners get Continuity: copy on one device, paste on the other; texts and 
 | | Ferry |
 |---|---|
 | Price | Free, MIT licensed, no account, no ads, no telemetry |
-| Size | the Mac app is under 5 MB; the phone app is about 1 MB |
+| Size | the Mac app is under 10 MB (stays lean, ~5 MB today); the phone app is under 5 MB (F-Droid build under 2 MB) |
 | Runs on | Apple silicon Macs (M1 and later), macOS 13 Ventura or later; Android 13 or later, any maker |
 | Links | USB cable, the same Wi-Fi, Bluetooth, the phone's own private Wi-Fi, and far apart over mobile data |
 | Needs | no drivers, no kernel extensions, no Developer options on the phone, no Apple or Google account |
@@ -146,7 +146,7 @@ Send files either way with Ferry by cable, Wi-Fi or far apart; Ferry's Mac also 
 Ferry includes a native file browser for Android over USB (MTP), with no drivers or kernel extensions, plus copying over Wi-Fi.
 
 **How is Ferry different from KDE Connect?**
-KDE Connect is a respected project that connects phones with many desktops. Ferry is built only for Android and the Mac: a native Swift app under 5 MB, phone screen control without Developer options, USB file transfer, a walk-away lock, and an end-to-end encrypted link that also works far apart over mobile data.
+KDE Connect is a respected project that connects phones with many desktops. Ferry is built only for Android and the Mac: a native Swift app under 10 MB, phone screen control without Developer options, USB file transfer, a walk-away lock, and an end-to-end encrypted link that also works far apart over mobile data.
 
 **Is it safe and private?**
 Everything travels only between your phone and your Mac, encrypted end to end. No account, no telemetry, no ads, and the code is open ([Privacy](#privacy)).
@@ -276,6 +276,7 @@ macOS's Image Capture service (`ptpcamerad`) claims phones when Photos, Image Ca
 | `Sources/FakePhone/` | A simulated Android MTP responder, for tests only (never linked into the app or CLI) |
 | `Sources/mtpkit-selftest/`, `Sources/ferry-harness/`, `Sources/ferry-uitest/`, `Sources/ferry-shots/` | Offline tests and screenshots |
 | `scripts/` | `bundle.sh` (builds the phone app too and puts it inside Ferry.app, so the Mac can update the phone), signing and the icon generator |
+| `packaging/homebrew/` | Custom Homebrew tap formula template ($0 forever; see `README.md` inside) |
 | `docs/` | The link protocol, the feature table, the decision log and the test plan |
 | `probes/` | The feasibility experiments the design was based on |
 

@@ -26,7 +26,7 @@ release key, step 3) makes every check refuse. The owner then runs the printed c
   - the phone build with every host test (the Mac's shared vectors);
   - the Swift release build;
   - `mtpkit-selftest` and `ferry-harness`;
-  - the bundle and the size gate (Ferry.app under 5 MB).
+  - the bundle and the size gate (Ferry.app under 10 MB; Android APK under 5 MB; F-Droid APK under 2 MB).
 - Without the kit, run what CI runs (`.github/workflows/ci.yml`): `swift build -c release`, `swift run -c release mtpkit-selftest`, `swift run -c release ferry-harness`, `scripts/bundle.sh`, and `android/build.sh`.
 - Also run `node relay/test/load.mjs` when `relay/` changed.
 - The latest GitHub CI run on the release commit must be green.
@@ -122,6 +122,10 @@ Check each item at every new macOS (including betas, from WWDC in June) and ever
 | Auto Unlock for the Mac | There is no public API to unlock the Mac session | Read the macOS release notes for a public unlock or companion API. Walk-away lock must still work |
 | One-time codes in notifications (Android 15+) | They are hidden from listeners without a system-only permission | Check whether the new Android changes `Ranking` sensitivity. The SMS path must still show codes |
 | Phone camera in Mac apps | It needs a Camera Extension signed by a paid team, which Ferry removed (1.8–1.10) | Check only whether Apple allows Camera Extensions without a paid team |
+| Wireless Phone Mic system-wide input | Routing audio into Zoom/Meet/Teams as a native macOS microphone requires a signed `CoreAudio` `AudioServerPlugIn` (admin install) | Ferry detects free loopback drivers (e.g., BlackHole) automatically if installed (`AudioBridgeMac.detectLoopbackDevice`) |
+| Desktop `WidgetKit` extension | Interactive desktop widgets require a `.appex` sharing an App Group entitlement signed with a paid Apple Team ID | Ferry uses its rich native `NotchIsland` and menu-bar status card instead |
+| Tablet Sidecar (`CGVirtualDisplay`) | Private macOS API (may change across macOS updates) | Opt-in and off by default; dynamic `NSClassFromString` lookup reports unavailability honestly |
+| Custom Homebrew tap | Homebrew 5.0's official `homebrew/cask` disables un-notarized apps | Use `install.sh` (recommended) or the template in `packaging/homebrew/ferry.rb` |
 | Android developer verification (P6.3a) | Today only installs from 7 stores in 4 countries; from 2027 gradually all sideloading needs the "advanced flow" or a cable (adb) install | Read Google's verification FAQ for new countries and dates. Check that the Mac's silent updater still installs on a phone with the advanced flow on |
 | Accessibility and "restricted settings" | Ferry's control switch depends on them | On the new Android, install from a file and check that the "Allow restricted settings" steps and wording still match |
 | Bluetooth LE background scanning and companion presence | The side channel and the Mac beacon depend on them | Check the Bluetooth and companion-device behaviour changes. Run the BLE copy trial (`kit/bletrial.sh`) |

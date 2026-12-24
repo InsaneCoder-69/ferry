@@ -211,3 +211,11 @@ updated can't read the new list format: they keep their links but stop following
    - Every refusal is logged with its reason (`/var/log/ferry-netd.log`).
 
    Originally: Have `ferry-netd` refuse ad-hoc peers unless an explicit developer setting is on, or require the self-signed certificate for every build.
+
+## Ferry 2.2.0 hardening & privacy notes
+
+- **Lookalike prompt rejection (`MirrorConsent.isFerryPromptText`):** `FerryInput` rejects permission and screen-share prompts mentioning lookalike names (e.g., `"Ferry Wallpapers"`, `"Ferry Pro"`, `"MyFerry"`, `"FerryApp"`) before any auto-press.
+- **Optional `RECORD_AUDIO` permission:** Declared only for the opt-in Wireless Phone Mic (`AudioBridge`). Never requested at setup or unless the user explicitly enables Wireless Mic.
+- **Folder Sync path safety & atomicity (`FolderSync`):** Rejects `..`, absolute paths, backslashes, and NUL bytes; streams files in 64 KB chunks to temp files and replaces atomically; simultaneous edits create `.conflict-<ts>` copies.
+- **Strict RAM bounds across new modules:** Every cache/queue has an explicit byte and count cap (`AppStream.IconCache` 32 × 48×48 / 192 KB, `BoundedFrameQueue` 2–3 frames, `AudioBridgeProto.JitterBuffer` 20–60 ms, single `SketchActivity` bitmap recycled on destroy).
+- **Wired Internet upstream probe:** Performs a non-blocking TCP reachability probe bound to the `utun` interface after DHCP configuration so logs immediately surface a tether with no mobile data. RNDIS forwarding remains IPv4-only today.
