@@ -5,7 +5,7 @@ import LinkCore
 /// on the Mac). Search, then Call (the phone places it) or Text (opens Messages to that number). A number that isn't
 /// a contact can be typed in the search field and called or texted the same way.
 final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
-    struct Person { let name: String; let fav: Bool; let nums: [(n: String, l: String)] }
+    struct Person { let cid: Int64; let name: String; let fav: Bool; let nums: [(n: String, l: String)] }
 
     private let send: ([String: Any]) -> Void
     private let onClosed: () -> Void
@@ -13,6 +13,8 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
     private let onText: (String) -> Void
     private var all: [Person] = []
     private var shown: [Person] = []
+    private let avatars = NSCache<NSNumber, NSImage>()
+    private var requestedAvatars = Set<Int64>()
     private let search = NSSearchField()
     private let list = NSTableView()
     private let status = NSTextField(labelWithString: "Loading the phone's contacts…")
@@ -38,6 +40,8 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
         list.dataSource = self; list.delegate = self; list.style = .inset
         list.doubleAction = #selector(call); list.target = self
         list.setAccessibilityLabel("Contacts")
+        avatars.countLimit = 64
+        avatars.totalCostLimit = 256 * 1024
         let scroll = NSScrollView(); scroll.documentView = list; scroll.hasVerticalScroller = true
         callButton.target = self; callButton.action = #selector(call); callButton.keyEquivalent = "\r"
         callButton.image = NSImage(systemSymbolName: "phone.fill", accessibilityDescription: nil); callButton.imagePosition = .imageLeading
@@ -68,7 +72,7 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
             return
         }
         all = (m["items"] as? [[String: Any]] ?? []).map { p in
-            Person(name: p["name"] as? String ?? "", fav: p["fav"] as? Bool ?? false,
+            Person(cid: (p["cid"] as? NSNumber)?.int64Value ?? 0, name: p["name"] as? String ?? "", fav: p["fav"] as? Bool ?? false,
                    nums: (p["nums"] as? [[String: Any]] ?? []).map { ($0["n"] as? String ?? "", $0["l"] as? String ?? "") })
         }
         linkLog("contacts: \(self.all.count) shown (not kept)")
@@ -125,17 +129,42 @@ final class ContactsWindowController: NSWindowController, NSWindowDelegate, NSTa
         callButton.isEnabled = ok; textButton.isEnabled = ok
     }
 
+    func gotAvatar(_ m: [String: Any]) {
+        guard let cid = (m["cid"] as? NSNumber)?.int64Value,
+              let b64 = m["png"] as? String, !b64.isEmpty,
+              let data = Data(base64Encoded: b64), data.count <= 16 * 1024,
+              let img = NSImage(data: data) else { return }
+        avatars.setObject(img, forKey: NSNumber(value: cid), cost: data.count)
+        if let idx = shown.firstIndex(where: { $0.cid == cid }) {
+            list.reloadData(forRowIndexes: [idx], columnIndexes: [0])
+        }
+    }
+
     func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let p = shown[row]
+        let iv = NSImageView()
+        iv.imageScaling = .scaleProportionallyUpOrDown
+        iv.wantsLayer = true; iv.layer?.cornerRadius = 14; iv.layer?.masksToBounds = true
+        if p.cid > 0, let img = avatars.object(forKey: NSNumber(value: p.cid)) {
+            iv.image = img
+        } else {
+            iv.image = NSImage(systemSymbolName: "person.circle.fill", accessibilityDescription: nil)
+            if p.cid > 0 && requestedAvatars.count < 256 && requestedAvatars.insert(p.cid).inserted {
+                send(["t": "contact_avatar", "cid": p.cid])
+            }
+        }
+        iv.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        iv.heightAnchor.constraint(equalToConstant: 28).isActive = true
         let name = NSTextField(labelWithString: (p.fav ? "★ " : "") + p.name); name.font = .systemFont(ofSize: 13, weight: .medium)
         let sub = NSTextField(labelWithString: p.nums.map { $0.l.isEmpty ? $0.n : "\($0.l) \($0.n)" }.joined(separator: " · "))
         sub.font = .systemFont(ofSize: 11); sub.textColor = .secondaryLabelColor; sub.lineBreakMode = .byTruncatingTail
-        let v = NSStackView(views: [name, sub]); v.orientation = .vertical; v.alignment = .leading; v.spacing = 1
-        return v
+        let textCol = NSStackView(views: [name, sub]); textCol.orientation = .vertical; textCol.alignment = .leading; textCol.spacing = 1
+        let rowStack = NSStackView(views: [iv, textCol]); rowStack.orientation = .horizontal; rowStack.spacing = 8; rowStack.alignment = .centerY
+        return rowStack
     }
     func tableViewSelectionDidChange(_ n: Notification) { updateButtons() }
-    func windowWillClose(_ n: Notification) { all = []; shown = []; onClosed() }
+    func windowWillClose(_ n: Notification) { all = []; shown = []; avatars.removeAllObjects(); requestedAvatars.removeAll(keepingCapacity: false); onClosed() }
 
     func debugState() -> String { "contacts=\(all.count) shown=\(shown.count) selected=\(list.selectedRow)" }
 }

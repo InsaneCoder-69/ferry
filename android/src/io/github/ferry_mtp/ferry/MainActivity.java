@@ -184,14 +184,16 @@ public class MainActivity extends Activity {
         col.addView(setupGroup);
 
         footer = new LinearLayout(this); footer.setOrientation(LinearLayout.VERTICAL);
-        footer.addView(label("MORE"));
+        TextView moreLbl = label("MORE"); M3Theme.markHeading(moreLbl); footer.addView(moreLbl);
         Button settingsRow = item(twoLine("Settings", "Privacy, direct path, handoff, push & prompts"), R.drawable.ui_tune, pal.blue, pal.text, true, v -> showSettingsDialog());
         footer.addView(settingsRow, itemLp());
         Button macsRow = item(twoLine("Paired Macs", "View or remove individual Macs"), R.drawable.ui_mac, pal.purple, pal.text, true, v -> showPairedMacsDialog());
         footer.addView(macsRow, itemLp());
-        Button doctorRow = item(twoLine("Setup Doctor", "Check background limits for " + OemDoctor.manufacturerLabel()), R.drawable.ui_check, pal.green, pal.text, true, v -> showSetupDoctor());
+        Button doctorRow = item(twoLine(getString(R.string.btn_setup_doctor), "Check background limits for " + OemDoctor.manufacturerLabel()), R.drawable.ui_check, pal.green, pal.text, true, v -> showSetupDoctor());
         footer.addView(doctorRow, itemLp());
-        Button lg = item("Share a log for a bug report", R.drawable.ui_log, pal.text2, pal.text, true, v -> shareLog());
+        Button qrRow = item(twoLine("Guest Wi-Fi QR", "Show a scannable Wi-Fi QR code locally"), R.drawable.ui_hotspot, pal.blue, pal.text, true, v -> showWifiQrDialog());
+        footer.addView(qrRow, itemLp());
+        Button lg = item(getString(R.string.btn_export_log), R.drawable.ui_log, pal.text2, pal.text, true, v -> shareLog());
         footer.addView(lg, itemLp());
         // Screen-share consent: Ferry answers it by default (owner's no-prompts decision); the person can turn that off here.
         mirrorAutoBtn = item(mirrorAutoLabel(), R.drawable.ui_screen, pal.blue, pal.text, false, v -> toggleMirrorAuto((Button) v));
@@ -1249,6 +1251,67 @@ public class MainActivity extends Activity {
                 .setMessage(OemDoctor.onboardingChecklist(this) + "\n\n" + OemDoctor.healthReport(this))
                 .setPositiveButton(getString(R.string.btn_open_settings), (d, w) -> openAutostart())
                 .setNegativeButton(getString(R.string.btn_done), null)
+                .show();
+    }
+
+    /** Generates a local scannable guest Wi-Fi QR code using pure-Java QrMatrix (Versions 1-4, ≤ 78 B payload). */
+    private void showWifiQrDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * dp);
+        box.setPadding(pad, pad / 2, pad, pad / 2);
+        android.widget.EditText ssid = new android.widget.EditText(this);
+        ssid.setHint("Wi-Fi name (SSID)");
+        android.widget.EditText pass = new android.widget.EditText(this);
+        pass.setHint("Password (blank for open)");
+        pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(ssid);
+        box.addView(pass);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Guest Wi-Fi QR")
+                .setMessage("Generated on this phone only. Nothing leaves your device.")
+                .setView(box)
+                .setPositiveButton("Show QR", (d, w) -> {
+                    String name = ssid.getText().toString().trim();
+                    if (name.isEmpty()) return;
+                    String payload = QrMatrix.wifiPayload(name, pass.getText().toString(), "WPA", false);
+                    boolean[][] m = QrMatrix.encode(payload);
+                    if (m == null) {
+                        new android.app.AlertDialog.Builder(this)
+                                .setTitle("Guest Wi-Fi QR")
+                                .setMessage("Network name + password is too long for the compact QR encoder (max 78 bytes). Use Mac → Continuity → Guest Wi-Fi QR Code… instead.")
+                                .setPositiveButton(getString(R.string.btn_done), null)
+                                .show();
+                        return;
+                    }
+                    int scale = 8, quiet = 4;
+                    int side = (m.length + quiet * 2) * scale;
+                    android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.RGB_565);
+                    android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+                    c.drawColor(android.graphics.Color.WHITE);
+                    android.graphics.Paint pt = new android.graphics.Paint();
+                    pt.setColor(android.graphics.Color.BLACK);
+                    for (int r = 0; r < m.length; r++) {
+                        for (int col = 0; col < m.length; col++) {
+                            if (m[r][col]) {
+                                float x = (col + quiet) * scale, y = (r + quiet) * scale;
+                                c.drawRect(x, y, x + scale, y + scale, pt);
+                            }
+                        }
+                    }
+                    android.widget.ImageView iv = new android.widget.ImageView(this);
+                    iv.setImageBitmap(bmp);
+                    iv.setAdjustViewBounds(true);
+                    iv.setPadding(pad, pad, pad, pad);
+                    android.app.AlertDialog qrDlg = new android.app.AlertDialog.Builder(this)
+                            .setTitle(name)
+                            .setView(iv)
+                            .setPositiveButton(getString(R.string.btn_done), null)
+                            .create();
+                    qrDlg.setOnDismissListener(x -> { if (!bmp.isRecycled()) bmp.recycle(); });
+                    qrDlg.show();
+                })
+                .setNegativeButton(getString(R.string.btn_cancel), null)
                 .show();
     }
 

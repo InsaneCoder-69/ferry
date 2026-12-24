@@ -257,7 +257,39 @@ public class NotifListener extends NotificationListenerService {
                 .put2("code", code)
                 .put2("when", sbn.getPostTime()).put2("resend", resending);
         if (actions.length() > 0) msg.put2("actions", actions);
+        if (!resending && code == null && !(android.os.Build.VERSION.SDK_INT >= 35 && sensitive(sbn))) {
+            String thumb = previewThumbBase64(x);
+            if (!thumb.isEmpty()) msg.put2("img", thumb);
+        }
         s.send(msg);
+    }
+
+    /** Downsamples BigPictureStyle EXTRA_PICTURE to ≤ 320 px JPEG (≤ 48 KB). Copies HARDWARE bitmaps safely & recycles. */
+    private static String previewThumbBase64(Bundle extras) {
+        if (extras == null) return "";
+        android.graphics.Bitmap src = null, soft = null, scaled = null;
+        try {
+            Object raw = extras.get(Notification.EXTRA_PICTURE);
+            if (!(raw instanceof android.graphics.Bitmap)) return "";
+            src = (android.graphics.Bitmap) raw;
+            if (src.isRecycled() || src.getWidth() <= 0 || src.getHeight() <= 0) return "";
+            soft = src.getConfig() == android.graphics.Bitmap.Config.HARDWARE
+                    ? src.copy(android.graphics.Bitmap.Config.ARGB_8888, false) : src;
+            if (soft == null) return "";
+            float sc = Math.min(1f, 320f / Math.max(soft.getWidth(), soft.getHeight()));
+            scaled = sc < 1f ? android.graphics.Bitmap.createScaledBitmap(soft, Math.max(1, Math.round(soft.getWidth() * sc)),
+                    Math.max(1, Math.round(soft.getHeight() * sc)), true) : soft;
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(8192);
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, bos);
+            byte[] jpeg = bos.toByteArray();
+            if (jpeg.length == 0 || jpeg.length > 48 * 1024) return "";
+            return android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP);
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (scaled != null && scaled != soft && scaled != src && !scaled.isRecycled()) scaled.recycle();
+            if (soft != null && soft != src && !soft.isRecycled()) soft.recycle();
+        }
     }
 
     @Override public void onNotificationRemoved(StatusBarNotification sbn) {

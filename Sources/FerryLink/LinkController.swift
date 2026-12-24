@@ -1670,6 +1670,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if m["resend"] as? Bool == true, let when = (m["when"] as? NSNumber)?.doubleValue,
                Date().timeIntervalSince1970 * 1000 - when > 5 * 60 * 1000 { return }
             if phoneFocus { c.interruptionLevel = .passive }       // the phone is on Do Not Disturb: into Notification Centre, no banner
+            if let imgB64 = m["img"] as? String, let att = notifImageAttachment(key: key, base64: imgB64) {
+                c.attachments = [att]
+            }
             let post = { [center] in
                 linkLog("notification from \(c.subtitle) (reply: \(c.categoryIdentifier == "PHONE_REPLY"))")   // never the text: it's private
                 center.add(UNNotificationRequest(identifier: "n:" + key, content: c, trigger: nil))
@@ -1844,6 +1847,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             messages?.gotThreads(m)
         case "contacts": contacts?.got(m)
+        case "contact_avatar": contacts?.gotAvatar(m)
+        case "mms_part": messages?.gotMmsPart(m)
         case "sms_messages":
             if smsCheck {
                 smsCheck = false

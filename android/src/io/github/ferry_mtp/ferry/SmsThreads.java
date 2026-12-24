@@ -153,8 +153,10 @@ final class SmsThreads {
                 long id = c.getLong(0); int box = c.getInt(2);
                 JSONObject m = new JSONObject();
                 String words = mmsText(s, id);
+                JSONArray parts = mmsParts(s, id);
                 m.put("mms", id).put("text", words.isEmpty() ? "[Message with nothing to show here] (open on the phone)" : words).put("date", (double) c.getLong(1))     // MMS dates are in seconds
                  .put("out", box != 1).put("failed", box == 5).put("pending", box == 4);
+                if (parts.length() > 0) m.put("parts", parts);
                 if (box == 1) { String from = mmsFrom(s, id); if (!from.isEmpty()) { String nm = name(s, from, names); m.put("from", nm.isEmpty() ? from : nm); } }
                 all.add(m); mms++;
             }
@@ -199,6 +201,78 @@ final class SmsThreads {
             byte[] b = in.readNBytes(16_000);
             return new String(b, StandardCharsets.UTF_8);
         } catch (Exception e) { return null; }
+    }
+
+    /** Metadata list for MMS non-text attachments (lazy: bytes are fetched only when the user views/downloads). */
+    private static JSONArray mmsParts(Context c, long mmsId) {
+        JSONArray out = new JSONArray();
+        try (Cursor p = c.getContentResolver().query(MMS_PART, new String[]{"_id", "ct", "name"}, "mid=?", new String[]{Long.toString(mmsId)}, null)) {
+            while (p != null && p.moveToNext() && out.length() < 8) {
+                String ct = p.getString(1) == null ? "" : p.getString(1).toLowerCase(java.util.Locale.ROOT);
+                if (ct.equals("text/plain") || ct.equals("application/smil") || ct.isEmpty()) continue;
+                JSONObject o = new JSONObject();
+                o.put("id", p.getLong(0)).put("ct", ct).put("name", p.getString(2) == null ? "" : p.getString(2));
+                out.put(o);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    /** Fetches a single MMS attachment lazily: downsampled ≤ 320 px JPEG (≤ 48 KB) when thumb=true, else ≤ 2 MB bytes. */
+    static void sendMmsPart(LinkService s, long partId, boolean thumb) {
+        if (partId <= 0 || !allowed(s)) {
+            s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", false));
+            return;
+        }
+        String ct = "application/octet-stream";
+        try (Cursor k = s.getContentResolver().query(Uri.parse("content://mms/part/" + partId), new String[]{"ct"}, null, null, null)) {
+            if (k != null && k.moveToFirst() && k.getString(0) != null) ct = k.getString(0).toLowerCase(java.util.Locale.ROOT);
+        } catch (Exception ignored) {}
+        Uri uri = Uri.parse("content://mms/part/" + partId);
+        if (thumb && ct.startsWith("image/")) {
+            android.graphics.Bitmap raw = null, scaled = null;
+            try (InputStream in = s.getContentResolver().openInputStream(uri)) {
+                if (in == null) { s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", false)); return; }
+                byte[] bytes = in.readNBytes(4 * 1024 * 1024);
+                android.graphics.BitmapFactory.Options bo = new android.graphics.BitmapFactory.Options();
+                bo.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bo);
+                int sample = 1;
+                while (Math.max(bo.outWidth / sample, bo.outHeight / sample) > 640) sample *= 2;
+                android.graphics.BitmapFactory.Options doOpts = new android.graphics.BitmapFactory.Options();
+                doOpts.inSampleSize = sample;
+                raw = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, doOpts);
+                if (raw == null) { s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", false)); return; }
+                float sc = Math.min(1f, 320f / Math.max(raw.getWidth(), raw.getHeight()));
+                scaled = sc < 1f ? android.graphics.Bitmap.createScaledBitmap(raw, Math.max(1, Math.round(raw.getWidth() * sc)),
+                        Math.max(1, Math.round(raw.getHeight() * sc)), true) : raw;
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(8192);
+                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, bos);
+                byte[] jpeg = bos.toByteArray();
+                if (jpeg.length > 48 * 1024) { s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", false)); return; }
+                s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", true).put2("thumb", true)
+                        .put2("ct", "image/jpeg").put2("data", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)));
+                return;
+            } catch (Throwable ignored) {
+                s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", false));
+                return;
+            } finally {
+                if (scaled != null && scaled != raw && !scaled.isRecycled()) scaled.recycle();
+                if (raw != null && !raw.isRecycled()) raw.recycle();
+            }
+        }
+        try (InputStream in = s.getContentResolver().openInputStream(uri)) {
+            if (in == null) { s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", false)); return; }
+            byte[] bytes = in.readNBytes(2 * 1024 * 1024 + 1);
+            if (bytes.length > 2 * 1024 * 1024) {
+                s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", false).put2("reason", "too_large"));
+                return;
+            }
+            s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", true).put2("thumb", false)
+                    .put2("ct", ct).put2("data", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)));
+        } catch (Throwable ignored) {
+            s.send(LinkService.json("mms_part").put2("partId", partId).put2("ok", false));
+        }
     }
 
     private static String mmsFrom(Context c, long id) {

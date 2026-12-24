@@ -10,6 +10,7 @@ enum V2ChunkID {
     static let audioPacket: UInt32 = 0x6F00_0001
     static let appVideoSlot0: UInt32 = 0x6F00_0010
     static let appVideoSlot1: UInt32 = 0x6F00_0011
+    static let sidecarVideo: UInt32 = 0x6F00_0020
 }
 
 /// Strictly lazy container for Continuity v2 runtime state on `LinkController`.
@@ -23,6 +24,7 @@ final class ContinuityV2State {
     var quickSearch: QuickSearchWindowController?
     var audioBridge: AudioBridgeMac?
     var sidecar: SidecarDisplay?
+    var folderSync: FolderSyncRunner?
     var callMediaPause = CallMediaPause(enabled: UserDefaults.standard.bool(forKey: "callAutoPause"))
     var notifRules: NotifRules = ContinuityV2State.loadNotifRules()
 
@@ -195,8 +197,43 @@ extension LinkController {
             center.add(UNNotificationRequest(identifier: "sketch_v2", content: c, trigger: nil))
             linkLog("sketch: received annotated image (\(data.count) bytes)")
             return true
+        case "sidecar_input":
+            v2.sidecar?.handleInput(m)
+            return true
+        case "sidecar_state":
+            if (m["state"] as? String) == "closed" {
+                v2.sidecar?.stop()
+                v2.sidecar = nil
+            }
+            return true
         default:
             return false
+        }
+    }
+
+    /// Writes a bounded notification image preview (≤ 48 KB JPEG) into a pruned temp dir for UNNotificationAttachment.
+    func notifImageAttachment(key: String, base64: String) -> UNNotificationAttachment? {
+        guard let data = Data(base64Encoded: base64), !data.isEmpty, data.count <= 64 * 1024 else { return nil }
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("ferry-notif-img", isDirectory: true)
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Prune oldest temp previews so disk stays bounded (≤ 20 files).
+        if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]), files.count >= 20 {
+            let sorted = files.sorted {
+                let d0 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let d1 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return d0 < d1
+            }
+            for f in sorted.prefix(files.count - 15) { try? fm.removeItem(at: f) }
+        }
+        let safe = String(UInt64(bitPattern: Int64(key.hashValue)), radix: 16) + ".jpg"
+        let url = dir.appendingPathComponent(safe)
+        do {
+            try data.write(to: url, options: .atomic)
+            return try UNNotificationAttachment(identifier: "img-\(safe)", url: url, options: [UNNotificationAttachmentOptionsTypeHintKey: "public.jpeg"])
+        } catch {
+            try? fm.removeItem(at: url)
+            return nil
         }
     }
 
@@ -224,8 +261,28 @@ extension LinkController {
         cap.target = self; cap.state = callAutoPauseEnabled ? .on : .off
         cap.toolTip = "Uses CoreAudio output state + Accessibility play/pause key; only resumes if Ferry paused playback."
         sub.addItem(cap)
-        let sc = NSMenuItem(title: "Sidecar Tablet Status…", action: #selector(showSidecarStatus), keyEquivalent: "")
-        sc.target = self; sub.addItem(sc)
+        let sc = NSMenuItem(title: (v2.sidecar?.status != nil && v2.sidecar?.status != .off) ? "Stop Tablet Sidecar" : "Start Tablet Sidecar (Opt-in)",
+                            action: on ? #selector(toggleSidecar) : nil, keyEquivalent: "")
+        sc.target = self
+        sc.state = { if case .active = v2.sidecar?.status { return .on }; return .off }()
+        sc.toolTip = "Uses private CGVirtualDisplay + ScreenCaptureKit H.264 to extend this Mac to a paired Android tablet."
+        sub.addItem(sc)
+        let fsc = NSMenuItem(title: "Sync Folder Now…", action: on ? #selector(runFolderSync) : nil, keyEquivalent: "")
+        fsc.target = self; sub.addItem(fsc)
+        let fpick = NSMenuItem(title: "Choose Sync Folder…", action: #selector(chooseFolderSync), keyEquivalent: "")
+        fpick.target = self; sub.addItem(fpick)
+        let nr = NSMenuItem(title: "Notification Rules", action: nil, keyEquivalent: "")
+        let nrMenu = NSMenu()
+        let ao = NSMenuItem(title: "Allowlist Mode Only", action: #selector(toggleNotifAllowlist), keyEquivalent: "")
+        ao.target = self; ao.state = v2.notifRules.allowlistOnly ? .on : .off; nrMenu.addItem(ao)
+        let clrNr = NSMenuItem(title: "Clear \(v2.notifRules.rules.count) Rules", action: v2.notifRules.rules.isEmpty ? nil : #selector(clearNotifRules), keyEquivalent: "")
+        clrNr.target = self; nrMenu.addItem(clrNr)
+        nr.submenu = nrMenu; sub.addItem(nr)
+        if v2.deviceRoles.count > 0 {
+            let dr = NSMenuItem(title: "Active Roles: \(v2.deviceRoles.all.map { "\($0.name) (\($0.formFactor.rawValue))" }.joined(separator: ", "))",
+                                action: nil, keyEquivalent: "")
+            dr.isEnabled = false; sub.addItem(dr)
+        }
         sub.addItem(.separator())
         let mm = NSMenuItem(title: MemSnapshot.current().summary, action: nil, keyEquivalent: "")
         mm.isEnabled = false; sub.addItem(mm)
@@ -386,15 +443,64 @@ extension LinkController {
         rebuildMenu()
     }
 
-    @objc func showSidecarStatus() {
-        let avail = SidecarDisplay.isPrivateApiAvailable()
-        let a = NSAlert()
-        a.messageText = "Android Tablet Sidecar"
-        a.informativeText = avail
-            ? "Private CGVirtualDisplay symbols exist on this macOS build. Full ScreenCaptureKit capture loop stays disabled by default until validated on a physical tablet ($0, no paid signing)."
-            : "Private CGVirtualDisplay API is unavailable on this macOS build."
-        a.addButton(withTitle: "OK")
-        NSApp.activate(ignoringOtherApps: true)
-        a.runModal()
+    @objc func toggleSidecar() {
+        guard let s = session else { return }
+        if case .active = v2.sidecar?.status {
+            v2.sidecar?.stop { [weak s] msg in s?.send(msg) }
+            v2.sidecar = nil
+            rebuildMenu()
+            return
+        }
+        SidecarDisplay.enabledByUser = true
+        let sc = v2.sidecar ?? SidecarDisplay()
+        v2.sidecar = sc
+        let st = sc.start(width: 1280, height: 800,
+                          send: { [weak s] msg in s?.send(msg) },
+                          sendFrame: { [weak s] flags, data in
+                              var pkt = Data(capacity: 1 + data.count)
+                              pkt.append(flags); pkt.append(data)
+                              s?.sendChunk(V2ChunkID.sidecarVideo, pkt) {}
+                          })
+        if case .unavailable(let reason) = st {
+            v2.sidecar = nil
+            let a = NSAlert()
+            a.messageText = "Android Tablet Sidecar"
+            a.informativeText = reason
+            a.addButton(withTitle: "OK")
+            NSApp.activate(ignoringOtherApps: true)
+            a.runModal()
+        }
+        rebuildMenu()
+    }
+
+    @objc func chooseFolderSync() {
+        let runner = v2.folderSync ?? FolderSyncRunner()
+        v2.folderSync = runner
+        if let u = runner.chooseFolder() {
+            hub.note("Sync folder set: \(u.lastPathComponent)")
+        }
+    }
+
+    @objc func runFolderSync() {
+        guard let s = session else { return }
+        let runner = v2.folderSync ?? FolderSyncRunner()
+        v2.folderSync = runner
+        if FolderSyncRunner.localFolderURL == nil && runner.chooseFolder() == nil { return }
+        runner.syncNow(fs: fs, transportKind: s.transportKind) { [weak self] msg in
+            self?.hub.note(msg)
+            linkLog("foldersync: \(msg)")
+        }
+    }
+
+    @objc func toggleNotifAllowlist() {
+        v2.notifRules.allowlistOnly.toggle()
+        v2.saveNotifRules()
+        rebuildMenu()
+    }
+
+    @objc func clearNotifRules() {
+        v2.notifRules = NotifRules()
+        v2.saveNotifRules()
+        rebuildMenu()
     }
 }

@@ -89,8 +89,8 @@ public class LinkService extends Service implements Link.Listener {
     /** A copy stamped 0 (an app that set no time) counts as new, as before. */
     static final int V2_AUDIO_CHUNK_ID = 0x6F000001;
     static final int V2_APP_VIDEO_BASE = 0x6F000010;
+    static final int V2_SIDECAR_VIDEO_CHUNK_ID = 0x6F000020;
     private AppWindowService appWindows;
-    private AudioBridge audioBridge;
 
     private AppWindowService appWindowsLazy() {
         if (appWindows == null) {
@@ -113,8 +113,11 @@ public class LinkService extends Service implements Link.Listener {
 
     private void stopV2Subsystems() {
         if (appWindows != null) { appWindows.closeAll(); appWindows = null; }
-        if (audioBridge != null) { audioBridge.stop(); audioBridge = null; }
+        AudioCaptureService.stopActive(this);
+        SidecarActivity sa = SidecarActivity.current();
+        if (sa != null) main.post(sa::finish);
         AppCatalog.clearCache();
+        Contacts.clearCache();
     }
 
     static boolean newerThanLastSync(long stamp) { return CopySignal.isNew(stamp); }
@@ -1776,6 +1779,8 @@ public class LinkService extends Service implements Link.Listener {
             case "sms_send": { long tid = m.optLong("thread"); smsWork.execute(() -> { int sim = SmsThreads.lastSim(this, tid);
                 main.post(() -> sendSms(m.optString("to"), m.optString("text"), m.optInt("id"), sim)); }); break; }
             case "app_list": laneWorker.execute(() -> send(json("app_list").put2("items", AppCatalog.listApps(this)))); break;
+            case "contact_avatar": { long cid = m.optLong("cid", 0); if (cid > 0) laneWorker.execute(() -> send(json("contact_avatar").put2("cid", cid).put2("png", Contacts.avatarBase64(this, cid)))); break; }
+            case "mms_part": { long pid = m.optLong("partId", 0); boolean thumb = m.optBoolean("thumb", true); smsWork.execute(() -> SmsThreads.sendMmsPart(this, pid, thumb)); break; }
             case "app_icon": { String pkg = m.optString("pkg", ""); if (!pkg.isEmpty()) laneWorker.execute(() -> send(json("app_icon").put2("pkg", pkg).put2("png", AppCatalog.iconBase64(this, pkg)))); break; }
             case "app_open": {
                 String pkg = m.optString("pkg", ""), act = m.optString("act", "");
@@ -1785,8 +1790,17 @@ public class LinkService extends Service implements Link.Listener {
             }
             case "app_close": { String pkg = m.optString("pkg", ""); if (appWindows != null && !pkg.isEmpty()) laneWorker.execute(() -> appWindows.closeApp(pkg)); break; }
             case "app_input": {
-                int disp = appWindows == null ? -1 : appWindows.displayIdFor(m.optString("pkg", ""));
-                if (disp >= 0) FerryInput.log("appstream: input event received for display=" + disp + " (secondary-display touch routing awaits live OEM verification)");
+                String pkg = m.optString("pkg", "");
+                int disp = appWindows == null ? -1 : appWindows.displayIdFor(pkg);
+                int[] dims = appWindows == null ? null : appWindows.dimsFor(pkg);
+                if (disp >= 0 && dims != null) {
+                    int action = m.optInt("a", -1);
+                    float nx = (float) m.optDouble("x", 0.0), ny = (float) m.optDouble("y", 0.0);
+                    boolean sent = FerryInput.dispatchOnDisplay(disp, action, nx, ny, dims[0], dims[1]);
+                    if (!sent && action == 2 && !FerryInput.on()) {
+                        FerryInput.log("appstream: control service off; enable Accessibility to interact with floating app windows");
+                    }
+                }
                 break;
             }
             case "sketch_open": {
@@ -1810,29 +1824,62 @@ public class LinkService extends Service implements Link.Listener {
             case "audio_start": {
                 String mode = m.optString("mode", "mic");
                 int sr = m.optInt("sr", 16000);
-                if ("mic".equals(mode)) {
-                    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        send(json("audio_state").put2("state", "error").put2("reason", "mic_permission"));
-                        break;
-                    }
-                    if (audioBridge == null) audioBridge = new AudioBridge();
-                    boolean ok = audioBridge.startMic(sr, pkt -> sendChunkNow(V2_AUDIO_CHUNK_ID, pkt, pkt.length));
-                    send(json("audio_state").put2("state", ok ? "running" : "error").put2("mode", "mic").put2("reason", ok ? "" : "init_failed"));
-                } else {
-                    send(json("audio_state").put2("state", "error").put2("reason", "needs_media_projection"));
-                }
+                Intent ai = new Intent(this, AudioCaptureActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra(AudioCaptureActivity.EXTRA_MODE, "playback".equals(mode) ? "playback" : "mic")
+                        .putExtra(AudioCaptureActivity.EXTRA_SR, sr);
+                main.post(() -> openFromBackground(ai, 109));
                 break;
             }
             case "audio_stop":
-                if (audioBridge != null) { audioBridge.stop(); audioBridge = null; }
+                AudioCaptureService.stopActive(this);
                 send(json("audio_state").put2("state", "stopped"));
                 break;
+            case "sidecar_open": {
+                int w = m.optInt("w", 1280), h = m.optInt("h", 800);
+                Intent si = new Intent(this, SidecarActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra("w", w).putExtra("h", h);
+                main.post(() -> openFromBackground(si, 110));
+                break;
+            }
+            case "sidecar_close": {
+                SidecarActivity sa = SidecarActivity.current();
+                if (sa != null) main.post(sa::finish);
+                break;
+            }
+            case "fs_sha": {
+                int rid = m.optInt("id");
+                String rel = m.optString("path", "");
+                laneWorker.execute(() -> {
+                    try {
+                        java.io.File base = android.os.Environment.getExternalStorageDirectory().getCanonicalFile();
+                        java.io.File f = new java.io.File(base, rel).getCanonicalFile();
+                        if (!f.getPath().startsWith(base.getPath() + java.io.File.separator) || !f.isFile()) {
+                            send(json("fs_r").put2("id", rid).put2("ok", false).put2("err", "not found"));
+                            return;
+                        }
+                        send(json("fs_r").put2("id", rid).put2("ok", true).put2("sha256", FolderSync.sha256File(f)));
+                    } catch (Throwable err) {
+                        send(json("fs_r").put2("id", rid).put2("ok", false).put2("err", "hash failed"));
+                    }
+                });
+                break;
+            }
             default: break;
         }
     }
 
     @Override public void onChunk(int id, byte[] d, int off, int len) {
         if (id >= 0x70000000) { fs.chunk(id, d, off, len); return; }
+        if (id == V2_SIDECAR_VIDEO_CHUNK_ID && len > 1) {
+            SidecarActivity sa = SidecarActivity.current();
+            if (sa != null) {
+                boolean isCfg = (d[off] & 1) != 0;
+                byte[] nal = java.util.Arrays.copyOfRange(d, off + 1, off + len);
+                sa.feedFrame(nal, System.nanoTime() / 1000L, isCfg);
+            }
+            return;
+        }
         synchronized (inLock) {
             OutputStream o = incoming.get(id);
             if (o == null) return;           // not ours, finished, or cancelled: dropped

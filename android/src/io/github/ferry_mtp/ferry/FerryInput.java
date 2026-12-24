@@ -1559,6 +1559,38 @@ public class FerryInput extends AccessibilityService {
         dispatchGesture(new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(path, 0, 220)).build(), null, h);
     }
 
+    // Secondary VirtualDisplay touch routing (API 30+, minSdk 33) for floating Mac app windows.
+    private static final java.util.Map<Integer, float[]> vdDownXY = new java.util.concurrent.ConcurrentHashMap<>();
+    static boolean dispatchOnDisplay(int displayId, int action, float nx, float ny, int width, int height) {
+        FerryInput f = instance;
+        if (f == null || displayId <= Display.DEFAULT_DISPLAY || width <= 0 || height <= 0) return false;
+        float x = Math.max(0f, Math.min(width - 1f, nx * width));
+        float y = Math.max(0f, Math.min(height - 1f, ny * height));
+        if (action == 0) {
+            vdDownXY.put(displayId, new float[]{x, y});
+            return true;
+        }
+        if (action == 2) {
+            float[] start = vdDownXY.remove(displayId);
+            if (start == null) start = new float[]{x, y};
+            Path p = new Path();
+            p.moveTo(start[0], start[1]);
+            float dx = Math.abs(x - start[0]), dy = Math.abs(y - start[1]);
+            long dur = (dx < 6f && dy < 6f) ? 45L : 160L;
+            if (dur > 45L) p.lineTo(x, y);
+            GestureDescription g = new GestureDescription.Builder()
+                    .setDisplayId(displayId)
+                    .addStroke(new GestureDescription.StrokeDescription(p, 0, dur))
+                    .build();
+            return f.dispatchGesture(g, null, f.h);
+        }
+        return false;
+    }
+
+    static void clearDisplayTouch(int displayId) {
+        vdDownXY.remove(displayId);
+    }
+
     /** The lock screen's PIN/password entry: the password field, or the "5" key of the PIN pad. */
     private AccessibilityNodeInfo keypad() {
         for (AccessibilityWindowInfo w : getWindows()) {

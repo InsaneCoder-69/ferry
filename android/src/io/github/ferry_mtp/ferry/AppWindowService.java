@@ -59,7 +59,7 @@ final class AppWindowService {
                     try { t.join(350); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
                 }
             }
-            try { if (vd != null) vd.release(); } catch (Throwable ignored) {}
+            try { if (vd != null) { if (vd.getDisplay() != null) FerryInput.clearDisplayTouch(vd.getDisplay().getDisplayId()); vd.release(); } } catch (Throwable ignored) {}
             try { if (codec != null) { codec.stop(); codec.release(); } } catch (Throwable ignored) {}
             try { if (surface != null) surface.release(); } catch (Throwable ignored) {}
             vd = null; codec = null; surface = null;
@@ -81,6 +81,11 @@ final class AppWindowService {
         StreamSlot slot = slots.get(pkg);
         if (slot == null || slot.vd == null || slot.vd.getDisplay() == null) return -1;
         return slot.vd.getDisplay().getDisplayId();
+    }
+
+    synchronized int[] dimsFor(String pkg) {
+        StreamSlot slot = slots.get(pkg);
+        return slot == null ? null : new int[]{slot.width, slot.height};
     }
 
     private int allocateSlotIndexLocked() {

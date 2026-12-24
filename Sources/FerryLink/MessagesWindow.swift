@@ -5,7 +5,8 @@ import LinkCore
 /// open and kept only in memory.
 final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     struct Thread { let id: Int64; let addr: String; let name: String; let text: String; let date: Date; let unread: Int; var group = false }
-    struct Text { let text: String; let date: Date; let out: Bool; let failed: Bool; let pending: Bool; var from = "" }
+    struct MmsPart { let id: Int64; let ct: String; let name: String }
+    struct Text { let text: String; let date: Date; let out: Bool; let failed: Bool; let pending: Bool; var from = ""; var parts: [MmsPart] = [] }
 
     private let send: ([String: Any]) -> Void
     private let onClosed: () -> Void
@@ -26,6 +27,9 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     private let status = NSTextField(labelWithString: "Loading…")
     private var newTo: String?          // "New Message" without a thread yet
     private var shownThread: Int64?     // the conversation the bubbles show now
+    private let mmsThumbs = NSCache<NSNumber, NSImage>()
+    private var requestedThumbs = Set<Int64>()
+    private var pendingSaveNames: [Int64: String] = [:]
 
     init(phoneName: String, send: @escaping ([String: Any]) -> Void, onClosed: @escaping () -> Void) {
         self.send = send; self.onClosed = onClosed
@@ -139,9 +143,13 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
     func gotMessages(_ m: [String: Any]) {
         guard let id = (m["thread"] as? NSNumber)?.int64Value, id == current?.id else { return }
         let items: [Text] = (m["items"] as? [[String: Any]] ?? []).map { t in
-            Text(text: t["text"] as? String ?? "", date: Date(timeIntervalSince1970: (t["date"] as? NSNumber)?.doubleValue ?? 0),
-                 out: t["out"] as? Bool == true, failed: t["failed"] as? Bool == true, pending: t["pending"] as? Bool == true,
-                 from: current?.group == true ? t["from"] as? String ?? "" : "")
+            let parts: [MmsPart] = (t["parts"] as? [[String: Any]] ?? []).compactMap { p in
+                guard let pid = (p["id"] as? NSNumber)?.int64Value, pid > 0 else { return nil }
+                return MmsPart(id: pid, ct: p["ct"] as? String ?? "application/octet-stream", name: p["name"] as? String ?? "")
+            }
+            return Text(text: t["text"] as? String ?? "", date: Date(timeIntervalSince1970: (t["date"] as? NSNumber)?.doubleValue ?? 0),
+                        out: t["out"] as? Bool == true, failed: t["failed"] as? Bool == true, pending: t["pending"] as? Bool == true,
+                        from: current?.group == true ? t["from"] as? String ?? "" : "", parts: parts)
         }
         // A refresh (a new text, a send) keeps your place when you've scrolled up to read; a newly opened one starts at the end.
         let clip = talkScroll.contentView, docH = talkScroll.documentView?.bounds.height ?? 0
@@ -223,6 +231,79 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
         box.setAccessibilityLabel((t.out ? "You: " : "Them: ") + t.text + ", " + time)
         talk.addArrangedSubview(box)
         if t.out { box.trailingAnchor.constraint(equalTo: talk.trailingAnchor, constant: -12).isActive = true }
+        for part in t.parts {
+            if part.ct.hasPrefix("image/") {
+                if let img = mmsThumbs.object(forKey: NSNumber(value: part.id)) {
+                    let iv = NSImageView(image: img)
+                    iv.imageScaling = .scaleProportionallyUpOrDown
+                    iv.widthAnchor.constraint(lessThanOrEqualToConstant: 240).isActive = true
+                    iv.heightAnchor.constraint(lessThanOrEqualToConstant: 180).isActive = true
+                    talk.addArrangedSubview(iv)
+                    if t.out { iv.trailingAnchor.constraint(equalTo: talk.trailingAnchor, constant: -12).isActive = true }
+                } else if requestedThumbs.count < 64 && requestedThumbs.insert(part.id).inserted {
+                    send(["t": "mms_part", "partId": part.id, "thumb": true])
+                }
+            }
+            let saveBtn = NSButton(title: "Save \(part.name.isEmpty ? "attachment" : part.name)", target: self, action: #selector(saveMmsPart(_:)))
+            saveBtn.bezelStyle = .inline; saveBtn.tag = Int(clamping: part.id)
+            saveBtn.identifier = NSUserInterfaceItemIdentifier("\(part.id)|\(part.name)|\(part.ct)")
+            talk.addArrangedSubview(saveBtn)
+            if t.out { saveBtn.trailingAnchor.constraint(equalTo: talk.trailingAnchor, constant: -12).isActive = true }
+        }
+    }
+
+    @objc private func saveMmsPart(_ sender: NSButton) {
+        let pieces = (sender.identifier?.rawValue ?? "").split(separator: "|", omittingEmptySubsequences: false)
+        guard let pid = Int64(pieces.first ?? "") , pid > 0 else { return }
+        let rawName = pieces.count > 1 ? String(pieces[1]) : ""
+        let ct = pieces.count > 2 ? String(pieces[2]) : ""
+        let fallbackExt = ct.split(separator: "/").last.map { String($0) }.flatMap { ($0.count <= 5 && $0.allSatisfy(\.isLetter)) ? $0 : nil } ?? "bin"
+        let candidate = rawName.isEmpty ? "" : URL(fileURLWithPath: rawName).lastPathComponent
+        let clean = (candidate.isEmpty || candidate == "." || candidate == ".." || candidate.hasPrefix("."))
+            ? "mms-\(pid).\(fallbackExt)" : candidate
+        pendingSaveNames[pid] = clean
+        status.stringValue = "Downloading attachment…"
+        send(["t": "mms_part", "partId": pid, "thumb": false])
+    }
+
+    func gotMmsPart(_ m: [String: Any]) {
+        guard let pid = (m["partId"] as? NSNumber)?.int64Value, pid > 0 else { return }
+        if m["ok"] as? Bool != true {
+            if pendingSaveNames.removeValue(forKey: pid) != nil {
+                status.stringValue = m["reason"] as? String == "too_large"
+                    ? "Attachment exceeds 2 MB quick limit — open it on the phone."
+                    : "Could not read attachment from phone."
+            }
+            return
+        }
+        guard let b64 = m["data"] as? String, let data = Data(base64Encoded: b64) else { return }
+        if m["thumb"] as? Bool == true {
+            if data.count <= 64 * 1024, let img = NSImage(data: data) {
+                mmsThumbs.countLimit = 24
+                mmsThumbs.totalCostLimit = 2 * 1024 * 1024
+                mmsThumbs.setObject(img, forKey: NSNumber(value: pid), cost: data.count)
+                if let c = current { send(["t": "sms_messages", "thread": c.id, "n": 80]) }
+            }
+            return
+        }
+        let name = pendingSaveNames.removeValue(forKey: pid) ?? "mms-\(pid).bin"
+        let dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+        var dest = dl.appendingPathComponent(name)
+        var n = 2
+        while FileManager.default.fileExists(atPath: dest.path) && n < 1000 {
+            let ns = name as NSString
+            let base = ns.deletingPathExtension, ext = ns.pathExtension
+            dest = dl.appendingPathComponent(ext.isEmpty ? "\(base)-\(n)" : "\(base)-\(n).\(ext)")
+            n += 1
+        }
+        do {
+            try data.write(to: dest, options: .atomic)
+            status.stringValue = "Saved \(dest.lastPathComponent) to Downloads."
+            NSWorkspace.shared.activateFileViewerSelecting([dest])
+        } catch {
+            status.stringValue = "Could not save attachment (check free disk space)."
+        }
     }
 
     private func showConversation(_ t: Thread?) {
@@ -354,7 +435,12 @@ final class MessagesWindowController: NSWindowController, NSWindowDelegate, NSTa
                                          : DateFormatter.localizedString(from: d, dateStyle: .short, timeStyle: .none)
     }
 
-    func windowWillClose(_ n: Notification) { onClosed() }
+    func windowWillClose(_ n: Notification) {
+        mmsThumbs.removeAllObjects()
+        requestedThumbs.removeAll(keepingCapacity: false)
+        pendingSaveNames.removeAll(keepingCapacity: false)
+        onClosed()
+    }
 
     /// Test hooks: layout facts (the Mac may be locked, so no screenshot), and a row pick as a click would.
     func debugState() -> String {

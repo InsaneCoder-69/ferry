@@ -72,8 +72,8 @@ let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ferry-h
 try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
 
 func check(_ cond: Bool, _ what: String, line: Int = #line) {
-    // In shards, a check outside any test (top-level) runs in every shard: it counts in shard 0 only.
-    if !inTest, let (i, _) = harnessShard, i != 0 { return }
+    // In shards/solo-direct, a check outside any test (top-level) counts in shard 0 only.
+    if !inTest, harnessOnlyDirect || ((harnessShard?.0 ?? 0) != 0) { return }
     if cond { passed += 1 } else { failed += 1; print("  FAIL line \(line): \(what)") }
 }
 var inTest = false
@@ -83,10 +83,15 @@ let harnessShard: (Int, Int)? = {
     let p = (ProcessInfo.processInfo.environment["FERRY_HARNESS_SHARD"] ?? "").split(separator: "/").compactMap { Int($0) }
     return p.count == 2 && p[1] > 1 && (0..<p[1]).contains(p[0]) ? (p[0], p[1]) : nil
 }()
+let harnessSkipDirect: Bool = ProcessInfo.processInfo.environment["FERRY_HARNESS_SKIP_DIRECT"] == "1"
+let harnessOnlyDirect: Bool = ProcessInfo.processInfo.environment["FERRY_HARNESS_ONLY_DIRECT"] == "1"
 var testIndex = 0
 func test(_ name: String, _ body: () throws -> Void) {
+    let isDirect = name.hasPrefix("direct stream:")
+    if harnessSkipDirect && isDirect { return }
+    if harnessOnlyDirect && !isDirect { return }
     defer { testIndex += 1 }
-    if let (i, n) = harnessShard, testIndex % n != i { return }
+    if !harnessOnlyDirect, let (i, n) = harnessShard, testIndex % n != i { return }
     inTest = true; defer { inTest = false }
     let before = failed
     do { try body() } catch { failed += 1; print("  FAIL: threw \(error)") }
