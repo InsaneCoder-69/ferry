@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ferry</string>
+    <string name="status_connected">Connecté à %1$s</string>
+    <string name="status_disconnected">Non connecté. Gardez Ferry ouvert sur votre Mac et les deux sur le même Wi-Fi ou câble USB.</string>
+    <string name="onboarding_title">Liste de configuration (5 étapes)</string>
+    <string name="step_restricted">1. Autorisez les paramètres restreints (Infos appli → ⋮ → Autoriser les paramètres restreints)</string>
+    <string name="step_notif">2. Activez l\'accès aux notifications pour synchroniser alertes et réponses</string>
+    <string name="step_battery">3. Réglez la batterie sur Sans restriction et autorisez le démarrage automatique</string>
+    <string name="step_control">4. Activez le service de contrôle (facultatif ; se met en pause pour les paiements)</string>
+    <string name="step_usb">5. Pour des transferts plus rapides, branchez le téléphone en USB</string>
+    <string name="btn_open_settings">Ouvrir les paramètres</string>
+    <string name="btn_retry">Réessayer</string>
+    <string name="btn_done">Terminé</string>
+    <string name="btn_send_to_mac">Envoyer au Mac</string>
+    <string name="btn_cancel">Annuler</string>
+    <string name="btn_export_log">Exporter le journal masqué</string>
+    <string name="btn_setup_doctor">Vérifier l\'arrière-plan</string>
+    <string name="err_no_link">Aucun lien avec votre Mac pour le moment. Reconnectez-vous en Wi-Fi, USB ou activez le relais.</string>
+    <string name="err_display_blocked">Cette version d\'Android ou ce constructeur bloque l\'écran secondaire. Utilisez Écran du téléphone.</string>
+    <string name="err_mic_permission">L\'autorisation du micro n\'est requise que pour le micro sans fil. Activez-la dans les paramètres.</string>
+    <string name="err_folder_paused">La synchronisation des dossiers est en pause sur données mobiles/relais. Utilisez Wi-Fi ou USB.</string>
+    <string name="sketch_title">Croquis Continuité</string>
+    <string name="sketch_send">Envoyer au Mac</string>
+    <string name="sidecar_unavailable">L\'écran étendu est désactivé par défaut. Activez Sidecar dans Ferry sur votre Mac.</string>
+</resources>

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ferry</string>
+    <string name="status_connected">%1$s से जुड़ा है</string>
+    <string name="status_disconnected">जुड़ा नहीं है। Mac और फ़ोन को एक ही Wi-Fi या USB केबल पर रखें।</string>
+    <string name="onboarding_title">सेटअप चेकलिस्ट (5 चरण)</string>
+    <string name="step_restricted">1. प्रतिबंधित सेटिंग्स की अनुमति दें (ऐप जानकारी → ⋮ → Allow restricted settings)</string>
+    <string name="step_notif">2. सूचनाओं और त्वरित उत्तर के लिए सूचना पहुँच चालू करें</string>
+    <string name="step_battery">3. बैटरी को Unrestricted करें और अपने फ़ोन ब्रांड में Auto-launch चालू करें</string>
+    <string name="step_control">4. नियंत्रण सेवा चालू करें (वैकल्पिक; भुगतान ऐप खुलने पर अपने-आप रुकती है)</string>
+    <string name="step_usb">5. तेज़ ट्रांसफ़र या साइडलोड छूट के लिए USB केबल से जोड़ें</string>
+    <string name="btn_open_settings">सेटिंग्स खोलें</string>
+    <string name="btn_retry">फिर से प्रयास करें</string>
+    <string name="btn_done">पूर्ण</string>
+    <string name="btn_send_to_mac">Mac पर भेजें</string>
+    <string name="btn_cancel">रद्द करें</string>
+    <string name="btn_export_log">सुरक्षित लॉग निर्यात करें</string>
+    <string name="btn_setup_doctor">बैकग्राउंड स्वास्थ्य जाँच</string>
+    <string name="err_no_link">अभी आपके Mac से लिंक नहीं है। Wi-Fi, USB केबल से फिर जोड़ें या सेटिंग्स में रिले चालू करें।</string>
+    <string name="err_display_blocked">यह Android संस्करण या OEM सेकेंडरी डिस्प्ले को रोकता है। इसके बजाय Phone Screen का उपयोग करें।</string>
+    <string name="err_mic_permission">माइक्रोफ़ोन अनुमति केवल वायरलेस फ़ोन माइक के लिए चाहिए। ऐप जानकारी → अनुमतियाँ में अनुमति दें।</string>
+    <string name="err_folder_paused">डेटा बचाने के लिए मोबाइल डेटा/रिले पर फ़ोल्डर सिंक रुका है। जारी रखने के लिए Wi-Fi या USB से जोड़ें।</string>
+    <string name="sketch_title">कंटिन्यूटी स्केच</string>
+    <string name="sketch_send">Mac पर भेजें</string>
+    <string name="sidecar_unavailable">विस्तारित डिस्प्ले डिफ़ॉल्ट रूप से बंद है। Mac पर Ferry सेटिंग्स में Sidecar चालू करें।</string>
+</resources>

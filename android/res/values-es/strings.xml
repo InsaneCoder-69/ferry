@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ferry</string>
+    <string name="status_connected">Conectado a %1$s</string>
+    <string name="status_disconnected">Desconectado. Mantén Ferry abierto en tu Mac y ambos en el mismo Wi-Fi o cable USB.</string>
+    <string name="onboarding_title">Lista de configuración (5 pasos)</string>
+    <string name="step_restricted">1. Permite ajustes restringidos (Info. de app → ⋮ → Permitir ajustes restringidos)</string>
+    <string name="step_notif">2. Activa el acceso a notificaciones para sincronizar avisos y respuestas</string>
+    <string name="step_battery">3. Pon Batería en Sin restricciones y activa el inicio automático de tu marca</string>
+    <string name="step_control">4. Activa el servicio de control (opcional; se pausa con apps de pago)</string>
+    <string name="step_usb">5. Para transferencias más rápidas, conecta el teléfono con cable USB</string>
+    <string name="btn_open_settings">Abrir ajustes</string>
+    <string name="btn_retry">Reintentar</string>
+    <string name="btn_done">Listo</string>
+    <string name="btn_send_to_mac">Enviar al Mac</string>
+    <string name="btn_cancel">Cancelar</string>
+    <string name="btn_export_log">Exportar registro redactado</string>
+    <string name="btn_setup_doctor">Comprobar segundo plano</string>
+    <string name="err_no_link">No hay conexión con tu Mac ahora. Reconecta por Wi-Fi, USB o activa el relé en ajustes.</string>
+    <string name="err_display_blocked">Esta versión de Android o fabricante bloqueó la pantalla secundaria. Usa Pantalla del teléfono.</string>
+    <string name="err_mic_permission">El permiso de micrófono solo es necesario para el micrófono inalámbrico. Permítelo en Ajustes.</string>
+    <string name="err_folder_paused">La sincronización de carpetas está en pausa en datos móviles/relé. Conecta a Wi-Fi o USB para continuar.</string>
+    <string name="sketch_title">Boceto de Continuidad</string>
+    <string name="sketch_send">Enviar al Mac</string>
+    <string name="sidecar_unavailable">La pantalla extendida está desactivada por defecto. Activa Sidecar en Ferry en tu Mac.</string>
+</resources>

@@ -105,6 +105,25 @@ final class OemDoctor {
         return sb.toString();
     }
 
+    /**
+     * 5-step guided onboarding checklist explaining Android 13-16 friction points BEFORE system dialogs appear:
+     * Restricted Settings, Notification Access, OEM Auto-launch/Battery, Accessibility/Payment Pause, and USB/adb exemption.
+     */
+    static String onboardingChecklist(Context c) {
+        PowerManager pm = c.getSystemService(PowerManager.class);
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        boolean batteryOk = pm != null && pm.isIgnoringBatteryOptimizations(c.getPackageName());
+        boolean notifOk = nm != null && nm.isNotificationListenerAccessGranted(new ComponentName(c, NotifListener.class));
+        boolean inputOk = FerryInput.on();
+        boolean payPaused = FerryInput.pausedForPayment(c);
+        return c.getString(R.string.onboarding_title) + "\n\n"
+                + "• " + c.getString(R.string.step_restricted) + "\n"
+                + mark(notifOk) + " " + c.getString(R.string.step_notif) + "\n"
+                + mark(batteryOk) + " " + c.getString(R.string.step_battery) + "\n"
+                + mark(inputOk) + " " + c.getString(R.string.step_control) + (payPaused ? " [Paused for payment]" : "") + "\n"
+                + "• " + c.getString(R.string.step_usb);
+    }
+
     private static String mark(boolean ok) { return ok ? "✓" : "!"; }
 
     /** Best OEM-specific background/autostart intent if available, else Ferry's App info screen. */

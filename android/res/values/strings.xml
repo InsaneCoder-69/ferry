@@ -1,4 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="input_desc">Lets a Mac you paired with Ferry control this phone. Your clicks, swipes and typing on the Mac become touches here. Ferry is not an assistive tool for people with disabilities; it uses this permission to act for you. While it is on, Ferry also reads a few things on the screen: the page open in your browser (to offer it on the Mac; never private tabs), text you copy (to put it on the Mac\'s clipboard), Ferry\'s own permission and update prompts, and the Settings screens for USB, Wi-Fi and hotspot when you ask the Mac to change them (including your hotspot\'s name and password, so the Mac can join it). It pauses when a payment app opens. While \"Start screen sharing without asking\" is turned on in Ferry (on by default; you can turn it off in the app), Ferry answers Android\'s screen-sharing box for a few seconds right after a paired Mac asks. It never presses past a Play Protect or security warning.</string>
+    <string name="app_name">Ferry</string>
+    <string name="status_connected">Connected to %1$s</string>
+    <string name="status_disconnected">Not connected. Keep Ferry open on your Mac and phone on the same Wi-Fi or USB cable.</string>
+    <string name="onboarding_title">Setup checklist (5 steps)</string>
+    <string name="step_restricted">1. Allow restricted settings (App info → ⋮ → Allow restricted settings)</string>
+    <string name="step_notif">2. Turn on Notification access so notifications and quick replies sync</string>
+    <string name="step_battery">3. Set Battery to Unrestricted and allow Auto-launch for your phone brand</string>
+    <string name="step_control">4. Turn on Control service (optional; pauses automatically for payment apps)</string>
+    <string name="step_usb">5. For faster transfers or sideload exemption, connect via USB cable</string>
+    <string name="btn_open_settings">Open settings</string>
+    <string name="btn_retry">Try again</string>
+    <string name="btn_done">Done</string>
+    <string name="btn_send_to_mac">Send to Mac</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_export_log">Export redacted log</string>
+    <string name="btn_setup_doctor">Background health check</string>
+    <string name="err_no_link">No link to your Mac right now. Reconnect on Wi-Fi, USB cable, or enable far-apart relay in settings.</string>
+    <string name="err_display_blocked">This Android version or OEM blocked secondary display launch. Use Phone Screen mirroring instead.</string>
+    <string name="err_mic_permission">Microphone permission is needed only for Wireless Phone Mic. Allow it in App info → Permissions.</string>
+    <string name="err_folder_paused">Folder sync is paused on mobile data/relay to save quota. Connect to Wi-Fi or USB to resume.</string>
+    <string name="sketch_title">Continuity Sketch</string>
+    <string name="sketch_send">Send to Mac</string>
+    <string name="sidecar_unavailable">Extended display is off by default. Enable Sidecar in Ferry settings on your Mac.</string>
 </resources>
