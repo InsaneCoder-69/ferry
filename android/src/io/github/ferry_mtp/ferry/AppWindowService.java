@@ -26,12 +26,13 @@ final class AppWindowService {
     private static final String TAG = "FerryAppStream";
 
     interface Sink {
-        void onState(String pkg, String state, int displayId, int width, int height, String reason);
-        void onFrame(String pkg, byte flags, long ptsUs, byte[] annexB);
+        void onState(String pkg, int slotIndex, String state, int displayId, int width, int height, String reason);
+        void onFrame(String pkg, int slotIndex, byte flags, long ptsUs, byte[] annexB);
     }
 
     private static final class StreamSlot {
         final String pkg;
+        final int slotIndex;
         final int width;
         final int height;
         VirtualDisplay vd;
@@ -40,19 +41,28 @@ final class AppWindowService {
         HandlerThread thread;
         volatile boolean running = true;
 
-        StreamSlot(String pkg, int width, int height) {
+        StreamSlot(String pkg, int slotIndex, int width, int height) {
             this.pkg = pkg;
+            this.slotIndex = slotIndex;
             this.width = width;
             this.height = height;
         }
 
         void release() {
             running = false;
+            HandlerThread t = thread;
+            thread = null;
+            if (t != null) {
+                t.quitSafely();
+                // Wait for drainLoop to exit dequeueOutputBuffer before releasing codec/surface natively.
+                if (t != Thread.currentThread()) {
+                    try { t.join(350); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                }
+            }
             try { if (vd != null) vd.release(); } catch (Throwable ignored) {}
             try { if (codec != null) { codec.stop(); codec.release(); } } catch (Throwable ignored) {}
             try { if (surface != null) surface.release(); } catch (Throwable ignored) {}
-            if (thread != null) thread.quitSafely();
-            vd = null; codec = null; surface = null; thread = null;
+            vd = null; codec = null; surface = null;
         }
     }
 
@@ -67,25 +77,41 @@ final class AppWindowService {
 
     synchronized int activeCount() { return slots.size(); }
 
+    synchronized int displayIdFor(String pkg) {
+        StreamSlot slot = slots.get(pkg);
+        if (slot == null || slot.vd == null || slot.vd.getDisplay() == null) return -1;
+        return slot.vd.getDisplay().getDisplayId();
+    }
+
+    private int allocateSlotIndexLocked() {
+        boolean[] used = new boolean[MAX_WINDOWS];
+        for (StreamSlot s : slots.values()) {
+            if (s.slotIndex >= 0 && s.slotIndex < MAX_WINDOWS) used[s.slotIndex] = true;
+        }
+        for (int i = 0; i < MAX_WINDOWS; i++) if (!used[i]) return i;
+        return -1;
+    }
+
     synchronized void openApp(String pkg, String activity, int width, int height, int dpi) {
         if (pkg == null || pkg.isEmpty()) return;
         if (slots.containsKey(pkg)) {
             StreamSlot existing = slots.get(pkg);
-            int id = existing.vd != null ? existing.vd.getDisplay().getDisplayId() : -1;
-            sink.onState(pkg, "live", id, existing.width, existing.height, "");
+            int id = (existing.vd != null && existing.vd.getDisplay() != null) ? existing.vd.getDisplay().getDisplayId() : -1;
+            sink.onState(pkg, existing.slotIndex, "live", id, existing.width, existing.height, "");
             return;
         }
-        if (slots.size() >= MAX_WINDOWS) {
-            sink.onState(pkg, "fallback", -1, 0, 0, "limit_reached");
+        int slotIndex = allocateSlotIndexLocked();
+        if (slotIndex < 0) {
+            sink.onState(pkg, -1, "fallback", -1, 0, 0, "limit_reached");
             return;
         }
         int w = Math.max(320, Math.min(width, 1280)) & ~1;
         int h = Math.max(480, Math.min(height, 1920)) & ~1;
         int density = Math.max(120, Math.min(dpi, 480));
-        StreamSlot slot = new StreamSlot(pkg, w, h);
+        StreamSlot slot = new StreamSlot(pkg, slotIndex, w, h);
         try {
             DisplayManager dm = ctx.getSystemService(DisplayManager.class);
-            if (dm == null) { sink.onState(pkg, "fallback", -1, 0, 0, "no_display_manager"); return; }
+            if (dm == null) { sink.onState(pkg, -1, "fallback", -1, 0, 0, "no_display_manager"); return; }
 
             MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
             fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -102,9 +128,9 @@ final class AppWindowService {
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
             slot.vd = dm.createVirtualDisplay("Ferry-" + pkg, w, h, density, slot.surface, vdFlags);
-            if (slot.vd == null) {
+            if (slot.vd == null || slot.vd.getDisplay() == null) {
                 slot.release();
-                sink.onState(pkg, "fallback", -1, 0, 0, "os_blocked");
+                sink.onState(pkg, -1, "fallback", -1, 0, 0, "os_blocked");
                 return;
             }
             int displayId = slot.vd.getDisplay().getDisplayId();
@@ -118,7 +144,7 @@ final class AppWindowService {
             }
             if (launch == null) {
                 slot.release();
-                sink.onState(pkg, "fallback", -1, 0, 0, "app_not_launchable");
+                sink.onState(pkg, -1, "fallback", -1, 0, 0, "app_not_launchable");
                 return;
             }
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
@@ -130,12 +156,12 @@ final class AppWindowService {
             slot.thread.start();
             new Handler(slot.thread.getLooper()).post(() -> drainLoop(slot));
             slots.put(pkg, slot);
-            sink.onState(pkg, "live", displayId, w, h, "");
-            Log.i(TAG, "appstream: opened display=" + displayId + " (" + w + "x" + h + ")");
+            sink.onState(pkg, slotIndex, "live", displayId, w, h, "");
+            Log.i(TAG, "appstream: opened display=" + displayId + " slot=" + slotIndex + " (" + w + "x" + h + ")");
         } catch (Throwable t) {
             slot.release();
             Log.w(TAG, "appstream: fallback (" + t.getClass().getSimpleName() + ")");
-            sink.onState(pkg, "fallback", -1, 0, 0, "os_blocked");
+            sink.onState(pkg, -1, "fallback", -1, 0, 0, "os_blocked");
         }
     }
 
@@ -154,7 +180,7 @@ final class AppWindowService {
                         byte flags = 0;
                         if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) flags |= 1;
                         if ((info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) flags |= 2;
-                        sink.onFrame(slot.pkg, flags, info.presentationTimeUs, bytes);
+                        sink.onFrame(slot.pkg, slot.slotIndex, flags, info.presentationTimeUs, bytes);
                     }
                     slot.codec.releaseOutputBuffer(idx, false);
                 }
@@ -168,15 +194,16 @@ final class AppWindowService {
         StreamSlot slot = slots.remove(pkg);
         if (slot != null) {
             slot.release();
-            sink.onState(pkg, "closed", -1, 0, 0, "");
+            sink.onState(pkg, slot.slotIndex, "closed", -1, 0, 0, "");
             Log.i(TAG, "appstream: closed");
         }
     }
 
     synchronized void closeAll() {
         for (Map.Entry<String, StreamSlot> e : slots.entrySet()) {
-            e.getValue().release();
-            sink.onState(e.getKey(), "closed", -1, 0, 0, "");
+            StreamSlot s = e.getValue();
+            s.release();
+            sink.onState(e.getKey(), s.slotIndex, "closed", -1, 0, 0, "");
         }
         slots.clear();
     }

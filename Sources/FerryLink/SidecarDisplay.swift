@@ -43,12 +43,10 @@ public final class SidecarDisplay {
             linkLog("sidecar: private CGVirtualDisplay API unavailable")
             return status
         }
-        // Best-effort runtime check complete; full display creation uses private APIs and may change across macOS versions.
-        let w = max(800, min(width, 2560))
-        let h = max(600, min(height, 1600))
-        status = .active(width: w, height: h)
-        send(["t": "sidecar_open", "w": w, "h": h])
-        linkLog("sidecar: requested \(w)x\(h) tablet display (private CGVirtualDisplay path)")
+        // Be honest: we only probe the private CGVirtualDisplay symbols today. Until the full ScreenCaptureKit ->
+        // VideoToolbox capture pipeline is wired and validated on a real tablet, do not pretend the display is live.
+        linkLog("sidecar: private CGVirtualDisplay API present; capture loop awaiting live tablet validation")
+        status = .unavailable("CGVirtualDisplay is available on this Mac, but Sidecar frame capture is disabled until validated on a physical tablet.")
         return status
     }
 

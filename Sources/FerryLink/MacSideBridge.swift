@@ -87,6 +87,16 @@ final class MacSideBridge: NSObject {
         send?(["t": "mac_media_result", "cmd": cmd, "ok": true])
     }
 
+    /// Used by opt-in `CallMediaPause` when active CoreAudio output is confirmed; reuses `echo` guard.
+    @discardableResult
+    func sendMediaPlayPause() -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        echo.pressed(at: ProcessInfo.processInfo.systemUptime)
+        postMediaKey(16, down: true)
+        postMediaKey(16, down: false)
+        return true
+    }
+
     /// A system-defined event (subtype 8, aux control buttons), as the keyboard's own media keys send.
     private func postMediaKey(_ key: Int32, down: Bool) {
         let flags = NSEvent.ModifierFlags(rawValue: down ? 0xa00 : 0xb00)

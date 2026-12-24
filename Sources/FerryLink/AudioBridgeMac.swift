@@ -8,14 +8,28 @@ import LinkCore
 /// Allocates zero AVAudioEngine buffers until started; explicitly stops and releases on disconnect/close.
 public final class AudioBridgeMac {
     public private(set) var running = false
-    public var volume: Float = 1.0 { didSet { player?.volume = max(0, min(1, volume)) } }
-    public var muted: Bool = false { didSet { player?.volume = muted ? 0 : max(0, min(1, volume)) } }
+    public var volume: Float = 1.0 {
+        didSet {
+            lock.lock(); let p = player; let m = muted; let v = max(0, min(1, volume)); lock.unlock()
+            p?.volume = m ? 0 : v
+        }
+    }
+    public var muted: Bool = false {
+        didSet {
+            lock.lock(); let p = player; let m = muted; let v = max(0, min(1, volume)); lock.unlock()
+            p?.volume = m ? 0 : v
+        }
+    }
+
+    /// Strict cap on in-flight AVAudioPCMBuffer instances (~80 ms at 20 ms/packet) so clock drift or paused output
+    /// can never cause unbounded RAM growth.
+    public static let maxPendingBuffers = 4
 
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var format: AVAudioFormat?
-    private var decoderState = AudioBridgeProto.State()
-    private var jitter = AudioBridgeProto.JitterBuffer(sampleRate: 16000, maxMs: 60)
+    private var pendingBuffers = 0
+    public private(set) var droppedBuffers = 0
     private let lock = NSLock()
 
     public init() {}
@@ -73,8 +87,8 @@ public final class AudioBridgeMac {
             engine = eng
             player = node
             format = fmt
-            jitter = AudioBridgeProto.JitterBuffer(sampleRate: Int(sr), maxMs: 60)
-            decoderState = AudioBridgeProto.State()
+            pendingBuffers = 0
+            droppedBuffers = 0
             running = true
             linkLog("audio: Mac speaker sink started at \(Int(sr)) Hz")
         } catch {
@@ -86,24 +100,37 @@ public final class AudioBridgeMac {
         guard let pkt = AudioBridgeProto.Packet.decode(packetBytes) else { return }
         lock.lock()
         guard running, let player, let fmt = format else { lock.unlock(); return }
-        var st = AudioBridgeProto.State(predictor: Int32(pkt.predictor), index: Int(pkt.stepIndex))
-        let samples = AudioBridgeProto.decodeAdpcm(pkt.payload, sampleCount: pkt.payload.count * 2, state: &st)
-        jitter.push(samples)
-        let out = jitter.pop(count: samples.count)
+        if pendingBuffers >= Self.maxPendingBuffers {
+            droppedBuffers += 1
+            lock.unlock()
+            return
+        }
+        pendingBuffers += 1
         lock.unlock()
+
+        var st = AudioBridgeProto.State(predictor: Int32(pkt.predictor), index: Int(pkt.stepIndex))
+        let out = AudioBridgeProto.decodeAdpcm(pkt.payload, sampleCount: pkt.payload.count * 2, state: &st)
         guard !out.isEmpty, let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(out.count)),
-              let ch = buf.floatChannelData?[0] else { return }
+              let ch = buf.floatChannelData?[0] else {
+            lock.lock(); pendingBuffers = max(0, pendingBuffers - 1); lock.unlock()
+            return
+        }
         buf.frameLength = AVAudioFrameCount(out.count)
         for i in 0..<out.count { ch[i] = Float(out[i]) / 32768.0 }
-        player.scheduleBuffer(buf, completionHandler: nil)
+        player.scheduleBuffer(buf) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.pendingBuffers = max(0, self.pendingBuffers - 1)
+            self.lock.unlock()
+        }
     }
 
     public func stop() {
         lock.lock()
         let eng = engine, node = player
         engine = nil; player = nil; format = nil
+        pendingBuffers = 0
         running = false
-        jitter.clear()
         lock.unlock()
         node?.stop()
         eng?.stop()

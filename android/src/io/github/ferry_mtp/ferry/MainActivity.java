@@ -1245,10 +1245,10 @@ public class MainActivity extends Activity {
 
     private void showSetupDoctor() {
         new android.app.AlertDialog.Builder(this)
-                .setTitle("Setup Doctor · " + OemDoctor.manufacturerLabel())
-                .setMessage(OemDoctor.healthReport(this))
-                .setPositiveButton("Open Settings", (d, w) -> openAutostart())
-                .setNegativeButton("Close", null)
+                .setTitle(getString(R.string.btn_setup_doctor) + " · " + OemDoctor.manufacturerLabel())
+                .setMessage(OemDoctor.onboardingChecklist(this) + "\n\n" + OemDoctor.healthReport(this))
+                .setPositiveButton(getString(R.string.btn_open_settings), (d, w) -> openAutostart())
+                .setNegativeButton(getString(R.string.btn_done), null)
                 .show();
     }
 

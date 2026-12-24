@@ -256,14 +256,20 @@ final class AudioBridge {
 
     synchronized void stop() {
         running = false;
-        if (recorder != null) {
-            try { recorder.stop(); } catch (Throwable ignored) {}
-            try { recorder.release(); } catch (Throwable ignored) {}
-            recorder = null;
+        AudioRecord rec = recorder;
+        Thread th = thread;
+        recorder = null;
+        thread = null;
+        if (rec != null) {
+            try { rec.stop(); } catch (Throwable ignored) {}
         }
-        if (thread != null) {
-            thread.interrupt();
-            thread = null;
+        if (th != null && th != Thread.currentThread()) {
+            th.interrupt();
+            // Wait for rec.read() to return before calling rec.release() to prevent native crashes.
+            try { th.join(500); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        }
+        if (rec != null) {
+            try { rec.release(); } catch (Throwable ignored) {}
         }
     }
 }

@@ -112,6 +112,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     let store = FileStore()
     /// Device keyring (step 3): the devices that trust each other; wraps `store` (DeviceFamily.swift).
     lazy var family = DeviceFamily(link: self)
+    /// Lazy Continuity v2 runtime state (ContinuityV2Wiring.swift); zero buffers/windows allocated when idle.
+    let v2 = ContinuityV2State()
     var server: LinkServer!
     var session: Session? { didSet { TransferBoard.shared.setRoute(session?.transportKind) } }
     var phoneName = ""
@@ -1298,6 +1300,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         macBeacon.setLinkUp(true)
         phoneName = s.peerName
         family.sessionStarted(s)
+        registerV2Peer(s)
         if !s.peerId.isEmpty { UserDefaults.standard.set(s.peerId, forKey: "beaconPhoneId") }
         refreshMacBeacon(allowPrompt: false)
         if let h = s.peerHost, !privnet.isPrivate(h) {
@@ -1323,6 +1326,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         s.onChunk = { [weak self] id, data in
             if id >= 0x7000_0000 { fsc.chunk(id, data); return }
+            if id >= V2ChunkID.rangeStart { self?.handleV2Chunk(id, data); return }
             DispatchQueue.main.async { self?.chunk(id, data) }
         }
         s.onVideo = { [weak self] flags, data, age in
@@ -1393,6 +1397,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             self.phoneMedia.clear()
             self.live.removeAll(); self.liveOrder.removeAll(); self.liveTick?.invalidate(); self.liveTick = nil; self.updateLiveTitle()
             self.macSide.unlinked()
+            self.tearDownV2OnDisconnect(peerId: ended?.peerId ?? "")
             self.macBeacon.setLinkUp(false)
             // The phone may not notice a dropped cable for 35 s: tell it over Wi-Fi that there is no session.
             if ended?.transportKind == "usb" {
@@ -1636,6 +1641,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             c.title = m["title"] as? String ?? ""
             // The phone sends the package id when it can't read the app's name (briefly, right after Ferry updates): keep the last real name.
             let pkg = m["app"] as? String ?? "", label = m["appName"] as? String ?? pkg
+            if !pkg.isEmpty && !v2.notifRules.shouldDeliver(package: pkg, phoneDndActive: false) { return }
             if label != pkg, !pkg.isEmpty { appNames[pkg] = label }
             c.subtitle = label == pkg ? (appNames[pkg] ?? label) : label
             c.body = m["text"] as? String ?? ""
@@ -1850,7 +1856,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         case "perms_changed":                       // something was allowed on the phone: windows waiting for it fill in
             linkLog("phone: a permission was allowed; reloading open windows")
             messages?.changed(); contacts?.reloadIfWaiting(); photos?.reloadIfWaiting()
-        default: break
+        default: _ = handleV2Message(m)
         }
     }
 
@@ -2294,7 +2300,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if cancelledRids.contains(rid) { try? h.close(); waitingResends.remove(rid); return }
         guard !s.isClosed else { try? h.close(); return resend(url, clip: clip, tries: tries + 1, moves: moves, rid: rid) }
         if from > 0 { try? h.seek(toOffset: UInt64(from)) }
-        let id = UInt32.random(in: 1..<0x7000_0000)      // 0x7000_0000 and up belong to Phone Files (FsClient)
+        let id = UInt32.random(in: 1..<V2ChunkID.rangeStart)      // 0x6F00_0000+ Continuity v2, 0x7000_0000+ Phone Files
         outgoing[id] = rid; waitingResends.remove(rid)
         if !clip { sendsByRid[rid] = (url, clip, tries, moves, false) }
         s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size, "clip": clip, "rid": rid, "from": from])
@@ -2528,6 +2534,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         let who = (m["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (number.isEmpty ? "Unknown caller" : number)
         linkLog("call: \(state)")
         phoneInCall = state == "ringing" || state == "offhook"
+        applyCallMediaPause(state: state)
         if state != "ringing" { ringAt = nil; ringNoted = false; ringWait?.cancel(); ringWait = nil }
         switch state {
         case "ringing":
@@ -4008,6 +4015,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         clips.submenu = clipMenu
         m.addItem(clips)
+        m.addItem(continuitySubmenu(on: on))
         let qss = NSMenuItem(title: "Send with Quick Share…", action: #selector(quickShareSend), keyEquivalent: ""); qss.target = self
         qss.toolTip = "Send files to any Android phone nearby that has Quick Share open on Receive, on this Wi-Fi."
         m.addItem(qss)

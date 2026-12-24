@@ -19,6 +19,10 @@ public class MirrorConsentTest {
         check(MirrorConsent.isFerryPromptText("Allow Ferry to access photos and videos?"), "permission sentence matches");
         check(MirrorConsent.isFerryPromptText("Start recording or casting with Ferry?"), "screen-share sentence matches");
         check(MirrorConsent.isFerryPromptText("Let Ferry always run in background?"), "battery sentence matches");
+        check(MirrorConsent.isFerryPromptText("¿Permitir que Ferry acceda a tus fotos?"), "Spanish dialog matches");
+        check(MirrorConsent.isFerryPromptText("Ferry erlauben, auf Dateien zuzugreifen?"), "German dialog matches");
+        check(MirrorConsent.isFerryPromptText("Autoriser Ferry à accéder aux photos ?"), "French dialog matches");
+        check(MirrorConsent.isFerryPromptText("क्या Ferry को फ़ोटो देखने की अनुमति दें?"), "Hindi dialog matches");
         check(!MirrorConsent.isFerryPromptText("Ferry Wallpapers"), "spoofed capitalized suffix rejected");
         check(!MirrorConsent.isFerryPromptText("Allow Ferry Pro to access camera?"), "spoofed Pro suffix rejected");
         check(!MirrorConsent.isFerryPromptText("MyFerry"), "prefix lookalike rejected");

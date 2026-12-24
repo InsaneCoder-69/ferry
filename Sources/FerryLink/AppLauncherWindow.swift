@@ -10,6 +10,7 @@ final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, N
     private var all: [AppStream.Entry] = []
     private var shown: [AppStream.Entry] = []
     private var icons = AppStream.IconCache()
+    private var requestedIcons = Set<String>()   // prevents scroll re-request storms when > 32 apps are listed
 
     private let search = NSSearchField()
     private let list = NSTableView()
@@ -109,7 +110,9 @@ final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, N
             iv.image = img
         } else {
             iv.image = NSImage(systemSymbolName: "app.fill", accessibilityDescription: nil)
-            send(["t": "app_icon", "pkg": e.package])
+            if requestedIcons.count < 250 && requestedIcons.insert(e.package).inserted {
+                send(["t": "app_icon", "pkg": e.package])
+            }
         }
         iv.widthAnchor.constraint(equalToConstant: 24).isActive = true
         iv.heightAnchor.constraint(equalToConstant: 24).isActive = true
@@ -126,6 +129,7 @@ final class AppLauncherWindowController: NSWindowController, NSWindowDelegate, N
         all.removeAll(keepingCapacity: false)
         shown.removeAll(keepingCapacity: false)
         icons.clear()
+        requestedIcons.removeAll(keepingCapacity: false)
         onClosed()
     }
 }

@@ -167,8 +167,11 @@ final class BlePresence: NSObject, CBCentralManagerDelegate {
         log("BLE presence: Bluetooth \(name)")
         if central.state != .poweredOn {
             scanning = false   // the system drops the scan when Bluetooth goes away
+            dutyTimer?.cancel(); dutyTimer = nil
+        } else {
+            startScanIfReady()
+            if token != nil && dutyTimer == nil { startDutyTimer() }
         }
-        startScanIfReady()
     }
 
     func centralManager(_ central: CBCentralManager,

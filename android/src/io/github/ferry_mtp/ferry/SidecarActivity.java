@@ -33,6 +33,7 @@ public class SidecarActivity extends Activity implements SurfaceHolder.Callback 
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
         surfaceView.setOnTouchListener((v, ev) -> {
+            if (ev.getPointerCount() == 0) return true;
             float nx = v.getWidth() > 0 ? Math.max(0f, Math.min(1f, ev.getX() / v.getWidth())) : 0f;
             float ny = v.getHeight() > 0 ? Math.max(0f, Math.min(1f, ev.getY() / v.getHeight())) : 0f;
             int action = ev.getActionMasked();
@@ -54,7 +55,9 @@ public class SidecarActivity extends Activity implements SurfaceHolder.Callback 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         surfaceReady = true;
-        initDecoder(holder, 1920, 1200);
+        int w = Math.max(800, Math.min(getIntent().getIntExtra("w", 1920), 2560));
+        int h = Math.max(600, Math.min(getIntent().getIntExtra("h", 1200), 1600));
+        initDecoder(holder, w, h);
     }
 
     @Override
@@ -82,7 +85,7 @@ public class SidecarActivity extends Activity implements SurfaceHolder.Callback 
     synchronized void feedFrame(byte[] annexB, long ptsUs, boolean isConfig) {
         if (!surfaceReady || decoder == null || annexB == null || annexB.length == 0) return;
         try {
-            int inIdx = decoder.dequeueInputBuffer(10_000);
+            int inIdx = decoder.dequeueInputBuffer(0); // non-blocking so the link reader thread never stalls
             if (inIdx >= 0) {
                 ByteBuffer buf = decoder.getInputBuffer(inIdx);
                 if (buf != null && buf.capacity() >= annexB.length) {

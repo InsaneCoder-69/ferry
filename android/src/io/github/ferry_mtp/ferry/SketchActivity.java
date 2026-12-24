@@ -15,61 +15,98 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Continuity Sketch / Markup activity. Pure Canvas pen/highlighter/undo/clear over an optional screenshot/image.
- * Strictly light on RAM: holds at most ONE mutable base Bitmap, recycled immediately in onDestroy().
+ * Strictly light on RAM: passes large base images via a cache temp file (avoiding Binder TransactionTooLargeException),
+ * holds at most ONE downsampled Bitmap recycled in onDestroy(), and caps strokes at 500.
  */
 public class SketchActivity extends Activity {
     private static final String TAG = "FerrySketch";
     static final String EXTRA_BASE_PNG = "base_png";
+    static final String EXTRA_BASE_PATH = "base_path";
+    private static final int MAX_BASE_DIM = 1280;
+    private static final int MAX_STROKES = 500;
 
     private SketchView sketchView;
     private Bitmap baseBitmap;
+    private File tempBaseFile;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        byte[] raw = getIntent().getByteArrayExtra(EXTRA_BASE_PNG);
-        if (raw != null && raw.length > 0 && raw.length <= 2 * 1024 * 1024) {
-            baseBitmap = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+        String path = getIntent().getStringExtra(EXTRA_BASE_PATH);
+        if (path != null && !path.isEmpty()) {
+            try {
+                File f = new File(path).getCanonicalFile();
+                File cache = getCacheDir().getCanonicalFile();
+                if (f.getPath().startsWith(cache.getPath() + File.separator) && f.isFile() && f.length() <= 4 * 1024 * 1024) {
+                    tempBaseFile = f;
+                    baseBitmap = decodeBounded(f);
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (baseBitmap == null) {
+            byte[] raw = getIntent().getByteArrayExtra(EXTRA_BASE_PNG);
+            if (raw != null && raw.length > 0 && raw.length <= 256 * 1024) {
+                baseBitmap = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+            }
         }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(M3Theme.surface(this));
 
         sketchView = new SketchView(this, baseBitmap);
         LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         root.addView(sketchView, vp);
 
+        HorizontalScrollView barScroll = new HorizontalScrollView(this);
+        barScroll.setHorizontalScrollBarEnabled(false);
+        barScroll.setBackgroundColor(M3Theme.surfaceCard(this));
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(24, 16, 24, 24);
-        bar.setBackgroundColor(Color.parseColor("#F3F4F6"));
+        bar.setPadding(16, 12, 16, 16);
 
         Button pen = makeBtn("Pen", () -> sketchView.setHighlighter(false));
         Button hi = makeBtn("Highlight", () -> sketchView.setHighlighter(true));
         Button undo = makeBtn("Undo", () -> sketchView.undo());
         Button clear = makeBtn("Clear", () -> sketchView.clearAll());
-        Button done = makeBtn("Send to Mac", this::sendAndFinish);
+        Button done = makeBtn(getString(R.string.sketch_send), this::sendAndFinish);
         bar.addView(pen); bar.addView(hi); bar.addView(undo); bar.addView(clear); bar.addView(done);
-        root.addView(bar, new LinearLayout.LayoutParams(
+        barScroll.addView(bar);
+        root.addView(barScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         setContentView(root);
         Log.i(TAG, "sketch: opened");
+    }
+
+    private static Bitmap decodeBounded(File f) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(f.getPath(), bounds);
+        int sample = 1;
+        while (Math.max(bounds.outWidth / sample, bounds.outHeight / sample) > MAX_BASE_DIM) sample *= 2;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        return BitmapFactory.decodeFile(f.getPath(), opts);
     }
 
     private Button makeBtn(String title, Runnable action) {
         Button b = new Button(this);
         b.setText(title);
         b.setAllCaps(false);
+        b.setMinimumWidth(0);
+        b.setMinWidth(0);
+        b.setPadding(24, 8, 24, 8);
         b.setOnClickListener(v -> action.run());
         return b;
     }
@@ -94,10 +131,12 @@ public class SketchActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (sketchView != null) sketchView.base = null;
         if (baseBitmap != null && !baseBitmap.isRecycled()) {
             baseBitmap.recycle();
             baseBitmap = null;
         }
+        if (tempBaseFile != null) { tempBaseFile.delete(); tempBaseFile = null; }
         Log.i(TAG, "sketch: closed");
         super.onDestroy();
     }
@@ -121,7 +160,7 @@ public class SketchActivity extends Activity {
     }
 
     private static final class SketchView extends View {
-        private final Bitmap base;
+        Bitmap base;
         private final List<Stroke> strokes = new ArrayList<>();
         private Stroke current;
         private boolean highlighter;
@@ -129,7 +168,7 @@ public class SketchActivity extends Activity {
         SketchView(Context ctx, Bitmap base) {
             super(ctx);
             this.base = base;
-            setContentDescription("Sketch canvas");
+            setContentDescription(ctx.getString(R.string.sketch_title));
         }
 
         void setHighlighter(boolean on) { highlighter = on; }
@@ -141,6 +180,7 @@ public class SketchActivity extends Activity {
             float x = e.getX(), y = e.getY();
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    if (strokes.size() >= MAX_STROKES) strokes.remove(0);
                     current = new Stroke(highlighter);
                     current.path.moveTo(x, y);
                     strokes.add(current);
@@ -177,11 +217,15 @@ public class SketchActivity extends Activity {
         }
 
         Bitmap renderFlat() {
-            int w = Math.max(1, Math.min(getWidth(), 1280));
-            int h = Math.max(1, Math.min(getHeight(), 1280));
+            int vw = Math.max(1, getWidth());
+            int vh = Math.max(1, getHeight());
+            // Uniform scale preserves aspect ratio so tall screens are never squashed.
+            float scale = Math.min(1f, 1280f / Math.max(vw, vh));
+            int w = Math.max(1, Math.round(vw * scale));
+            int h = Math.max(1, Math.round(vh * scale));
             Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             Canvas c = new Canvas(bmp);
-            c.scale((float) w / Math.max(1, getWidth()), (float) h / Math.max(1, getHeight()));
+            c.scale(scale, scale);
             draw(c);
             return bmp;
         }

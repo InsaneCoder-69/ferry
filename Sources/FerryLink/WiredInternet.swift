@@ -512,7 +512,7 @@ final class RndisSession {
         // Note: RNDIS forwarding is currently IPv4-only; IPv6 packets on the tether are ignored until DHCPv6/SLAAC support lands.
         let probeIf = ifname
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
-            let ok = RndisSession.probeUpstream(ifname: probeIf, host: "1.1.1.1", port: 53, timeoutMs: 1500)
+            let ok = RndisSession.probeUpstream(ifname: probeIf, host: "1.1.1.1", port: 443, timeoutMs: 1500)
             linkLog("wired internet: upstream probe \(ok ? "reachable" : "no answer (phone may have no mobile data)")")
         }
         scheduleRenew()

@@ -14,6 +14,23 @@ final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
     private let statusLabel = NSTextField(labelWithString: "Starting app window…")
     private var frameQueue = AppStream.BoundedFrameQueue<Data>()
     private var needKey = true
+    private var closedByPhone = false
+
+    /// Captures clicks/drags and forwards normalized coordinates (`app_input`) back to the Android VirtualDisplay.
+    private final class InputSurfaceView: NSView {
+        var onInput: ((Int, Double, Double) -> Void)?
+        private func sendPoint(_ event: NSEvent, action: Int) {
+            let p = convert(event.locationInWindow, from: nil)
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            let nx = max(0, min(1, p.x / bounds.width))
+            // AppKit Y=0 is bottom; Android Y=0 is top.
+            let ny = max(0, min(1, 1.0 - (p.y / bounds.height)))
+            onInput?(action, nx, ny)
+        }
+        override func mouseDown(with event: NSEvent) { sendPoint(event, action: 0) }
+        override func mouseDragged(with event: NSEvent) { sendPoint(event, action: 1) }
+        override func mouseUp(with event: NSEvent) { sendPoint(event, action: 2) }
+    }
 
     init(entry: AppStream.Entry, send: @escaping ([String: Any]) -> Void, onClosed: @escaping (String) -> Void) {
         self.entry = entry
@@ -28,7 +45,11 @@ final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: w)
         w.delegate = self
 
-        let root = NSView(frame: w.contentLayoutRect)
+        let root = InputSurfaceView(frame: w.contentLayoutRect)
+        root.onInput = { [weak self] action, nx, ny in
+            guard let self else { return }
+            self.send(["t": "app_input", "pkg": self.entry.package, "a": action, "x": nx, "y": ny])
+        }
         root.wantsLayer = true
         root.layer = CALayer()
         root.layer?.backgroundColor = NSColor.black.cgColor
@@ -69,6 +90,7 @@ final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
                 : "This Android version or OEM blocked secondary display launch (\(why)). Use Phone Screen instead."
             window?.subtitle = "Unavailable"
         case "closed":
+            closedByPhone = true
             window?.close()
         default:
             break
@@ -76,6 +98,10 @@ final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func video(flags: UInt8, data: Data) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.video(flags: flags, data: data) }
+            return
+        }
         if flags & 1 != 0 {
             _ = feed.header(data)
             display.flush()
@@ -96,7 +122,7 @@ final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         frameQueue.clear()
         display.flushAndRemoveImage()
-        send(["t": "app_close", "pkg": entry.package])
+        if !closedByPhone { send(["t": "app_close", "pkg": entry.package]) }
         linkLog("appstream: window closed")
         onClosed(entry.package)
     }
