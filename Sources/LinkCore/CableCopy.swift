@@ -222,7 +222,7 @@ public enum WiredStatus {
         case .needsPassword: return "Needs your password once"
         case .cableDropped: return "Cable dropped: re-plug it"
         case .failed: return "Didn't start: click to retry"
-        case .off: return "Off · click to use the phone's internet over the cable"
+        case .off: return "Off · click to use phone's internet"
         }
     }
 

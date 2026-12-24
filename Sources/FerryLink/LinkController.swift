@@ -3706,7 +3706,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         names += NSFullUserName().split(separator: " ").map(String.init)      // first and last name on their own too
         names += store.pairs.values.compactMap { $0["name"] }
         names += family.keyring.list.live.map(\.name)
-        if let h = HotspotJoin.saved()?.ssid { names.append(h) }              // the phone's hotspot (Keychain read: user-started only)
+        // Read only the SSID from UserDefaults — never call HotspotJoin.saved(), which decrypts the password from
+        // Keychain on the main thread and stalls / prompts after an update (caught by stall-1798111992.txt).
+        if let h = UserDefaults.standard.string(forKey: HotspotJoin.defaultsKey), !h.isEmpty { names.append(h) }
         if privnet.homeName != "your Wi-Fi" { names.append(privnet.homeName) }
         if let w = CWWiFiClient.shared().interface()?.ssid() { names.append(w) }
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
