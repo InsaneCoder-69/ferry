@@ -70,7 +70,7 @@ public class MainActivity extends Activity {
         dp = getResources().getDisplayMetrics().density;
         int pad = (int) (20 * dp);
         night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        pal = new Pal(night);
+        pal = new Pal(this, night);
         LinearLayout col = new LinearLayout(this); this.col = col;
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(pad, (int) (28 * dp), pad, (int) (36 * dp));
@@ -121,6 +121,11 @@ public class MainActivity extends Activity {
         col.addView(label("YOUR MAC"));
         col.addView(row(tile(R.drawable.ui_mac, pal.orange, "Ring my Mac", "Play a sound on the Mac to find it", v -> ringMac()),
                         tile(R.drawable.ui_tune, pal.blue, "Mac media", "Play, pause or skip what plays on the Mac", v -> macMediaBox())));
+        TextView contLbl = label("CONTINUITY"); M3Theme.markHeading(contLbl); col.addView(contLbl);
+        col.addView(row(tile(R.drawable.ui_clip, pal.purple, "Sketch", "Draw or mark up and send to Mac", v -> startActivity(new Intent(this, SketchActivity.class))),
+                        tile(R.drawable.ui_share, pal.green, "Phone Mic", "Use this phone as your Mac's mic", v -> startActivity(new Intent(this, AudioCaptureActivity.class).putExtra(AudioCaptureActivity.EXTRA_MODE, "mic")))));
+        col.addView(row(tile(R.drawable.ui_hotspot, pal.blue, "Guest Wi-Fi QR", "Show a scannable Wi-Fi QR code", v -> showWifiQrDialog()),
+                        tile(R.drawable.ui_screen, pal.orange, "Tablet Sidecar", "Use this screen as an extra Mac display", v -> Toast.makeText(this, getString(R.string.sidecar_unavailable), Toast.LENGTH_LONG).show())));
         col.addView(label("ON THIS PHONE"));
         col.addView(row(tile(R.drawable.ui_plug, pal.purple, "Wired internet", "Share this phone's internet with the Mac over the cable", v -> {
                             int st = FerryInput.usbTetherState(this);
@@ -191,8 +196,6 @@ public class MainActivity extends Activity {
         footer.addView(macsRow, itemLp());
         Button doctorRow = item(twoLine(getString(R.string.btn_setup_doctor), "Check background limits for " + OemDoctor.manufacturerLabel()), R.drawable.ui_check, pal.green, pal.text, true, v -> showSetupDoctor());
         footer.addView(doctorRow, itemLp());
-        Button qrRow = item(twoLine("Guest Wi-Fi QR", "Show a scannable Wi-Fi QR code locally"), R.drawable.ui_hotspot, pal.blue, pal.text, true, v -> showWifiQrDialog());
-        footer.addView(qrRow, itemLp());
         Button lg = item(getString(R.string.btn_export_log), R.drawable.ui_log, pal.text2, pal.text, true, v -> shareLog());
         footer.addView(lg, itemLp());
         // Screen-share consent: Ferry answers it by default (owner's no-prompts decision); the person can turn that off here.
@@ -542,20 +545,21 @@ public class MainActivity extends Activity {
     static final class Pal {
         final int bg, surface, surface2, stroke, text, text2, text3, accent, onAccent, ripple, green, blue, orange, purple, red;
         final boolean night;
-        Pal(boolean n) {
+        Pal(android.content.Context c, boolean n) {
             night = n;
+            int dynAccent = M3Theme.accent(c);
             bg       = n ? 0xFF0B0D12 : 0xFFF3F4F7;
             surface  = n ? 0xFF151922 : 0xFFFFFFFF;
-            surface2 = n ? 0xFF1C212C : 0xFFF0F2F6;
+            surface2 = M3Theme.surfaceCard(c);
             stroke   = n ? 0x17FFFFFF : 0x14101828;
             text     = n ? 0xFFF2F4F8 : 0xFF11141A;
             text2    = n ? 0xFFA8B0BE : 0xFF545C6A;
             text3    = n ? 0xFF7A8394 : 0xFF7B8392;
-            accent   = n ? 0xFF7AB0FF : 0xFF2563EB;
+            accent   = dynAccent;
             onAccent = n ? 0xFF08101F : 0xFFFFFFFF;
             ripple   = n ? 0x26FFFFFF : 0x1A0B1A3A;
             green    = n ? 0xFF4ADE9A : 0xFF14A04B;
-            blue     = n ? 0xFF6AAEFF : 0xFF2563EB;
+            blue     = dynAccent;
             orange   = n ? 0xFFFFB25C : 0xFFE26E06;
             purple   = n ? 0xFFC792FF : 0xFF8B3CE0;
             red      = n ? 0xFFFF7A7A : 0xFFD42A2A;

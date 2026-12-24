@@ -137,6 +137,8 @@ final class HubWindowController: NSWindowController {
     private var bleTiles: [HubTile] = []
     private var wiredTile: HubTile?
     private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch(), ucSwitch = NSSwitch(), dndSwitch = NSSwitch()
+    private let otpSwitch = NSSwitch(), focusSyncSwitch = NSSwitch(), callPauseSwitch = NSSwitch()
+    private var audioTile: HubTile?
     private let needsBox = NSStackView()
     private let setupBox = NSStackView()
     private let lockDetail = NSTextField(labelWithString: "")
@@ -197,7 +199,15 @@ final class HubWindowController: NSWindowController {
         let netRow = section("Your devices", [
             tile("Pair a Phone", "Add or replace a phone", "plus.circle.fill", .systemPurple, #selector(LinkController.pair), phone: false),
             // 12-13 owner: "basic common sense to add pair and unpair": removing a phone was two menus deep.
-            tile("Your Devices", "See or remove paired phones and Macs", "iphone.and.arrow.forward", .systemPurple, #selector(LinkController.showDevices), phone: false)])
+            tile("Your Devices", "See or remove paired phones and Macs", "iphone.and.arrow.forward", .systemPurple, #selector(LinkController.showDevices), phone: false),
+            tile("Guest Wi-Fi QR", "Show a scannable Wi-Fi QR code", "qrcode", .systemPurple, #selector(LinkController.showGuestWifiQR), phone: false),
+            { let t = tile("Phone Audio", "Stream phone audio to this Mac", "waveform", .systemPurple, #selector(LinkController.togglePhoneAudioSink), phone: true)
+              audioTile = t; return t }()])
+        let continuityRow = section("Continuity", [
+            tile("Android Apps", "Browse the phone's apps (fallback to Mirror)", "square.grid.2x2.fill", .systemIndigo, #selector(LinkController.openAppLauncher), phone: true),
+            tile("Quick Search", "Search recent clips & actions", "magnifyingglass", .systemTeal, #selector(LinkController.openQuickSearch), phone: false),
+            tile("Sketch", "Mark up on phone & paste back", "pencil.tip.crop.circle", .systemPink, #selector(LinkController.openSketchOnPhone), phone: true),
+            tile("Folder Sync", "Sync a folder both ways", "arrow.triangle.2.circlepath.circle.fill", .systemCyan, #selector(LinkController.runFolderSync), phone: true)])
         // "Share This Mac's Wi-Fi with Phone" stays in the menu only: reading a Wi-Fi password needs the Mac's administrator
         // password, and the phone is nearly always on this Wi-Fi already (Ferry links over it).
 
@@ -205,12 +215,18 @@ final class HubWindowController: NSWindowController {
         lockSwitch.target = link; lockSwitch.action = #selector(LinkController.toggleLock)
         ucSwitch.target = link; ucSwitch.action = #selector(LinkController.toggleUniversal)
         dndSwitch.target = link; dndSwitch.action = #selector(LinkController.togglePhoneFocus)
+        otpSwitch.target = link; otpSwitch.action = #selector(LinkController.toggleAutoCopyOtp)
+        focusSyncSwitch.target = link; focusSyncSwitch.action = #selector(LinkController.toggleAutoSyncFocus)
+        callPauseSwitch.target = link; callPauseSwitch.action = #selector(LinkController.toggleCallAutoPause)
         lockDetail.font = .systemFont(ofSize: 11); lockDetail.textColor = .secondaryLabelColor
         let auto = section("Automatic", [
             switchRow(qsSwitch, "Receive with Quick Share", NSTextField(labelWithString: "Any Android phone on this Wi-Fi can send here; you accept each one")),
             switchRow(lockSwitch, "Lock this Mac when the phone leaves", lockDetail),
             switchRow(ucSwitch, "Use the phone past the right edge", NSTextField(labelWithString: "Push the pointer off the right side of the screen to drive the phone (Universal Control)")),
             switchRow(dndSwitch, "Phone Do Not Disturb", NSTextField(labelWithString: "Mirrors both ways: the phone's Do Not Disturb quiets Ferry's banners here")),
+            switchRow(otpSwitch, "Auto-copy OTP codes", NSTextField(labelWithString: "Copies incoming one-time codes everywhere (marked transient, skipped by history)")),
+            switchRow(focusSyncSwitch, "Sync Mac Focus to phone", NSTextField(labelWithString: "Mirrors Control Center Focus state onto the phone's Do Not Disturb")),
+            switchRow(callPauseSwitch, "Pause Mac media on call", NSTextField(labelWithString: "Uses CoreAudio output state + Accessibility; resumes only if Ferry paused")),
             switchRow(nil, "Always on while connected", NSTextField(labelWithString: "Notifications with reply · clipboard both ways · incoming calls · SMS codes"))],
             vertical: true)
 
@@ -225,9 +241,16 @@ final class HubWindowController: NSWindowController {
         loginButton = more("Open Ferry at Login", "Ferry starts quietly in the menu bar when you log in", #selector(LinkController.toggleLoginItem))
         loginButton.setButtonType(.switch)
         let settings = section("More", [
-            more("Far-Apart Relay…", "Where the phone and this Mac meet when they're far apart", #selector(LinkController.askRelay)),
-            more("Save Log for a Bug Report…", "Ferry's recent log with personal fields removed; you choose where it goes", #selector(LinkController.saveLogForBugReport)),
-            pageButton, loginButton])
+            NSStackView(views: [
+                more("Choose Sync Folder…", "Pick a local folder to sync with Download/FerrySync on your phone", #selector(LinkController.chooseFolderSync)),
+                more("Phone Mic…", "Use your phone's microphone over the encrypted link (BlackHole optional)", #selector(LinkController.startPhoneMic)),
+                more("Tablet Sidecar", "Extend this Mac's screen onto a paired Android tablet (opt-in)", #selector(LinkController.toggleSidecar))
+            ]),
+            NSStackView(views: [
+                more("Far-Apart Relay…", "Where the phone and this Mac meet when they're far apart", #selector(LinkController.askRelay)),
+                more("Save Log for a Bug Report…", "Ferry's recent log with personal fields removed; you choose where it goes", #selector(LinkController.saveLogForBugReport)),
+                pageButton, loginButton
+            ])], vertical: true)
 
         let hint = NSTextField(labelWithString: "Ferry is also in the menu bar: ⌃⌥F opens it from anywhere.")
         hint.font = .systemFont(ofSize: 11); hint.textColor = .tertiaryLabelColor
@@ -281,7 +304,7 @@ final class HubWindowController: NSWindowController {
         setupBox.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         setupBox.wantsLayer = true; setupBox.layer?.cornerRadius = 10
         setupBox.isHidden = true
-        let stack = NSStackView(views: [top, setupBox, needsBox, transferRow, see, send, phoneRow, netRow, auto, recent, settings, hint])
+        let stack = NSStackView(views: [top, setupBox, needsBox, transferRow, see, send, continuityRow, phoneRow, netRow, auto, recent, settings, hint])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 38, left: 22, bottom: 18, right: 22)
         // Nothing in the window may be squeezed: when a row appears or the Recent list grows, the window grows instead.
@@ -435,6 +458,11 @@ final class HubWindowController: NSWindowController {
         lockSwitch.state = link.lockWhenAway ? .on : .off
         ucSwitch.state = UniversalControl.enabled ? .on : .off
         dndSwitch.state = link.phoneFocus ? .on : .off; dndSwitch.isEnabled = on
+        otpSwitch.state = link.autoCopyOtp ? .on : .off
+        focusSyncSwitch.state = link.autoSyncFocus ? .on : .off
+        callPauseSwitch.state = link.callAutoPauseEnabled ? .on : .off
+        let audioOn = link.v2.audioBridge?.running == true
+        audioTile?.show(detail: audioOn ? "Streaming audio · click to stop" : "Stream phone audio to this Mac", on: audioOn)
         refreshWired()
         // P5.1: the Mac's own setup, one ordered list with a tick per step; hidden once every needed step is done.
         link.readMacNotifications()
