@@ -27,6 +27,7 @@ final class LogRedact {
         {"(serial=)(?!-)[^\\s,;]+", "$1<serial>"},
         {"/(?:storage/emulated/\\d+|sdcard)(?:/[^\\s:;]+)+", "<path>"},
         {"(?<![\\w/])/(?:DCIM|Download|Downloads|Pictures|Movies|Documents|Music|Android/media)(?:/[^\\s:;]+)+", "<path>"},
+        {"(?<![\\w/])(?:Download|Downloads)/[^\\s:;]+", "<path>"},
         {"(?<![\\w:])(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}(?![\\w:])", "<hw>"},
         {"(?<![\\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:%\\w+)?", "<ip6>"},
         {"(?<![\\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%\\w+)?", "<ip6>"},

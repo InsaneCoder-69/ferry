@@ -215,6 +215,12 @@ final class FsServer {
                     scan(f.getPath()); scan(to.getPath());
                     break;
                 }
+                case "fs_sha": {
+                    File f = resolve(m.optString("path"));
+                    if (!f.isFile()) throw new Exception("not a file");
+                    out.put2("sha256", FolderSync.sha256File(f));
+                    break;
+                }
                 default: throw new Exception("unknown request");
             }
             out.put2("ok", true);

@@ -65,6 +65,7 @@ final class FolderSyncRunner {
             try fm.createDirectory(at: root, withIntermediateDirectories: true)
         }
         let local = try scanLocal(root: root)
+        _ = try? fs.call(["t": "fs_mkdir", "path": Self.remoteFolder], timeout: 15)
         let remoteItems = (try? fs.list(Self.remoteFolder)) ?? []
         let remote = try scanRemote(fs: fs, items: remoteItems)
         let last = loadManifest()
@@ -124,10 +125,11 @@ final class FolderSyncRunner {
     private func scanRemote(fs: FsClient, items: [[String: Any]]) throws -> [FolderSync.Entry] {
         var out: [FolderSync.Entry] = []
         for o in items {
-            if o["dir"] as? Bool == true { continue }
-            guard let name = o["name"] as? String, !name.hasPrefix("."), FolderSync.isSafeRelativePath(name) else { continue }
-            let size = (o["size"] as? NSNumber)?.uint64Value ?? 0
-            let mtime = Int64(((o["mtime"] as? NSNumber)?.doubleValue ?? 0) / 1000.0)
+            // FsServer.fs_list returns compact keys: "n" (name), "d" (isDir), "s" (size), "m" (mtime ms).
+            if (o["d"] as? Bool ?? o["dir"] as? Bool) == true { continue }
+            guard let name = (o["n"] as? String) ?? (o["name"] as? String), !name.hasPrefix("."), FolderSync.isSafeRelativePath(name) else { continue }
+            let size = ((o["s"] as? NSNumber) ?? (o["size"] as? NSNumber))?.uint64Value ?? 0
+            let mtime = Int64((((o["m"] as? NSNumber) ?? (o["mtime"] as? NSNumber))?.doubleValue ?? 0) / 1000.0)
             let resp = try? fs.call(["t": "fs_sha", "path": "\(Self.remoteFolder)/\(name)"], timeout: 30)
             let sha = resp?["sha256"] as? String ?? ""
             if sha.count == 64 {

@@ -1847,24 +1847,6 @@ public class LinkService extends Service implements Link.Listener {
                 if (sa != null) main.post(sa::finish);
                 break;
             }
-            case "fs_sha": {
-                int rid = m.optInt("id");
-                String rel = m.optString("path", "");
-                laneWorker.execute(() -> {
-                    try {
-                        java.io.File base = android.os.Environment.getExternalStorageDirectory().getCanonicalFile();
-                        java.io.File f = new java.io.File(base, rel).getCanonicalFile();
-                        if (!f.getPath().startsWith(base.getPath() + java.io.File.separator) || !f.isFile()) {
-                            send(json("fs_r").put2("id", rid).put2("ok", false).put2("err", "not found"));
-                            return;
-                        }
-                        send(json("fs_r").put2("id", rid).put2("ok", true).put2("sha256", FolderSync.sha256File(f)));
-                    } catch (Throwable err) {
-                        send(json("fs_r").put2("id", rid).put2("ok", false).put2("err", "hash failed"));
-                    }
-                });
-                break;
-            }
             default: break;
         }
     }
@@ -2236,7 +2218,8 @@ public class LinkService extends Service implements Link.Listener {
             // (Android's exemption for system-bound services), so the one switch is enough on a new phone.
             if (FerryInput.on()) {
                 try { startActivity(ask); getSystemService(NotificationManager.class).cancel(notifId);
-                      FerryInput.log("opened " + ask.getAction() + " from the background via the control switch"); return true; }
+                      String what = ask.getAction() != null ? ask.getAction() : (ask.getComponent() != null ? ask.getComponent().getShortClassName() : "activity");
+                      FerryInput.log("opened " + what + " from the background via the control switch"); return true; }
                 catch (Exception e) { FerryInput.log("background open via the control switch failed: " + e); }
             }
             FerryInput.log("asked via a notification (no overlay permission" + (FerryInput.on() ? "" : ", control switch off") + ")");

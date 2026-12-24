@@ -4,7 +4,11 @@ import LinkCore
 /// Blocking requests to the phone's file server (Phone Files over the link). Called from the file browser's worker
 /// thread; answers and chunks arrive on the link's network queue.
 public final class FsClient {
-    public struct Failure: Error, CustomStringConvertible { public let description: String; public init(description: String) { self.description = description } }
+    public struct Failure: LocalizedError, CustomStringConvertible {
+        public let description: String
+        public var errorDescription: String? { description }
+        public init(description: String) { self.description = description }
+    }
 
     private let lock = NSLock()
     private var next: UInt32 = 0x7000_0000
@@ -45,7 +49,7 @@ public final class FsClient {
     static let noAnswer = "The phone did not answer"
     /// Safe to send twice: reads, and the phone's delete and mkdir answer ok when it is already done. Not rename, move
     /// or commit: the second would fail if the first got through and only its answer was lost.
-    static let repeatable: Set<String> = ["fs_list", "fs_read", "fs_stat", "fs_delete", "fs_mkdir"]
+    static let repeatable: Set<String> = ["fs_list", "fs_read", "fs_stat", "fs_delete", "fs_mkdir", "fs_sha"]
 
     private func collectOnce(_ m: [String: Any], timeout: TimeInterval) throws -> ([String: Any], Data) {
         guard var s = liveSession() else { throw Failure(description: "The phone is not connected") }

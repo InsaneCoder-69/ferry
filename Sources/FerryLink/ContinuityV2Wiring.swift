@@ -136,6 +136,7 @@ extension LinkController {
     func handleV2Message(_ m: [String: Any]) -> Bool {
         switch m["t"] as? String {
         case "app_list":
+            linkLog("v2: app_list received count=\((m["items"] as? [[String: Any]])?.count ?? 0)")
             v2.appLauncher?.gotList(m)
             return true
         case "app_icon":
@@ -145,6 +146,7 @@ extension LinkController {
             guard let pkg = m["pkg"] as? String else { return true }
             let state = m["state"] as? String ?? ""
             let slot = (m["slot"] as? NSNumber)?.intValue ?? -1
+            linkLog("v2: app_state state=\(state) slot=\(slot) reason=\(m["reason"] as? String ?? "")")
             if state == "live" {
                 let disp = (m["displayId"] as? NSNumber)?.intValue ?? -1
                 let w = (m["w"] as? NSNumber)?.intValue ?? 0
@@ -318,6 +320,7 @@ extension LinkController {
         let win = AppMirrorWindowController(
             entry: entry,
             send: { [weak self] msg in self?.session?.send(msg) },
+            onFallbackMirror: { [weak self] in self?.openMirror() },
             onClosed: { [weak self] pkg in
                 guard let self else { return }
                 self.v2.appWindows.removeValue(forKey: pkg)
@@ -502,5 +505,51 @@ extension LinkController {
         v2.notifRules = NotifRules()
         v2.saveNotifRules()
         rebuildMenu()
+    }
+
+    /// Diagnostic test hooks (active only when `linkTestHook` is enabled, same as all other LinkController hooks).
+    func handleV2Hook(_ cmd: String) {
+        if cmd == "closemirror" {
+            mirror?.close()
+            linkLog("v2: closed mirror")
+        } else if cmd == "applist" {
+            session?.send(["t": "app_list"])
+            linkLog("v2: requested app_list")
+        } else if cmd.hasPrefix("appopen:") {
+            let pkg = String(cmd.dropFirst(8))
+            openAppWindow(.init(package: pkg, label: pkg))
+            linkLog("v2: opened app window request")
+        } else if cmd == "appclose" {
+            let wins = Array(v2.appWindows.values)
+            for w in wins { w.window?.close() }
+            linkLog("v2: closed \(wins.count) app windows")
+        } else if cmd == "sketch" {
+            session?.send(["t": "sketch_open", "mime": "image/jpeg", "data": ""])
+            linkLog("v2: requested blank sketch")
+        } else if cmd == "sidecarprobe" {
+            linkLog("v2: sidecar CGVirtualDisplay available=\(SidecarDisplay.isPrivateApiAvailable())")
+        } else if cmd == "qrtest" {
+            let ok = WifiShare.qrImage(ssid: "FerryTestNet", password: "TestPassword123", size: 220) != nil
+            linkLog("v2: qrImage ok=\(ok)")
+        } else if cmd == "roles" {
+            linkLog("v2: roles count=\(v2.deviceRoles.count) list=\(v2.deviceRoles.all.map { "\($0.formFactor.rawValue):\($0.transportKind)" }.joined(separator: ","))")
+        } else if cmd == "notifrules" {
+            linkLog("v2: notifRules count=\(v2.notifRules.rules.count) allowlistOnly=\(v2.notifRules.allowlistOnly)")
+        } else if cmd == "audiostop" {
+            session?.send(["t": "audio_stop"])
+            v2.audioBridge?.stop(); v2.audioBridge = nil
+            linkLog("v2: audio stop sent")
+        } else if cmd.hasPrefix("fssha:") {
+            let rel = String(cmd.dropFirst(6))
+            let fsc = fs
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let r = try fsc.call(["t": "fs_sha", "path": rel], timeout: 15)
+                    linkLog("v2: fs_sha ok=\(r["ok"] as? Bool ?? false) sha=\(r["sha256"] as? String ?? "nil")")
+                } catch {
+                    linkLog("v2: fs_sha ok=false err=\(error.localizedDescription)")
+                }
+            }
+        }
     }
 }

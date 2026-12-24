@@ -1674,7 +1674,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 c.attachments = [att]
             }
             let post = { [center] in
-                linkLog("notification from \(c.subtitle) (reply: \(c.categoryIdentifier == "PHONE_REPLY"))")   // never the text: it's private
+                linkLog("notification from \(c.subtitle) (reply: \(canReply))")   // never the text: it's private
                 center.add(UNNotificationRequest(identifier: "n:" + key, content: c, trigger: nil))
             }
             guard m["resend"] as? Bool == true else { return post() }
@@ -3378,6 +3378,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             else if c == "windows" { linkLog("windows: " + NSApp.windows.map { "\($0.title.isEmpty ? String(describing: type(of: $0)) : $0.title) visible=\($0.isVisible)" }.joined(separator: " | ")) }
             else if c == "closefiles" { NSApp.windows.filter { $0.title.contains("Ferry") && $0.isVisible && $0.styleMask.contains(.titled) }.forEach { linkLog("closing window: \($0.title)"); $0.performClose(nil) } }
             else if c == "memstats" { linkLog(MemSnapshot.current().summary) }
+            else if c.hasPrefix("v2:") { handleV2Hook(String(c.dropFirst(3))) }
             else if c == "usbstate" { let next = usbNextTry == .distantPast ? "none" : "\(Int(usbNextTry.timeIntervalSinceNow))s"; linkLog("usb: session=\(session?.transportKind ?? "none") serial=\(usbSerial ?? "-") hint=\(phoneSaysUsb) pending=\(usbPending != nil) fails=\(usbFails) busy=\(usbBusy) nextTry=\(next) candidates=\(UsbAoa.candidates()) all=\(UsbAoa.describeAll()) accessory=\(UsbAoa.findAccessoryInterface().map { IOObjectRelease($0); return true } ?? false)") }
             else if c == "wiredstate" { linkLog("wired: state=\(wired.state) enabled=\(wired.enabled) in=\(wired.bytesIn) out=\(wired.bytesOut) sharing=\(WiredInternet.phoneIsSharing()) helper=\(NetHelper.installed)") }
             else if c == "wiredoff" { wired.stop("test") }
@@ -3888,7 +3889,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private func startNetMonitor() {
         let mon = NWPathMonitor()
         mon.pathUpdateHandler = { path in
-            let ifaces = path.availableInterfaces.map { "\($0.type)" }.sorted().joined(separator: ",")
+            let ifaces = Array(Set(path.availableInterfaces.map { "\($0.type)" })).sorted().joined(separator: ",")
             let desc = "\(path.status) [\(ifaces.isEmpty ? "none" : ifaces)]"
             DispatchQueue.main.async { [weak self] in
                 guard let self, desc != self.lastNetPath else { return }

@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NAME="Ferry"
-VERSION="${VERSION:-1.0.0}"
+MANIFEST_VER="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' android/AndroidManifest.xml 2>/dev/null | head -1 || true)"
+VERSION="${VERSION:-${MANIFEST_VER:-1.0.0}}"
 APP="build/$NAME.app"
 
 # FERRY_QUICK=1 (the dev deploy only): SwiftPM's native build system in its own folder. 12-13: a no-change build there

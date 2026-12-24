@@ -8,10 +8,12 @@ import LinkCore
 final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
     let entry: AppStream.Entry
     private let send: ([String: Any]) -> Void
+    private let onFallbackMirror: (() -> Void)?
     private let onClosed: (String) -> Void
     private let feed = H264Feed()
     private let display = AVSampleBufferDisplayLayer()
-    private let statusLabel = NSTextField(labelWithString: "Starting app window…")
+    private let statusLabel = NSTextField(wrappingLabelWithString: "Starting app window…")
+    private let fallbackButton = NSButton(title: "Open Phone Screen", target: nil, action: nil)
     private var frameQueue = AppStream.BoundedFrameQueue<Data>()
     private var needKey = true
     private var closedByPhone = false
@@ -32,9 +34,11 @@ final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
         override func mouseUp(with event: NSEvent) { sendPoint(event, action: 2) }
     }
 
-    init(entry: AppStream.Entry, send: @escaping ([String: Any]) -> Void, onClosed: @escaping (String) -> Void) {
+    init(entry: AppStream.Entry, send: @escaping ([String: Any]) -> Void,
+         onFallbackMirror: (() -> Void)? = nil, onClosed: @escaping (String) -> Void) {
         self.entry = entry
         self.send = send
+        self.onFallbackMirror = onFallbackMirror
         self.onClosed = onClosed
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 740),
                          styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -61,11 +65,19 @@ final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
         statusLabel.textColor = .white
         statusLabel.alignment = .center
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        fallbackButton.bezelStyle = .rounded
+        fallbackButton.target = self
+        fallbackButton.action = #selector(openPhoneScreenFallback)
+        fallbackButton.isHidden = true
+        fallbackButton.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(statusLabel)
+        root.addSubview(fallbackButton)
         NSLayoutConstraint.activate([
             statusLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            statusLabel.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-            statusLabel.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -32)
+            statusLabel.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: -16),
+            statusLabel.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -36),
+            fallbackButton.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            fallbackButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 12)
         ])
         w.contentView = root
         w.center()
@@ -81,13 +93,18 @@ final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
         switch state {
         case "live":
             statusLabel.isHidden = true
+            fallbackButton.isHidden = true
             window?.subtitle = "Live · VirtualDisplay"
         case "fallback":
             let why = m["reason"] as? String ?? "os_blocked"
             statusLabel.isHidden = false
-            statusLabel.stringValue = why == "limit_reached"
-                ? "Maximum of \(AppStream.maxConcurrentWindows) app windows are already open. Close one first."
-                : "This Android version or OEM blocked secondary display launch (\(why)). Use Phone Screen instead."
+            if why == "limit_reached" {
+                statusLabel.stringValue = "Maximum of \(AppStream.maxConcurrentWindows) app windows are already open. Close one first."
+                fallbackButton.isHidden = true
+            } else {
+                statusLabel.stringValue = "This Android version blocks launching apps in a separate window without system/Shizuku privileges. Use Phone Screen instead."
+                fallbackButton.isHidden = onFallbackMirror == nil
+            }
             window?.subtitle = "Unavailable"
         case "closed":
             closedByPhone = true
@@ -95,6 +112,12 @@ final class AppMirrorWindowController: NSWindowController, NSWindowDelegate {
         default:
             break
         }
+    }
+
+    @objc private func openPhoneScreenFallback() {
+        let cb = onFallbackMirror
+        window?.close()
+        cb?()
     }
 
     func video(flags: UInt8, data: Data) {

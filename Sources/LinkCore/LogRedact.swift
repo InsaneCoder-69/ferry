@@ -25,6 +25,7 @@ public enum LogRedact {
         (#"(serial=)(?!-)[^\s,;]+"#, "$1<serial>"),
         (#"/(?:storage/emulated/\d+|sdcard)(?:/[^\s:;]+)+"#, "<path>"),
         (#"(?<![\w/])/(?:DCIM|Download|Downloads|Pictures|Movies|Documents|Music|Android/media)(?:/[^\s:;]+)+"#, "<path>"),
+        (#"(?<![\w/])(?:Download|Downloads)/[^\s:;]+"#, "<path>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}(?![\w:])"#, "<hw>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:%\w+)?"#, "<ip6>"),
         (#"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?:%\w+)?"#, "<ip6>"),
@@ -86,6 +87,7 @@ public enum LogRedact {
         ("fs list /Download: Secret.pdf, Resume.docx", [], "fs list <file>: <entries>"),
         ("appstream: opened /DCIM/Camera/IMG_1.jpg; memstats: rss=18.2 MB foot=14.1 MB", [], "appstream: opened <path>; memstats: rss=18.2 MB foot=14.1 MB"),
         ("foldersync: synced /storage/emulated/0/Documents/notes.md -> /Users/alice/Sync/notes.md", [], "foldersync: synced <path> -> /Users/<user>/Sync/notes.md"),
+        ("test: Downloads/ferrytest-e2e-2m.bin: not there", [], "test: <path>: not there"),
     ]
 }
 

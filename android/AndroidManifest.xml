@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.ferry_mtp.ferry" android:versionCode="239" android:versionName="2.2.0">
+    package="io.github.ferry_mtp.ferry" android:versionCode="242" android:versionName="2.2.3">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
@@ -65,6 +65,8 @@
     </queries>
     <!-- P3.6: find UnifiedPush distributor apps (both builds). -->
     <queries><intent><action android:name="org.unifiedpush.android.distributor.REGISTER" /></intent></queries>
+    <!-- App Catalog (floating Mac app windows): see installed launcher apps without QUERY_ALL_PACKAGES. -->
+    <queries><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent></queries>
 
     <application android:label="Ferry" android:icon="@drawable/ic_launcher" android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">

@@ -27,6 +27,7 @@ public class LogRedactTest {
             {"fs list /Download: Secret.pdf, Resume.docx", "", "fs list <file>: <entries>"},
             {"appstream: opened /DCIM/Camera/IMG_1.jpg; memstats: rss=18.2 MB foot=14.1 MB", "", "appstream: opened <path>; memstats: rss=18.2 MB foot=14.1 MB"},
             {"foldersync: synced /storage/emulated/0/Documents/notes.md -> /Users/alice/Sync/notes.md", "", "foldersync: synced <path> -> /Users/<user>/Sync/notes.md"},
+            {"test: Downloads/ferrytest-e2e-2m.bin: not there", "", "test: <path>: not there"},
         };
         int bad = 0;
         for (String[] t : v) {

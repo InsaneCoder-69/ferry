@@ -129,13 +129,13 @@ final class AppWindowService {
             slot.surface = slot.codec.createInputSurface();
             slot.codec.start();
 
+            // Do NOT pass VIRTUAL_DISPLAY_FLAG_PUBLIC (requires MediaProjection / system permission on Android 14-16).
             int vdFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                    | DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
             slot.vd = dm.createVirtualDisplay("Ferry-" + pkg, w, h, density, slot.surface, vdFlags);
             if (slot.vd == null || slot.vd.getDisplay() == null) {
                 slot.release();
-                sink.onState(pkg, -1, "fallback", -1, 0, 0, "os_blocked");
+                sink.onState(pkg, -1, "fallback", -1, 0, 0, "os_blocked:null_display");
                 return;
             }
             int displayId = slot.vd.getDisplay().getDisplayId();
@@ -165,8 +165,10 @@ final class AppWindowService {
             Log.i(TAG, "appstream: opened display=" + displayId + " slot=" + slotIndex + " (" + w + "x" + h + ")");
         } catch (Throwable t) {
             slot.release();
-            Log.w(TAG, "appstream: fallback (" + t.getClass().getSimpleName() + ")");
-            sink.onState(pkg, -1, "fallback", -1, 0, 0, "os_blocked");
+            String msg = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : ": " + t.getMessage().replaceAll("\\s+", " "));
+            if (msg.length() > 140) msg = msg.substring(0, 140);
+            Log.w(TAG, "appstream: fallback (" + msg + ")");
+            sink.onState(pkg, -1, "fallback", -1, 0, 0, msg);
         }
     }
 
