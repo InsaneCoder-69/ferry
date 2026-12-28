@@ -20,6 +20,10 @@ final class CopySignal {
     private static final String[] COPIED = { "copied", "copy done", "कॉपी किया", "कॉपी हो", "copiado", "copié", "copiato",
             "kopiert", "disalin", "skopiowano", "скопировано", "已复制", "コピーしました" };
 
+    private static final String FERRY_PKG = "io.github.ferry_mtp.ferry";
+    private static final String SYSTEMUI_OEM = "(com\\.android|com\\.oplus|com\\.coloros)\\.systemui";
+    private static final String COPY_NOUNS = "(link|text|message|message text|code|address|url|number|to clipboard|link address|link text|all|email|email address|phone number|otp|upi id|image|photo|picture|selection|share link|invite link|video link|video url|post link|comment|value|path|username|name|html|markdown|prompt|response|order id|tracking number|coupon|coordinates|id|tweet|chat)";
+
     /**
      * @param type the event type; pkg its package; cls its class name (may be null)
      * @param text the event's text and content description, joined with spaces
@@ -30,16 +34,20 @@ final class CopySignal {
     static boolean looksLikeCopy(int type, String pkg, String cls, String text, String srcText, String viewId, String copyWord) {
         String s = undouble(norm(text)), src = undouble(norm(srcText));
         String p = pkg == null ? "" : pkg, c = cls == null ? "" : cls.toLowerCase(Locale.ROOT);
+        if (p.equals(FERRY_PKG)) return false;
         if (type == CLICKED) {
             return isCopyLabel(s, copyWord) || (s.isEmpty() && isCopyLabel(src, copyWord)) || isCopyId(viewId);
         }
-        if (type == WINDOW_STATE && p.equals("com.android.systemui")
+        boolean sysUi = p.matches(SYSTEMUI_OEM);
+        if (type == WINDOW_STATE && sysUi
                 && (c.contains("clipboard") || s.contains("clipboard") || hasCopied(s))) return true;   // Android 13+ overlay
         // Android 13+ overlay as it lays out: its window event often carries no text or class (seen on Android 16),
         // but its view is System UI's "clipboard_ui" (described "Clipboard").
-        if (type == CONTENT && p.equals("com.android.systemui")) return isClipboardUiId(viewId) || s.equals("clipboard");
+        if (type == CONTENT && sysUi) return isClipboardUiId(viewId) || s.equals("clipboard") || (s.length() <= 80 && hasCopied(s));
         if (type == NOTIFICATION || type == WINDOW_STATE) {
-            if (s.isEmpty() || s.length() > 120 || s.contains("ferry")) return false;   // long text: a page, not a "Copied"
+            if (s.isEmpty() || s.length() > 120) return false;   // long text: a page, not a "Copied"
+            // Ignore Ferry's own toasts even if pkg wasn't populated (legacy callers/tests).
+            if (p.isEmpty() && s.contains("ferry")) return false;
             return hasCopied(s);
         }
         return false;
@@ -47,13 +55,14 @@ final class CopySignal {
 
     static boolean isCopyLabel(String s, String copyWord) {
         if (s.isEmpty() || s.length() > 40) return false;
+        if (s.endsWith("!")) s = s.substring(0, s.length() - 1).trim();
         String w = copyWord == null ? "" : copyWord.trim().toLowerCase(Locale.ROOT);
         if (!w.isEmpty() && s.equals(w)) return true;
         // "Copy", "Copy link", "Copy text", "Copy to clipboard"; never "Copyright" or "Copy of report.pdf" (a file name)
         if (s.equals("copy")) return true;
         if (!s.startsWith("copy ")) return false;
         String rest = s.substring(5);
-        return rest.matches("(link|text|message|code|address|url|number|to clipboard|link address|link text|all|email|email address|phone number|otp|upi id)");
+        return rest.matches(COPY_NOUNS);
     }
 
     /** A view id whose name says copy: "com.whatsapp:id/menuitem_copy", ":id/action_copy", ":id/copy_link". */
@@ -66,8 +75,32 @@ final class CopySignal {
 
     /** System UI's clipboard overlay view: "com.android.systemui:id/clipboard_ui" (and makers' near names). */
     static boolean isClipboardUiId(String viewId) {
-        if (viewId == null || !viewId.startsWith("com.android.systemui:id/")) return false;
-        return viewId.substring(24).toLowerCase(Locale.ROOT).matches("clipboard(_overlay)?(_ui|_view|_container)?");
+        if (viewId == null) return false;
+        int i = viewId.indexOf(":id/");
+        if (i <= 0) return false;
+        String pkg = viewId.substring(0, i);
+        if (!pkg.matches(SYSTEMUI_OEM)) return false;
+        return viewId.substring(i + 4).toLowerCase(Locale.ROOT).matches("clipboard(_overlay|_popup|_toast)?(_ui|_view|_container|_content)?");
+    }
+
+    /**
+     * Whether a System UI clipboard overlay event should start a read.
+     * Keeps single-copy overlay redraws (seen up to ~6 s later) to one read, while allowing a second copy within 10 s
+     * whenever the user clicked inside an app after the previous copy/overlay.
+     */
+    static boolean shouldAcceptOverlay(long now, long overlaySeenAt, long lastPullAt, long lastUserClickAt) {
+        long baseline = Math.max(overlaySeenAt, lastPullAt);
+        if (baseline <= 0) return true;
+        if (lastUserClickAt > baseline + 500L) return true;
+        return now - baseline >= 10_000L;
+    }
+
+    /**
+     * Ignore System UI's own "Copied" popup/overlay right after Ferry put a Mac copy on the clipboard,
+     * but never drop an explicit Copy tap by the user.
+     */
+    static boolean shouldSuppressForMacClip(int eventType, long sinceMacClipMs) {
+        return eventType != CLICKED && sinceMacClipMs >= 0 && sinceMacClipMs < 2500L;
     }
 
     /** A view whose text and description are the same word arrives as "copy copy" (Android 16's text toolbar):
@@ -93,17 +126,123 @@ final class CopySignal {
      *  System.currentTimeMillis, not elapsedRealtime: 12-15 fix, the catch-up never sent before). */
     private static long syncAt;
     static synchronized void synced(long stamp) { if (stamp > syncAt) syncAt = stamp; }
+    static synchronized long syncAt() { return syncAt; }
+    /** Restores persisted syncAt across process restarts while ignoring future timestamps from clock jumps. */
+    static synchronized void loadSyncAt(long saved, long now) {
+        if (saved > 0 && saved <= now + 60_000L && saved > syncAt) syncAt = saved;
+    }
     /** An automatic send goes only for a copy newer than that; a copy stamped 0 (no time) counts as new. */
     static synchronized boolean isNew(long stamp) { return stamp <= 0 || stamp > syncAt; }
     /** Made within maxAgeMs before now (both System.currentTimeMillis); a copy with no time is not "recent". */
     static boolean recent(long stamp, long now, long maxAgeMs) { return stamp > 0 && stamp <= now && now - stamp <= maxAgeMs; }
     static synchronized void resetForTest() { syncAt = 0; }
 
-    /** A phone copy held while there was no link (uptime ms): why it is not sent once the Mac is back, or null to send.
+    /** A phone copy held while there was no link (elapsedRealtime ms): why it is not sent once the Mac is back, or null to send.
      *  Older than 30 min: stale. A Mac copy that reached the phone after it: the newest copy wins, as on the Mac. */
     static String heldClipSkip(long heldAt, long now, long macClipAt) {
         if (now - heldAt > 30 * 60_000L) return "older than 30 min";
         if (macClipAt > heldAt) return "the Mac copied something newer";
         return null;
+    }
+
+    /**
+     * Pure state machine for phone -> Mac clipboard delivery, confirmation (`clip_ok`), and retry across link drops
+     * or handovers (Wi-Fi <-> USB <-> relay <-> direct). All timestamps use monotonic `elapsedRealtime` ms.
+     */
+    static final class ClipState {
+        static final int INLINE_TEXT_LIMIT_BYTES = 1_500_000;
+        static final long STALE_WINDOW_MS = 30 * 60_000L;
+
+        static final class SendPlan {
+            final long seq;
+            final String text;
+            SendPlan(long seq, String text) { this.seq = seq; this.text = text; }
+        }
+
+        private long nextSeq = 1;
+        private long unconfirmedSeq;
+        private String unconfirmedText;
+        private long unconfirmedAt;
+        private String heldText;
+        private long heldAt;
+        private String confirmedLast;
+        private long macClipAt;
+
+        synchronized long macClipAt() { return macClipAt; }
+        synchronized boolean hasHeld() { return heldText != null; }
+
+        synchronized SendPlan onLocalText(String text, boolean auto, boolean connected, long now) {
+            if (text == null || text.isEmpty()) return null;
+            if (auto && (text.equals(confirmedLast) || text.equals(unconfirmedText))) return null;
+            if (!connected) {
+                heldText = text;
+                heldAt = now;
+                unconfirmedText = null;
+                unconfirmedSeq = 0;
+                return null;
+            }
+            heldText = null;
+            long seq = nextSeq++;
+            unconfirmedSeq = seq;
+            unconfirmedText = text;
+            unconfirmedAt = now;
+            return new SendPlan(seq, text);
+        }
+
+        /** Marks a copy (text or file URI) as applied from the Mac, clearing any older pending phone copy. */
+        synchronized void onRemote(String value, long now) {
+            confirmedLast = value;
+            macClipAt = now;
+            heldText = null;
+            unconfirmedText = null;
+            unconfirmedSeq = 0;
+        }
+
+        /** Records a `clip_ok` receipt from the Mac; ignores stale receipts for older sequence numbers. */
+        synchronized boolean onConfirm(long seq, int len, boolean ok) {
+            if (unconfirmedText == null) return false;
+            boolean match = seq > 0 ? (seq == unconfirmedSeq) : (len <= 0 || unconfirmedText.length() == len);
+            if (!match) return false;
+            if (ok) confirmedLast = unconfirmedText;
+            unconfirmedText = null;
+            unconfirmedSeq = 0;
+            return true;
+        }
+
+        /** Moves an unconfirmed copy into `held` when a session closes or is replaced before `clip_ok`. */
+        synchronized String onLinkClosed(long now) {
+            if (unconfirmedText == null) return null;
+            String t = unconfirmedText;
+            long at = unconfirmedAt;
+            unconfirmedText = null;
+            unconfirmedSeq = 0;
+            if (heldText != null || now - at > STALE_WINDOW_MS || macClipAt > at) return null;
+            heldText = t;
+            heldAt = at;
+            return t;
+        }
+
+        /** Returns the held copy to send (allocating a fresh seq and tracking unconfirmed), or null if stale/superseded. */
+        synchronized SendPlan takeHeld(long now, String[] skipReasonOut) {
+            if (heldText == null) return null;
+            String t = heldText;
+            long at = heldAt;
+            heldText = null;
+            String why = heldClipSkip(at, now, macClipAt);
+            if (why != null) {
+                if (skipReasonOut != null && skipReasonOut.length > 0) skipReasonOut[0] = why;
+                return null;
+            }
+            long seq = nextSeq++;
+            unconfirmedSeq = seq;
+            unconfirmedText = t;
+            unconfirmedAt = now;
+            return new SendPlan(seq, t);
+        }
+
+        /** Records a file URI sent/received on clipboard so auto sends skip duplicates until a new copy replaces it. */
+        synchronized void setConfirmedFile(String uriStr) { confirmedLast = uriStr; }
+        synchronized boolean isSameConfirmedFile(String uriStr) { return uriStr != null && uriStr.equals(confirmedLast); }
+        synchronized void clearConfirmedIfMatches(String value) { if (value != null && value.equals(confirmedLast)) confirmedLast = null; }
     }
 }

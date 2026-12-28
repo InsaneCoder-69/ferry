@@ -119,7 +119,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     var phoneName = ""
     var battery = ""
     var lastChange = NSPasteboard.general.changeCount
-    var lastSentHash = 0
+    var clipSync = ClipSync()
+    private var incomingClipText = Set<UInt32>()
     var incoming: [UInt32: (FileHandle, URL, Int64)] = [:]
     /// The name an incoming file gets in Downloads once it is complete; until then it is a hidden ".ferry-….part" file.
     private var incomingName: [UInt32: String] = [:]
@@ -376,7 +377,9 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     private var usbTimer: Timer?
     private var usbBusy = false
     private var usbPending: (serial: String, since: Date)?
-    private var usbFails = 0, usbNextTry = Date.distantPast
+    private var usbHealth = UsbHealth()
+    private var usbFails: Int { usbHealth.fails }
+    private var usbNextTry = Date.distantPast
     /// The phone said (over Wi-Fi) that it is plugged into a computer: lets the first switch happen before its serial is known.
     private var phoneSaysUsb = false
     private var usbSerial: String? {
@@ -386,7 +389,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     public var overUsb: Bool { session?.transportKind == "usb" && session?.isClosed == false }
 
     func startUsbWatch() {
-        usbTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.usbTick(); self?.checkAccessoryGate() }
+        usbTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if self.overUsb { self.usbHealth.checkStable(at: Date()) }
+            self.usbTick(); self.checkAccessoryGate()
+        }
         // P1.14: a plug, a mode change or the accessory appearing is acted on at once; the 5 s tick stays as the backstop.
         usbNotify = UsbNotify { [weak self] in self?.usbChanged() }
         if !(usbNotify?.start() ?? false) { linkLog("usb: no plug notifications; polling only") }
@@ -472,7 +479,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if usbAbsentSince == nil { usbAbsentSince = Date() }
             else if Date().timeIntervalSince(usbAbsentSince!) >= CablePick.modeChangeGap && usbFails > 0 {
                 // Physical unplug resets failure backoff so a newly plugged cable connects immediately.
-                usbFails = 0; usbNextTry = .distantPast
+                usbHealth.physicalUnplug(); usbNextTry = .distantPast
             }
         }
         else if let a = usbAbsentSince { lastUsbGap = Date().timeIntervalSince(a); usbAbsentSince = nil }
@@ -575,7 +582,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     linkLog("usb: accessory is not the paired phone"); u.close(); self.usbNextTry = Date().addingTimeInterval(30); return
                 }
                 self.usbPending = (u.serial, Date())
-                self.server.accept(UsbTransport(u))
+                self.server.accept(UsbTransport(u, skipBlindStaleClear: self.usbHealth.shouldSkipStaleClear))
             }
         }
     }
@@ -689,12 +696,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if session != nil && phoneBatteryFlipped {
             a.append(("Android switched Ferry on the phone back to “optimised” battery use (some phones do this after updates), so the Mac can lose the phone while it sleeps. Allow it again.", "Show on Phone", #selector(askPhoneBattery)))
         }
-        // D10 (owner, 12-11): phone control is optional (payment apps refuse to pay while it is on), so it is only
-        // asked for after something needed it, or to say it is paused for a payment.
+        // D10: phone control powers both Phone Screen control and automatic phone -> Mac clipboard (Android 10+ rule),
+        // so surface plainly whenever it is paused or off while connected.
         if session != nil && !phoneInput && phonePaused {
-            a.append(("Phone control paused itself so a payment app can pay. Android lets only you turn it back on: tap “Mac control paused” on the phone, or hold both volume keys if Ferry is the phone's Accessibility shortcut.", nil, nil))
-        } else if session != nil && !phoneInput && controlWanted {
-            a.append(("Mouse, keyboard and hotspot on the phone need “Ferry: use from Mac” turned on there (optional; it pauses itself while you pay).", "Show on Phone", #selector(askPhoneInput)))
+            a.append(("Auto clipboard (phone → Mac) paused for a payment app. Android lets only you turn it back on: tap Resume on your phone's notification, or hold both volume keys if Ferry is the Accessibility shortcut.", "Show on Phone", #selector(askPhoneInput)))
+        } else if session != nil && !phoneInput {
+            a.append(("Auto clipboard (phone → Mac) is off because “Ferry: use from Mac” is turned off on your phone. Mac → phone still syncs automatically.", "Turn On", #selector(askPhoneInput)))
         }
         return a
     }
@@ -774,12 +781,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// The cable session ended without opening (phone app not answering or unstable cable/port): exponential backoff
     /// (5 s → 10 → 20 → 40 → 80 → 160 → 300 s) stops minute-by-minute retry storms; physical unplug resets it.
     private func usbFailed() {
-        usbFails += 1
-        let delay = min(5.0 * pow(2.0, Double(min(usbFails - 1, 6))), 300.0)
-        usbNextTry = Date().addingTimeInterval(delay)
+        let res = usbHealth.handshakeFailed(at: Date())
+        usbNextTry = res.nextTry
+        if res.backoff > 5 { linkLog(String(format: "usb: retry backoff %.0f s (fail %d)", res.backoff, res.fails)) }
         // The phone isn't taking the cable (e.g. its app was reinstalled and lost the USB permission, or crashed):
         // re-plug it in software. Skip when macOS already dropped USB data on this port.
-        if !gateNoted && (usbFails == 2 || usbFails == 5) { replugInSoftware("the phone isn't taking the cable") }
+        if !gateNoted && res.shouldReplug { replugInSoftware("the phone isn't taking the cable") }
     }
 
     /// Android hands a re-plugged accessory to Ferry afresh (permission included); a stale one never opens again.
@@ -795,7 +802,11 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         weLeftCableAt = Date()
         DispatchQueue.global().async { [weak self] in
             UsbAoa.leaveAccessoryMode()
-            DispatchQueue.main.async { self?.weLeftCableAt = Date(); self?.usbBusy = false; self?.usbNextTry = Date().addingTimeInterval(2) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.weLeftCableAt = Date(); self.usbBusy = false
+                self.usbNextTry = max(self.usbNextTry, Date().addingTimeInterval(2))
+            }
         }
     }
     /// When an update went to the phone over the cable (CableAfterUpdate: its new copy reopens the cable).
@@ -1029,7 +1040,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         center.setNotificationCategories(baseNotifCategories)
         center.requestAuthorization(options: [.alert, .sound]) { ok, e in linkLog("notification auth: \(ok) \(e.map { "\($0)" } ?? "")") }
 
-        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.pollClipboard() }
+        let clipTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.pollClipboard() }
+        RunLoop.main.add(clipTimer, forMode: .common)
         // Finder/Services menu: "Send to Phone with Ferry" and "Send with Quick Share".
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
@@ -1288,7 +1300,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             }
             updateOverUsbAt = nil       // the cable came back by itself after an update: no re-plug needed later
             if let p = usbPending, !p.serial.isEmpty, usbSerial != p.serial { usbSerial = p.serial; linkLog("usb: remembered the phone's cable") }
-            usbPending = nil; usbFails = 0
+            usbPending = nil
+            usbHealth.opened(at: Date())   // do not clear prior failures until the session stays up for 60 s
         }
         if !["relay", "direct"].contains(s.transportKind) { directDropStandby() }          // P3.5
         if !directPark(s) { session?.close("replaced by \(s.transportKind)") }            // P3.5: a direct session parks the relay one
@@ -1346,13 +1359,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         if lockWhenAway { startPresence(s) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.askLinkOntoTether() }   // C (P1.14)
-        if let (u, n) = clipFileWaiting { clipFileWaiting = nil; lastSentHash = 0; sendClipFile(u, name: n) }
         farSendHeld()                               // P3.4: big files held while far apart go once the link allows them
-        // A copy sent on a link that was then replaced (cable ↔ Wi-Fi) closes without onClose's resend: send it again here.
-        if clipWaiting == nil, let t = clipUnconfirmed, -clipUnconfirmedAt.timeIntervalSinceNow < 60 { clipWaiting = t; clipUnconfirmed = nil }
-        if let t = clipWaiting, NSPasteboard.general.string(forType: .string) == t {
-            clipWaiting = nil; lastSentHash = t.hashValue; clipUnconfirmed = t; clipUnconfirmedAt = Date()
-            s.send(["t": "clip", "text": t]); linkLog("clip to phone (copied while away): \(t.utf8.count) bytes")
+        let clipAction = clipSync.linkOpened(currentText: NSPasteboard.general.string(forType: .string), now: Date())
+        if let f = clipAction.file {
+            send(file: f.url, clip: true, clipText: f.isText)
+            linkLog("clip to phone (copied while away): \(f.isText ? "text file " : "file ")\(f.name)")
+        } else if let out = clipAction.text {
+            s.send(["t": "clip", "text": out.text, "seq": out.seq])
+            linkLog("clip to phone (copied while away): \(out.text.utf8.count) bytes")
         }
         s.onClose = { [weak self, weak s] why in let closedAt = Date(); DispatchQueue.main.async {
             // A session that is no longer current (the parked relay) read the updated app's fresh hello: the phone's
@@ -1374,17 +1388,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if self.relayBase != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.relayTick() } }
             self.privnet.closed(s)
             self.universal.stop()
-            // A copy sent just before the link died (12-12: one sent on a dead relay socket was lost): the next link sends it again.
-            if let t = self.clipUnconfirmed, -self.clipUnconfirmedAt.timeIntervalSinceNow < 60, self.clipWaiting == nil {
-                self.clipWaiting = t; self.lastSentHash = 0
+            // A copy sent before the link died (including silent relay/Wi-Fi timeouts > 60 s): retry on the next link.
+            if let t = self.clipSync.linkClosed(now: Date()) {
                 self.macBeacon.bleSend(["t": "clip", "text": t])          // and over Bluetooth if that is up first
                 linkLog("clip to phone: not confirmed before the link closed; sending it again on the next link")
             }
-            self.clipUnconfirmed = nil
+            var cableAfterUpdate = false
             if ended?.transportKind == "usb", case .reopen(let wait) = CableAfterUpdate.onCableClosed(updateAt: self.updateOverUsbAt, now: Date()) {
                 // The new app copy already opened the accessory and sent its hello (the old session read it: "nonce out
                 // of order"). Reopen the cable now (the phone sends its hello again on the Mac's zero frame) instead
                 // of re-plugging, which tore that handshake down (12-12: ~12 s on Wi-Fi after every update).
+                cableAfterUpdate = true
                 self.updateOverUsbAt = nil
                 linkLog("usb: the phone app restarted after its update; reopening the cable (re-plug in \(Int(wait)) s if it isn't back)")
                 self.usbNextTry = Date()
@@ -1392,7 +1406,30 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 self.cableAfterUpdateCheck(after: wait, waitedOnce: false)
             }
             if let k = ended?.transportKind { self.lastEnded = (k, Date()) }
-            if ended?.transportKind == "usb" { self.cableEndedAt = Date() }
+            if ended?.transportKind == "usb" {
+                self.cableEndedAt = Date()
+                let ferryLeft = self.userChoseFiles || Date().timeIntervalSince(self.weLeftCableAt) < 10 || cableAfterUpdate
+                if ferryLeft {
+                    self.usbHealth.clearOpen()
+                } else {
+                    if let res = self.usbHealth.closed(at: closedAt, reason: why) {
+                        self.usbNextTry = max(self.usbNextTry, res.nextTry)
+                        linkLog(String(format: "usb: session ended early (%@); retry in %.0f s (fail %d)%@",
+                                       why, res.backoff, res.fails,
+                                       res.shouldReplug ? " — scheduling software re-plug" : ""))
+                        if !self.gateNoted && res.shouldReplug { self.replugInSoftware("repeated USB write timeouts") }
+                    }
+                    // On a USB write timeout the phone is often cgroup-frozen (UDP wakes queue unread); an FCM push
+                    // wakes it in ≤1–2 s. Throttle to 60 s instead of relayTick's 600 s.
+                    if why.hasPrefix("send: usb write:"), !self.soloActive, self.wakeBase != nil,
+                       closedAt.timeIntervalSince(self.relayWokeAt) > 60,
+                       let lt = self.phoneSecret(for: ended?.peerId ?? "") {
+                        self.relayWokeAt = closedAt
+                        linkLog("usb: write timeout; asking the relay to wake the phone now")
+                        self.relayWake(lt)
+                    }
+                }
+            }
             self.session = nil; self.battery = ""; self.phoneRinging = false; self.phoneInCall = false
             self.phoneMedia.clear()
             self.live.removeAll(); self.liveOrder.removeAll(); self.liveTick?.invalidate(); self.liveTick = nil; self.updateLiveTitle()
@@ -1416,7 +1453,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         rebuildMenu()
     }
 
-    func handle(_ m: [String: Any]) {
+    func handle(_ m: [String: Any], fromBle: Bool = false) {
         switch m["t"] as? String {
         case "tether_state":
             let on = m["on"] as? Bool ?? false, why = m["why"] as? String ?? ""
@@ -1632,8 +1669,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             guard let text = m["text"] as? String else { return }
             let pb = NSPasteboard.general
             pb.clearContents(); pb.setString(text, forType: .string)
-            lastChange = pb.changeCount; lastSentHash = text.hashValue
+            lastChange = pb.changeCount
+            clipSync.receivedRemoteText(text)
             if m["sensitive"] as? Bool != true { clipHistory.record(text, fromPhone: true) }
+            if !fromBle {
+                var ack: [String: Any] = ["t": "clip_ok", "ok": true, "n": (text as NSString).length]
+                if let seq = (m["seq"] as? NSNumber)?.intValue, seq > 0 { ack["seq"] = seq }
+                session?.send(ack)
+            }
             linkLog("clip from phone: \(text.utf8.count) bytes")
             hub.note("Clipboard from \(phoneName)")        // like Universal Clipboard: no banner for every copy
         case "notif":
@@ -1750,7 +1793,10 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if !clip { linkLog("file: receiving \(final) (\(size) bytes) over \(session?.transportKind ?? "?")") }   // the start, not only the end
             let url = clip ? clipDir(out: false).appendingPathComponent(final) : Self.partURL(id: id, name: final)
             if !clip { incomingName[id] = final; if let rid { incomingRid[id] = rid } }
-            if clip { incomingClip.insert(id) }
+            if clip {
+                incomingClip.insert(id)
+                if m["clipText"] as? Bool == true { incomingClipText.insert(id) }
+            }
             else if photos?.claim((name as NSString).lastPathComponent) == true { incomingPhoto.insert(id) }
             FileManager.default.createFile(atPath: url.path, contents: nil)
             if let h = try? FileHandle(forWritingTo: url) {
@@ -1771,7 +1817,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 if let doneRid { session?.send(["t": "file_bad", "rid": doneRid]) }
                 return
             }
-            if incomingClip.remove(id) != nil { return putClipFile(f.1) }
+            if incomingClip.remove(id) != nil { return putClipFile(f.1, isText: incomingClipText.remove(id) != nil) }
             if let final {          // complete: only now does it take its real name in Downloads
                 let dest = uniqueDownload(final)
                 do { try FileManager.default.moveItem(at: f.1, to: dest); f.1 = dest }
@@ -1812,10 +1858,17 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                  body: ok ? "Your phone joins it by itself when it's in range." : "Nothing was changed on the phone (\(m["why"] as? String ?? "cancelled")).")
         case "clip_ok":
             let ok = m["ok"] as? Bool ?? false
-            clipUnconfirmed = nil
-            linkLog("clip to phone: \(ok ? "on the phone's clipboard" : "the phone refused it") (\(m["n"] as? Int ?? 0) chars)")
-            if ok { if isViewLoadedHub { hub.note("Clipboard sent to \(phoneName)") } }
-            else { post(id: "clip", title: "\(phoneName) didn't take the clipboard", body: "Try again; if it keeps failing, open Ferry on the phone once.") }
+            let clipFile = m["clipFile"] as? Bool == true
+            let seq = (m["seq"] as? NSNumber)?.intValue
+            let n = (m["n"] as? NSNumber)?.intValue
+            let matched = clipSync.confirm(seq: seq, utf16Length: n, clipFile: clipFile, fromBle: fromBle)
+            if clipFile {
+                linkLog("clip to phone: file \(ok ? "on the phone's clipboard" : "the phone refused it") (\(n ?? 0) bytes)")
+            } else if matched || ok {
+                linkLog("clip to phone: \(ok ? "on the phone's clipboard" : "the phone refused it") (\(n ?? 0) chars)")
+            }
+            if ok && !clipFile && matched { if isViewLoadedHub { hub.note("Clipboard sent to \(phoneName)") } }
+            else if !ok && (matched || clipFile) { post(id: "clip", title: "\(phoneName) didn't take the clipboard", body: "Try again; if it keeps failing, open Ferry on the phone once.") }
         case "ring_state":
             let on = m["on"] as? Bool ?? false, failed = m["failed"] as? Bool ?? false
             linkLog("ring: phone says \(on ? "ringing" : failed ? "could not play a sound" : "stopped")")
@@ -1900,7 +1953,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("partial file kept for a resume: \(name) (\(have) of \(f.2) bytes)")
             return
         }
-        incomingClip.remove(id); incomingPhoto.remove(id)
+        incomingClip.remove(id); incomingClipText.remove(id); incomingPhoto.remove(id)
         try? FileManager.default.removeItem(at: f.1)
         linkLog("partial file removed: \(incomingName[id] ?? f.1.lastPathComponent)")
     }
@@ -1950,7 +2003,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         try? FileManager.default.removeItem(at: f.1)
         let name = incomingName.removeValue(forKey: id) ?? f.1.lastPathComponent
         let rid = incomingRid.removeValue(forKey: id)
-        incomingClip.remove(id)
+        incomingClip.remove(id); incomingClipText.remove(id)
         if incomingPhoto.remove(id) != nil { photos?.refused(name: name, note: "\(name) was cancelled") }
         if let rid {
             cancelledRids.add(rid)
@@ -2094,17 +2147,24 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
 
     // MARK: clipboard (Mac -> phone, automatic)
 
-    /// A copy made on the Mac while the phone was away (like Universal Clipboard, the latest one wins).
-    private var clipWaiting: String?
-    /// The last copy sent over the link that the phone hasn't confirmed yet (its clip_ok clears it).
-    private var clipUnconfirmed: String?
-    private var clipUnconfirmedAt = Date.distantPast
     private var incomingClip = Set<UInt32>()
 
-    /// The phone copied a picture or a file: a picture goes on the clipboard as itself (pastes into any app), anything else as a file (pastes in Finder).
-    func putClipFile(_ url: URL) {
+    /// The phone copied text (via clipText file), a picture, or a file: large text goes onto the pasteboard as `.string`,
+    /// a picture as itself (pastes into any app), and anything else as a file URL (pastes in Finder).
+    func putClipFile(_ url: URL, isText: Bool = false) {
         let pb = NSPasteboard.general
         pb.clearContents()
+        if isText, let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
+            pb.setString(text, forType: .string)
+            lastChange = pb.changeCount
+            clipSync.receivedRemoteText(text)
+            if text.utf8.count <= clipHistory.maxBytes { clipHistory.record(text, fromPhone: true) }
+            try? FileManager.default.removeItem(at: url)
+            linkLog("clip from phone: large text \(data.count) bytes")
+            hub.note("Clipboard from \(phoneName)")
+            return
+        }
+        var d: Data?
         if let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image),
            let data = try? Data(contentsOf: url), let img = NSImage(data: data) {
             pb.writeObjects([img])
@@ -2112,11 +2172,14 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if type != .png, let t = img.tiffRepresentation, let png = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) {
                 pb.setData(png, forType: .png)
             }
-            lastSentHash = (pb.data(forType: .png) ?? data).hashValue
+            d = ClipSync.digest(pb.data(forType: .png) ?? data)
         } else {
             pb.writeObjects([url as NSURL])
+            let key = url.path + "|" + ((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.description ?? "")
+            d = ClipSync.digest(key)
         }
         lastChange = pb.changeCount
+        clipSync.receivedRemoteFile(digest: d)
         linkLog("clip from phone: file \(url.lastPathComponent)")
         hub.note("Clipboard from \(phoneName)")
     }
@@ -2129,27 +2192,37 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         if let types = pb.types?.map(\.rawValue), types.contains(where: skip.contains) { return }
         // A copied file (Finder also puts its name as text: the file wins), then text, then a picture.
         if let url = Self.clipFile(pb) { return sendClipFile(url, name: url.lastPathComponent) }
-        if pb.string(forType: .string)?.isEmpty != false, let png = Self.clipImage(pb) {
-            let h = png.hashValue
-            guard h != lastSentHash else { return }
+        if pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false, let png = Self.clipImage(pb) {
             let url = clipDir(out: true).appendingPathComponent("Image.png")
-            guard (try? png.write(to: url)) != nil else { return }
-            lastSentHash = h
-            return sendClipFile(url, name: "Image.png")
+            guard (try? png.write(to: url, options: .atomic)) != nil else { return }
+            return sendClipFile(url, name: "Image.png", digest: ClipSync.digest(png))
         }
-        guard let text = pb.string(forType: .string), !text.isEmpty, text.utf8.count <= 256 * 1024,
-              text.hashValue != lastSentHash else { return }
+        guard let text = pb.string(forType: .string), !text.isEmpty else { return }
         clipHistory.record(text, fromPhone: false)
-        guard let s = session else {
-            clipWaiting = text                                         // sent when the phone is back
-            macBeacon.bleSend(["t": "clip", "text": text])             // and now over Bluetooth when it is near (≤ 4 KB)
+        dispatchLocalText(text, force: false)
+    }
+
+    func dispatchLocalText(_ text: String, force: Bool) {
+        let bytes = text.utf8.count
+        if !ClipSync.shouldInlineText(text) {
+            guard bytes <= ClipSync.maxTextFileBytes else {
+                linkLog("clip to phone: text too big for clipboard sync (\(bytes) bytes, max \(ClipSync.maxTextFileBytes))")
+                return
+            }
+            let data = Data(text.utf8)
+            let url = clipDir(out: true).appendingPathComponent("clipboard.txt")
+            guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+            return sendClipFile(url, name: "clipboard.txt", isText: true, digest: ClipSync.digest(data), force: force)
+        }
+        let connected = session != nil && session?.isClosed == false
+        guard let out = clipSync.localText(text, connected: connected, now: Date(), force: force) else {
+            if !connected {
+                macBeacon.bleSend(["t": "clip", "text": text])             // and now over Bluetooth when it is near (≤ 4 KB)
+            }
             return
         }
-        clipWaiting = nil
-        lastSentHash = text.hashValue
-        clipUnconfirmed = text; clipUnconfirmedAt = Date()
-        s.send(["t": "clip", "text": text])
-        linkLog("clip to phone: \(text.utf8.count) bytes")
+        session?.send(["t": "clip", "text": out.text, "seq": out.seq])
+        linkLog("clip to phone: \(bytes) bytes")
     }
 
     /// One regular file of at most 20 MB copied in Finder (bigger ones belong to Send File: every ⌘C must stay cheap).
@@ -2176,14 +2249,18 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         return d
     }
 
-    private var clipFileWaiting: (URL, String)?
-    private func sendClipFile(_ url: URL, name: String) {
-        let key = url.path + "|" + ((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.description ?? "")
-        if url.lastPathComponent != "Image.png" { guard key.hashValue != lastSentHash else { return }; lastSentHash = key.hashValue }
-        guard session != nil else { clipFileWaiting = (url, name); return }
-        clipFileWaiting = nil
-        send(file: url, clip: true)
-        linkLog("clip to phone: file \(name)")
+    private func sendClipFile(_ url: URL, name: String, isText: Bool = false, digest: Data? = nil, force: Bool = false) {
+        let d: Data
+        if let digest { d = digest }
+        else {
+            let key = url.path + "|" + ((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.description ?? "")
+            d = ClipSync.digest(key)
+        }
+        let pf = ClipSync.PendingFile(url: url, name: name, isText: isText, digest: d)
+        let connected = session != nil && session?.isClosed == false
+        guard clipSync.localFile(pf, connected: connected, force: force) else { return }
+        send(file: url, clip: true, clipText: isText)
+        linkLog("clip to phone: \(isText ? "text file " : "file ")\(name)")
     }
 
     // MARK: actions
@@ -2217,16 +2294,25 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     @objc func mediaNext() { phoneMedia.command("next") }
     @objc func mediaPrev() { phoneMedia.command("prev") }
 
+    @objc func onClipTileClick() {
+        if session != nil && !phoneInput {
+            askPhoneInput()
+        } else {
+            hub.note("Clipboard syncs automatically both ways")
+        }
+    }
+
+    /// Kept for the internal dev/test hook (`dev.ferrylink.cmd` "clip"); manual UI buttons are retired.
     @objc func sendClipboard() {
         let pb = NSPasteboard.general
-        if let url = Self.clipFile(pb) { lastSentHash = 0; return sendClipFile(url, name: url.lastPathComponent) }
-        if let t = pb.string(forType: .string), !t.isEmpty { sendOrBle(["t": "clip", "text": t]); return }
-        if let png = Self.clipImage(pb) {
+        if let url = Self.clipFile(pb) { return sendClipFile(url, name: url.lastPathComponent, force: true) }
+        if pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false, let png = Self.clipImage(pb) {
             let url = clipDir(out: true).appendingPathComponent("Image.png")
-            if (try? png.write(to: url)) != nil { lastSentHash = png.hashValue; sendClipFile(url, name: "Image.png") }
+            if (try? png.write(to: url)) != nil { sendClipFile(url, name: "Image.png", digest: ClipSync.digest(png), force: true) }
             return
         }
-        post(id: "clip", title: "Nothing copied on the Mac", body: "Copy some text, a picture or a file first, then click Clipboard.")
+        if let t = pb.string(forType: .string), !t.isEmpty { dispatchLocalText(t, force: true); return }
+        post(id: "clip", title: "Nothing copied on the Mac", body: "Copy some text, a picture or a file first.")
     }
 
     @objc func sendFiles() {
@@ -2253,7 +2339,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// the phone already removed the half-file. At most 3 times after the link dropped, and within 2 minutes of the cut.
     /// The Mac's own move to a better link (Wi-Fi replaced by the cable) doesn't count against those 3, else a single
     /// cable drop and the move back would use up two of them; such moves stop after 6, so a flapping link still ends.
-    private func resend(_ url: URL, clip: Bool, tries: Int, moves: Int, since: Date = Date(), rid: String? = nil) {
+    private func resend(_ url: URL, clip: Bool, clipText: Bool = false, tries: Int, moves: Int, since: Date = Date(), rid: String? = nil) {
         if let rid, cancelledRids.contains(rid) { waitingResends.remove(rid); return linkLog("file send: \(url.lastPathComponent) was cancelled; not sent again") }
         if let rid { waitingResends.insert(rid) }
         let gaveUp = { [weak self] (why: String) in if let rid { self?.waitingResends.remove(rid) }; linkLog(why) }
@@ -2268,12 +2354,12 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         guard let s = session, !s.isClosed else {
             if Date().timeIntervalSince(since) > 120 { return gaveUp("file send gave up (phone not back in 2 min): \(url.lastPathComponent)") }
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.resend(url, clip: clip, tries: tries, moves: moves, since: since, rid: rid) }
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.resend(url, clip: clip, clipText: clipText, tries: tries, moves: moves, since: since, rid: rid) }
         }
-        send(file: url, clip: clip, lane: false, tries: tries, moves: moves, rid: rid)
+        send(file: url, clip: clip, clipText: clipText, lane: false, tries: tries, moves: moves, rid: rid)
     }
 
-    func send(file url: URL, clip: Bool, lane useLane: Bool = true, tries: Int = 0, moves: Int = 0, rid ridIn: String? = nil) {
+    func send(file url: URL, clip: Bool, clipText: Bool = false, lane useLane: Bool = true, tries: Int = 0, moves: Int = 0, rid ridIn: String? = nil) {
         let rid = ridIn ?? UUID().uuidString.lowercased()
         // P3.4: far apart, files over 20 MB wait for a link that allows them (re-sends too: a cut big send must not
         // continue over the relay).
@@ -2299,20 +2385,22 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 guard self?.cancelledRids.contains(rid) == false else { self?.waitingResends.remove(rid); return }
                 let from = (have > 0 && have <= size) ? have : 0
                 if from > 0 { linkLog("file send: resuming \(url.lastPathComponent) at \(from) of \(size) bytes") }
-                self?.sendBody(s, h, url: url, size: size, clip: clip, tries: tries, moves: moves, rid: rid, from: from)
+                self?.sendBody(s, h, url: url, size: size, clip: clip, clipText: clipText, tries: tries, moves: moves, rid: rid, from: from)
             }
         }
-        sendBody(s, h, url: url, size: size, clip: clip, tries: tries, moves: moves, rid: rid, from: 0)
+        sendBody(s, h, url: url, size: size, clip: clip, clipText: clipText, tries: tries, moves: moves, rid: rid, from: 0)
     }
 
-    private func sendBody(_ s: Session, _ h: FileHandle, url: URL, size: Int64, clip: Bool, tries: Int, moves: Int, rid: String, from: Int64) {
+    private func sendBody(_ s: Session, _ h: FileHandle, url: URL, size: Int64, clip: Bool, clipText: Bool = false, tries: Int, moves: Int, rid: String, from: Int64) {
         if cancelledRids.contains(rid) { try? h.close(); waitingResends.remove(rid); return }
-        guard !s.isClosed else { try? h.close(); return resend(url, clip: clip, tries: tries + 1, moves: moves, rid: rid) }
+        guard !s.isClosed else { try? h.close(); return resend(url, clip: clip, clipText: clipText, tries: tries + 1, moves: moves, rid: rid) }
         if from > 0 { try? h.seek(toOffset: UInt64(from)) }
         let id = UInt32.random(in: 1..<V2ChunkID.rangeStart)      // 0x6F00_0000+ Continuity v2, 0x7000_0000+ Phone Files
         outgoing[id] = rid; waitingResends.remove(rid)
         if !clip { sendsByRid[rid] = (url, clip, tries, moves, false) }
-        s.send(["t": "file", "id": id, "name": url.lastPathComponent, "size": size, "clip": clip, "rid": rid, "from": from])
+        var offer: [String: Any] = ["t": "file", "id": id, "name": url.lastPathComponent, "size": size, "clip": clip, "rid": rid, "from": from]
+        if clipText { offer["clipText"] = true }
+        s.send(offer)
         let tid = "out:\(id)"
         TransferBoard.shared.start(tid, name: url.lastPathComponent, size: size, toPhone: true,
                                    quiet: url.path.hasPrefix(Bundle.main.bundlePath), initialDone: from)      // the phone app update
@@ -2361,7 +2449,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                     // the new link. Wait for it, so the rest goes over File transfer instead of Wi-Fi.
                     let wait: Double = s.transportKind == "usb" && !clip ? 2.5 : 0
                     DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-                        self.resend(url, clip: clip, tries: tries + (moved ? 0 : 1), moves: moves + (moved ? 1 : 0), rid: rid)
+                        self.resend(url, clip: clip, clipText: clipText, tries: tries + (moved ? 0 : 1), moves: moves + (moved ? 1 : 0), rid: rid)
                     }
                 }
             }
@@ -3064,12 +3152,15 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         switch m["t"] as? String {
         case "clip":
-            handle(m)
+            handle(m, fromBle: true)
             // A receipt, so the phone sends a copy again that Bluetooth lost (12-11: 1 of 3 lost next to a ring).
-            if let text = m["text"] as? String { macBeacon.bleSend(["t": "clip_ok", "ok": true, "n": (text as NSString).length]) }
+            if let text = m["text"] as? String {
+                var ack: [String: Any] = ["t": "clip_ok", "ok": true, "n": (text as NSString).length]
+                if let seq = (m["seq"] as? NSNumber)?.intValue, seq > 0 { ack["seq"] = seq }
+                macBeacon.bleSend(ack)
+            }
         case "clip_ok":
-            clipWaiting = nil                     // the phone has the Mac's copy: don't send it again when the link is back
-            handle(m)
+            handle(m, fromBle: true)
         case "notif":
             // App name and title only: never a body or a code over Bluetooth, even if a phone sent one.
             var n = m; n["text"] = ""; n["code"] = nil; n["reply"] = false
@@ -3664,7 +3755,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         lastChange = pb.changeCount
-        lastSentHash = code.hashValue
+        clipSync.markSeenText(code)
         return true
     }
 
@@ -3697,7 +3788,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         pb.clearContents(); pb.setString(text, forType: .string)
         lastChange = pb.changeCount
         clipHistory.record(text, fromPhone: false)
-        if let s = session { lastSentHash = text.hashValue; s.send(["t": "clip", "text": text]) }
+        dispatchLocalText(text, force: true)
         hub.note("Copied from Recent Clips")
     }
     @objc func clearClipHistory() {
@@ -4005,8 +4096,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         }
         m.addItem(.separator())
         for (t, s, k) in [("Show Phone Screen", #selector(openMirror), "p"), ("Ring Phone", #selector(ring), "r"), ("Send File to Phone…", #selector(sendFiles), "o"),
-                          ("Send Clipboard to Phone", #selector(sendClipboard), ""), ("Messages…", #selector(openMessages), ""),
-                          ("Call a Number…", #selector(dialNumber), "")] {
+                          ("Messages…", #selector(openMessages), ""), ("Call a Number…", #selector(dialNumber), "")] {
             let i = NSMenuItem(title: t, action: on ? s : nil, keyEquivalent: k); i.target = self; m.addItem(i)
         }
         let clips = NSMenuItem(title: "Recent Clips", action: nil, keyEquivalent: "")

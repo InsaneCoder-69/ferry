@@ -466,7 +466,7 @@ extension LinkController {
                 let pb = NSPasteboard.general
                 pb.clearContents(); pb.setString(text, forType: .string)
                 self.lastChange = pb.changeCount
-                if let s = self.session { self.lastSentHash = text.hashValue; s.send(["t": "clip", "text": text]) }
+                self.dispatchLocalText(text, force: true)
                 self.hub.note("Copied from Quick Search")
             },
             launchApp: { [weak self] entry in

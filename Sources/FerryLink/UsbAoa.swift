@@ -194,7 +194,11 @@ final class UsbAoa {
 /// The link session's byte pipe over the USB cable.
 final class UsbTransport: LinkTransport {
     let usb: UsbAoa
-    init(_ u: UsbAoa) { usb = u }
+    let skipBlindStaleClear: Bool
+    init(_ u: UsbAoa, skipBlindStaleClear: Bool = false) {
+        self.usb = u
+        self.skipBlindStaleClear = skipBlindStaleClear
+    }
     var kind: String { "usb" }
     var host: String? { nil }
     private var queue: DispatchQueue!

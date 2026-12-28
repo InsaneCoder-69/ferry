@@ -51,10 +51,13 @@ public protocol LinkTransport: AnyObject {
     func cancel()
     /// The peer still runs a session from before this transport opened (it may be stuck mid-frame): make it end.
     func endStalePeer()
+    /// When true, skip the blind 1.5 s `endStalePeer()` zero-burst (garbled/leftover bytes still trigger clearing).
+    var skipBlindStaleClear: Bool { get }
 }
 public extension LinkTransport {
     func sendControl(_ d: Data, done: @escaping (String?) -> Void) { send(d, done: done) }
     func endStalePeer() {}
+    var skipBlindStaleClear: Bool { false }
 }
 
 final class NWTransport: LinkTransport {
@@ -205,6 +208,7 @@ public final class Session {
     unowned let server: LinkServer
     var tx: FrameCipher?
     var rx: FrameCipher?
+    private var isKeepalive = false
     var lastRx = Date()
     /// When this session object was made (PhoneAppRestart: never drop a session newer than the update).
     public let openedAt = Date()
@@ -258,7 +262,7 @@ public final class Session {
     /// (its old session was still open; the stale frame ends it and the phone comes back), wait 15 s more, once.
     private func handshakeDeadline(_ after: Double, extended: Bool) {
         server.queue.asyncAfter(deadline: .now() + after) { [weak self] in
-            guard let self, self.tx == nil, !self.closed else { return }
+            guard let self, self.tx == nil, !self.isKeepalive, !self.closed else { return }
             if self.conn.kind == "relay", self.staleSkipped > 0, !extended {
                 linkLog("relay: waiting longer for the phone's new hello (its old session was still open)")
                 return self.handshakeDeadline(15, extended: true)
@@ -274,7 +278,7 @@ public final class Session {
         handshakeDeadline(10, extended: false)
         // On the cable the phone sends its hello the moment it opens. Silence means its old session is still stuck
         // reading half a frame (the cable was cut mid-transfer): clear it now instead of waiting out the timeouts.
-        if conn.kind == "usb" {
+        if conn.kind == "usb", !conn.skipBlindStaleClear {
             server.queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 guard let self, !self.closed, self.tx == nil, !self.heardAny, self.staleSkipped == 0, !self.resyncing else { return }
                 linkLog("usb: no hello yet; clearing the phone's stuck session"); self.conn.endStalePeer()
@@ -366,6 +370,17 @@ public final class Session {
 
     private var staleSkipped = 0
     func handshake1(_ body: Data) {
+        // Lightweight parallel Wi-Fi TCP keepalive while USB is up: sends a tiny {"p":1} frame every 6 s so Android/OEM
+        // freezers (ColorOS Hans) unfreeze the phone via the kernel TCP wakeup before USB's 15 s write timeout fires.
+        if let m = json(body), m["v"] as? Int == 1, m["mode"] as? String == "keepalive",
+           let id = m["id"] as? String, !id.isEmpty,
+           let ts = (m["ts"] as? NSNumber)?.int64Value,
+           let authB64 = m["auth"] as? String, let got = Data(base64Encoded: authB64),
+           abs(Int64(Date().timeIntervalSince1970) - ts) <= 300,
+           let s = server.store.secret(for: id),
+           LinkCrypto.equal(got, LinkCrypto.hmac(LinkCrypto.hkdf(s, "keep"), "keepalive", Data("\(id):\(ts)".utf8))) {
+            return serveUsbKeepalive()
+        }
         // Device keyring (KeyringLink.swift): a new device asks to join; its hello carries a commitment, not a key.
         if let m = json(body), m["v"] as? Int == 1, m["mode"] as? String == "join", let id = m["id"] as? String, !id.isEmpty {
             peerId = id; peerName = m["name"] as? String ?? "Android"
@@ -455,6 +470,7 @@ public final class Session {
                 return self.servePeerSync(kr)                                                   // not a phone session
             }
             self.send(["t": "welcome", "paired": lt != nil])
+            if self.conn.kind == "usb" { self.send(["t": "usb_keep"]) }
             self.startKeepalive()
             self.server.onSession?(self)
             if !self.server.holdNewSessions { self.readLoop() }
@@ -474,6 +490,28 @@ public final class Session {
         linkLog("reject: \(why)")
         writeFrame(encode(["err": why]))
         server.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.close(why) }
+    }
+
+    private func serveUsbKeepalive() {
+        // Authenticated zero-data TCP heartbeat for phones running over USB (never calls onSession or replaces USB).
+        isKeepalive = true
+        linkLog("usb: keepalive socket open")
+        writeFrame(encode(["ok": 1]))
+        let t = DispatchSource.makeTimerSource(queue: server.queue)
+        t.schedule(deadline: .now() + 6, repeating: 6)
+        t.setEventHandler { [weak self] in
+            guard let self, !self.closed else { return }
+            self.writeFrame(self.encode(["p": 1]))
+        }
+        t.resume(); timer = t
+        func drain() {
+            conn.receive(exactly: 1) { [weak self] d, err in
+                guard let self, !self.closed else { return }
+                if d == nil || err != nil { return self.close(err ?? "keepalive ended") }
+                drain()
+            }
+        }
+        drain()
     }
 
     // MARK: open session

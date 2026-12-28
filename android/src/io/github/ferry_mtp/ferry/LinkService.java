@@ -79,13 +79,38 @@ public class LinkService extends Service implements Link.Listener {
     private android.net.ConnectivityManager.NetworkCallback netCallback;
     private final java.util.List<BroadcastReceiver> dynamicReceivers = new java.util.ArrayList<>();
     private volatile Link link;
-    /** The last clipboard text that crossed the link (either way): never send it back. */
-    static volatile String lastClip;
-    /** When Ferry last put something from the Mac on the phone's clipboard (uptime ms). */
+    /** Sequence-tracked clipboard delivery/retry state (phone -> Mac). */
+    static final CopySignal.ClipState clipState = new CopySignal.ClipState();
+    /** In-process FIFO handoff map so large text never crosses Binder Intent extras (~1 MB limit). */
+    private static final java.util.LinkedHashMap<String, String> pendingClipTexts = new java.util.LinkedHashMap<>();
+    /** When Ferry last put something from the Mac on the phone's clipboard (elapsedRealtime ms). */
     static volatile long macClipAt;
     /** Wall-clock time of the newest clipboard copy sent to or received from the Mac (Android stamps each copy with
-     *  System.currentTimeMillis: ClipDescription.getTimestamp). An automatic send only goes when the phone's copy is newer. */
-    static void clipSynced(long stamp) { CopySignal.synced(stamp); }
+     *  System.currentTimeMillis: ClipDescription.getTimestamp). Persisted so restarts don't resend older copies. */
+    static void clipSynced(Context ctx, long stamp) {
+        CopySignal.synced(stamp);
+        long cur = CopySignal.syncAt();
+        if (ctx != null && cur > 0) prefs(ctx).edit().putLong("clipSyncAt", cur).apply();
+    }
+    static boolean newerThanLastSync(Context ctx, long stamp) {
+        if (ctx != null) CopySignal.loadSyncAt(prefs(ctx).getLong("clipSyncAt", 0), System.currentTimeMillis());
+        return CopySignal.isNew(stamp);
+    }
+    static void enqueueText(Context ctx, String text, boolean auto) {
+        if (text == null || text.isEmpty()) return;
+        String key = UUID.randomUUID().toString();
+        synchronized (pendingClipTexts) {
+            pendingClipTexts.put(key, text);
+            // FIFO eviction: keep newest entries if the service is stopped/restarted before consuming.
+            while (pendingClipTexts.size() > 8) {
+                java.util.Iterator<String> it = pendingClipTexts.keySet().iterator();
+                it.next();
+                it.remove();
+            }
+        }
+        ctx.startService(new Intent(ctx, LinkService.class).setAction(ACTION_SEND_TEXT)
+                .putExtra("textKey", key).putExtra("auto", auto));
+    }
     /** A copy stamped 0 (an app that set no time) counts as new, as before. */
     static final int V2_AUDIO_CHUNK_ID = 0x6F000001;
     static final int V2_APP_VIDEO_BASE = 0x6F000010;
@@ -246,6 +271,121 @@ public class LinkService extends Service implements Link.Listener {
         worker.removeCallbacksAndMessages(null); worker.post(this::connectLoop);
     }
     private void releaseTryWake() { android.os.PowerManager.WakeLock w = tryWake; if (w != null && w.isHeld()) w.release(); }
+    // Held only while a USB accessory session is up (phone is charging on the cable): bounded 120 s lease renewed in
+    // keepalive() so a hang/destroy can never wedge the phone awake indefinitely.
+    private static final long USB_WAKE_LEASE_MS = 120_000L;
+    private android.os.PowerManager.WakeLock usbWake;
+    private volatile Link usbWakeOwner;
+    private void acquireUsbWake(Link owner) {
+        synchronized (linkLock) {
+            if (stopNow || owner.closed) return;
+            usbWakeOwner = owner;
+            try {
+                if (usbWake == null) {
+                    usbWake = getSystemService(android.os.PowerManager.class).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ferry:usb");
+                    usbWake.setReferenceCounted(false);
+                }
+                boolean wasHeld = usbWake.isHeld();
+                usbWake.acquire(USB_WAKE_LEASE_MS);
+                if (!wasHeld) FerryInput.log("usb: wake lock held while cable link is up");
+            } catch (Throwable t) { FerryInput.log("usb: wake lock failed (" + t + ")"); }
+        }
+    }
+    private void renewUsbWake(Link owner) {
+        synchronized (linkLock) {
+            if (stopNow || owner == null || owner.closed || !owner.overUsb || usbWakeOwner != owner) return;
+            try { if (usbWake != null) usbWake.acquire(USB_WAKE_LEASE_MS); } catch (Throwable ignored) { }
+        }
+    }
+    private void releaseUsbWake(Link owner) {
+        synchronized (linkLock) {
+            if (owner != null && usbWakeOwner != owner) return;
+            usbWakeOwner = null;
+            android.os.PowerManager.WakeLock w = usbWake;
+            if (w != null && w.isHeld()) {
+                try { w.release(); } catch (Throwable ignored) { }
+            }
+        }
+    }
+    // Lightweight parallel Wi-Fi TCP keepalive socket while a USB session is up (requested by the Mac via "usb_keep").
+    // Incoming TCP frames unfreeze ColorOS/realme UI Hans in the kernel before USB's 15 s write timeout can fire.
+    private volatile Link usbKeepOwner;
+    private volatile java.net.Socket usbKeepSock;
+    private volatile Thread usbKeepThread;
+    private void startUsbKeepalive() {
+        final Link owner = link;
+        if (owner == null || !owner.overUsb || owner.closed || stopNow) return;
+        synchronized (linkLock) {
+            if (usbKeepOwner == owner) return;
+            stopUsbKeepaliveLocked();
+            usbKeepOwner = owner;
+            Thread t = new Thread(() -> runUsbKeepalive(owner), "ferry-usb-keep");
+            t.setDaemon(true);
+            usbKeepThread = t;
+            t.start();
+        }
+    }
+    private void runUsbKeepalive(Link owner) {
+        while (!stopNow && link == owner && owner.overUsb && !owner.closed) {
+            String host = prefs(this).getString("host", null);
+            String ltB64 = getSecret(prefs(this), "lt");
+            if (host == null || host.isEmpty() || ltB64.isEmpty()) return;
+            java.net.Socket s = null;
+            try {
+                s = new java.net.Socket();
+                s.connect(new java.net.InetSocketAddress(host, Link.PORT), 2500);
+                s.setTcpNoDelay(true);
+                s.setSoTimeout(25_000);
+                synchronized (linkLock) {
+                    if (usbKeepOwner != owner || owner.closed || stopNow) { s.close(); return; }
+                    usbKeepSock = s;
+                }
+                String pid = phoneId();
+                long ts = System.currentTimeMillis() / 1000L;
+                byte[] lt = Base64.decode(ltB64, Base64.DEFAULT);
+                byte[] kKeep = LinkCrypto.hkdf(lt, "keep");
+                byte[] tag = LinkCrypto.auth(kKeep, "keepalive", (pid + ":" + ts).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                byte[] hello = new JSONX().put2("v", 1).put2("mode", "keepalive")
+                        .put2("id", pid).put2("ts", ts)
+                        .put2("auth", Base64.encodeToString(tag, Base64.NO_WRAP))
+                        .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                java.io.DataOutputStream dos = new java.io.DataOutputStream(s.getOutputStream());
+                dos.writeInt(hello.length); dos.write(hello); dos.flush();
+                java.io.DataInputStream dis = new java.io.DataInputStream(s.getInputStream());
+                int n = dis.readInt();
+                if (n <= 0 || n > 1024) break;
+                byte[] reply = new byte[n]; dis.readFully(reply);
+                JSONObject r = new JSONObject(new String(reply, java.nio.charset.StandardCharsets.UTF_8));
+                if (r.optInt("ok") != 1) { FerryInput.log("usb: keepalive rejected"); return; }
+                while (!stopNow && link == owner && owner.overUsb && !owner.closed) {
+                    int fn = dis.readInt();
+                    if (fn <= 0 || fn > 4096) break;
+                    byte[] body = new byte[fn]; dis.readFully(body);
+                }
+            } catch (Exception ignored) {
+                // Different network, Wi-Fi off, or VPN blocking LAN: back off quietly and let USB carry on.
+            } finally {
+                if (s != null) try { s.close(); } catch (Exception ignored) { }
+                synchronized (linkLock) { if (usbKeepSock == s) usbKeepSock = null; }
+            }
+            if (!stopNow && link == owner && owner.overUsb && !owner.closed) {
+                try { Thread.sleep(15_000); } catch (InterruptedException e) { return; }
+            }
+        }
+    }
+    private void stopUsbKeepalive(Link owner) {
+        synchronized (linkLock) {
+            if (owner != null && usbKeepOwner != owner) return;
+            stopUsbKeepaliveLocked();
+        }
+    }
+    private void stopUsbKeepaliveLocked() {
+        usbKeepOwner = null;
+        java.net.Socket s = usbKeepSock; usbKeepSock = null;
+        if (s != null) try { s.close(); } catch (Exception ignored) { }
+        Thread t = usbKeepThread; usbKeepThread = null;
+        if (t != null) t.interrupt();
+    }
     private void scheduleRetryAlarm(long inMs) {
         if (retryAlarm == null) retryAlarm = android.app.PendingIntent.getBroadcast(this, 7, new Intent(ACTION_RETRY).setPackage(getPackageName()),
                 android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
@@ -384,6 +524,7 @@ public class LinkService extends Service implements Link.Listener {
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
+        CopySignal.loadSyncAt(prefs(this).getLong("clipSyncAt", 0), System.currentTimeMillis());
         BleChannel.init(this);
         Crashes.start(this);
         try { Push.start(getApplicationContext()); } catch (Throwable t) { FerryInput.log("push: not started (" + t + ")"); }   // P3.3/P3.6
@@ -701,16 +842,17 @@ public class LinkService extends Service implements Link.Listener {
             // No code: ask the Mac to add this phone to its Ferry devices instead (device keyring).
             worker.post(() -> { try { if (code == null || code.isEmpty()) join(host); else pair(host, code); } finally { pairPending = false; } });
         } else if (ACTION_SEND_TEXT.equals(a)) {
-            String text = i.getStringExtra("text");
-            if (text != null && !(i.getBooleanExtra("auto", false) && text.equals(lastClip))) {
-                lastClip = text;
-                send(json("clip").put2("text", text));
-            }
+            String key = i.getStringExtra("textKey");
+            String text;
+            if (key != null) { synchronized (pendingClipTexts) { text = pendingClipTexts.remove(key); } }
+            else text = i.getStringExtra("text");
+            if (text != null) sendClipText(text, i.getBooleanExtra("auto", false));
         } else if (ACTION_SEND_FILE.equals(a)) {
             Uri u = i.getData();
             boolean clip = i.getBooleanExtra("clip", false);
-            if (u != null && clip && !(u.toString().equals(lastClip))) { lastClip = u.toString(); queueSend(u, true, -1); }
-            else if (u != null && !clip) queueSend(u, false, -1, i.getStringExtra("share"), i.getIntExtra("shareN", 1));
+            boolean auto = i.getBooleanExtra("auto", false);
+            if (u != null && clip && !(auto && clipState.isSameConfirmedFile(u.toString()))) queueSend(u, true, -1, null, 1, false);
+            else if (u != null && !clip) queueSend(u, false, -1, i.getStringExtra("share"), i.getIntExtra("shareN", 1), false);
         } else if (ACTION_LANE.equals(a)) {           // 12-13: the lane question's answer (its notification or LaneAskActivity)
             laneAnswered(i.getStringExtra("key"), i.getBooleanExtra("fast", false));
         } else if (ACTION_CANCEL_XFER.equals(a)) {
@@ -731,6 +873,8 @@ public class LinkService extends Service implements Link.Listener {
         instance = null;
         PrivNet.shutdown();
         cancelRetryAlarm();
+        stopUsbKeepalive(null);
+        releaseUsbWake(null);
         if (link != null) link.close();
         java.net.DatagramSocket ws = wakeSocket; wakeSocket = null;
         if (ws != null) try { ws.close(); } catch (Exception ignored) { }
@@ -1145,6 +1289,7 @@ public class LinkService extends Service implements Link.Listener {
     /** Runs an open session on the worker thread until it ends. */
     private void session(Link l) {
         link = l;
+        if (l.overUsb) acquireUsbWake(l);
         FerryInput.flushHeld(l);                // first, so every line logged in this session start is kept too (HeldLog)
         PrivNet.linkStarted(l.peer());          // step 4
         failingSince = 0;            // also for a cable session, which doesn't go through connectLoop
@@ -1183,10 +1328,21 @@ public class LinkService extends Service implements Link.Listener {
         } catch (Throwable ignored) { } }
         if (pendingWifiResult != null && SystemClock.uptimeMillis() - pendingWifiResultAt < 60_000) send(pendingWifiResult);
         pendingWifiResult = null;
-        try { l.run(this); } catch (Exception e) { FerryInput.log("session ended (" + l.kind() + "): " + e, true); }
-        l.close();
+        try {
+            try { l.run(this); } catch (Exception e) { FerryInput.log("session ended (" + l.kind() + "): " + e, true); }
+        } finally {
+            l.close();
+            if (l.overUsb) { stopUsbKeepalive(l); releaseUsbWake(l); }
+        }
         FerryInput.held.died(l);                // never confirmed (e.g. the Mac turned it away): its lines go back
         PrivNet.linkEnded(l.peer());            // step 4
+        // Promote an unconfirmed phone copy BEFORE checking replacement, so Wi-Fi <-> USB <-> relay handovers never lose it.
+        String promoted = clipState.onLinkClosed(SystemClock.elapsedRealtime());
+        if (promoted != null) {
+            FerryInput.log("clip: not confirmed before the link closed; will send again");
+            if (link != null && !link.closed) sendHeldClip();
+            else BleChannel.offer(json("clip").put2("text", promoted));
+        }
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
         if (l.viaDirect) {                  // P3.5: the direct path ended: back to the relay link that waited
             Link sb = relayStandby; relayStandby = null;
@@ -1224,6 +1380,7 @@ public class LinkService extends Service implements Link.Listener {
     private long mainTickUp = android.os.SystemClock.uptimeMillis(), mainTickEl = android.os.SystemClock.elapsedRealtime(), mainExpect = 1000;
     private volatile long linkSetAt;
     private volatile Object linkSeen;
+    private final java.util.concurrent.atomic.AtomicLong cableGraceUntil = new java.util.concurrent.atomic.AtomicLong();
     private void startPauseWatch() {
         pauseWatchStop = false;
         Thread t = new Thread(() -> {
@@ -1240,6 +1397,10 @@ public class LinkService extends Service implements Link.Listener {
         t.start();
     }
     private void notePause(String who, long upGap, long elGap) {
+        long nowEl = android.os.SystemClock.elapsedRealtime();
+        if (elGap >= CableWatch.PAUSE_TRIGGER_MS) {
+            cableGraceUntil.accumulateAndGet(nowEl + CableWatch.GRACE_MS, Math::max);
+        }
         if (elGap < 3000) return;            // gaps are lateness past the planned tick
         Link u = link;
         long setAt;
@@ -1267,8 +1428,9 @@ public class LinkService extends Service implements Link.Listener {
         long up = android.os.SystemClock.uptimeMillis(), el = android.os.SystemClock.elapsedRealtime();
         notePause("main thread", up - mainTickUp - mainExpect, el - mainTickEl - mainExpect);
         mainTickUp = up; mainTickEl = el;
+        long nowEl = android.os.SystemClock.elapsedRealtime();
         boolean onCable = u != null && !u.closed && u.overUsb;
-        if (onCable && u.fastPings && android.os.SystemClock.elapsedRealtime() - u.lastRx > 3000) {
+        if (CableWatch.shouldDrop(onCable, u != null && u.fastPings, nowEl, u == null ? nowEl : u.lastRx, cableGraceUntil.get())) {
             FerryInput.log("usb: the Mac went quiet on the cable for 3 s; ending it so Wi-Fi takes over", true);
             u.close();
         }
@@ -1279,7 +1441,11 @@ public class LinkService extends Service implements Link.Listener {
     static final long RELAY_SILENT_MS = 330_000;     // the Mac's relay ping is every 300 s (Link.swift)
     private void keepalive() {
         Link u = link;      // a USB read does not time out by itself: the Mac pings every 10 s
-        if (u != null && u.overUsb && android.os.SystemClock.elapsedRealtime() - u.lastRx > 35_000) { Log.i(TAG, "usb link silent: closing"); u.close(); }
+        long nowEl = android.os.SystemClock.elapsedRealtime();
+        if (u != null && !u.closed && u.overUsb) renewUsbWake(u);
+        if (CableWatch.shouldDropSlow(u != null && !u.closed && u.overUsb, nowEl, u == null ? nowEl : u.lastRx, cableGraceUntil.get())) {
+            Log.i(TAG, "usb link silent: closing"); u.close();
+        }
         // 12-13 live: over the relay the Mac pings every 5 min and the relay's own pings keep the socket reading, so a
         // Mac that is gone (moved relay, crashed) was never noticed. Nothing from it for 5.5 min: link again.
         if (u != null && u.viaRelay && !u.closed && android.os.SystemClock.elapsedRealtime() - u.lastRx > RELAY_SILENT_MS) {
@@ -1305,11 +1471,13 @@ public class LinkService extends Service implements Link.Listener {
     void send(JSONX m) {
         Link l = link;
         if (l == null || l.closed) {
-            // A phone copy with no link: kept for when the Mac is back (like the Mac's own clipWaiting), so a copy made
-            // while apart still lands on the Mac by itself. Also when Bluetooth may carry it now: that send can be lost.
+            // A phone copy with no link (direct caller fallback): keep it for when the Mac is back too.
             if ("clip".equals(m.optString("t"))) {
-                heldClip = m.optString("text", null); heldClipAt = SystemClock.uptimeMillis();
-                FerryInput.log("clip: no link; held for when the Mac is back");
+                String t = m.optString("text", null);
+                if (t != null && !t.isEmpty()) {
+                    clipState.onLocalText(t, false, false, SystemClock.elapsedRealtime());
+                    FerryInput.log("clip: no link; held for when the Mac is back");
+                }
             }
             BleChannel.offer(m);                                        // only clip, notif and their answers pass
             return;
@@ -1317,21 +1485,59 @@ public class LinkService extends Service implements Link.Listener {
         sender.execute(() -> { try { l.send(m); } catch (Exception e) { Log.w(TAG, "send failed: " + e); l.close(); } });
     }
 
-    private static volatile String heldClip;
-    private static volatile long heldClipAt;
+    private boolean heldTimerPending;
+
+    private void sendClipText(String text, boolean auto) {
+        if (text == null || text.isEmpty()) return;
+        long now = SystemClock.elapsedRealtime();
+        boolean up = linkUp();
+        byte[] utf8 = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (utf8.length > CopySignal.ClipState.INLINE_TEXT_LIMIT_BYTES) {
+            if (utf8.length > (20 << 20)) {
+                FerryInput.log("clip: text too big for clipboard sync (" + utf8.length + " bytes, max 20 MB)");
+                return;
+            }
+            java.io.File outDir = new java.io.File(getCacheDir(), "clip-out");
+            outDir.mkdirs();
+            java.io.File tmp = new java.io.File(outDir, "clipboard.txt.tmp");
+            java.io.File f = new java.io.File(outDir, "clipboard.txt");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) { fos.write(utf8); }
+            catch (Exception e) { tmp.delete(); FerryInput.log("clip: could not stage large text: " + e); return; }
+            if (!tmp.renameTo(f)) { tmp.delete(); FerryInput.log("clip: could not finalize staged large text"); return; }
+            FerryInput.log("clip: staging large text (" + utf8.length + " bytes) as clipText file");
+            queueSend(Uri.fromFile(f), true, -1, null, 1, true);
+            return;
+        }
+        CopySignal.ClipState.SendPlan plan = clipState.onLocalText(text, auto, up, now);
+        if (plan == null) {
+            if (!up && clipState.hasHeld()) {
+                FerryInput.log("clip: no link; held for when the Mac is back");
+                BleChannel.offer(json("clip").put2("text", text));
+            }
+            return;
+        }
+        send(json("clip").put2("text", plan.text).put2("seq", plan.seq));
+    }
+
     /** A held phone copy goes when a session opens: if under 30 min old, and only if no Mac copy reached the phone
      *  since (the newest copy wins, as on the Mac). A short wait lets the Mac's own held copy arrive first. */
     private void sendHeldClip() {
-        String t = heldClip;
-        if (t == null) return;
+        if (!clipState.hasHeld()) return;
+        synchronized (this) {
+            if (heldTimerPending) return;
+            heldTimerPending = true;
+        }
         main.postDelayed(() -> {
-            String now = heldClip; long at = heldClipAt;
-            if (now == null || !now.equals(t) || link == null) return;
-            heldClip = null;
-            String why = CopySignal.heldClipSkip(at, SystemClock.uptimeMillis(), macClipAt);
-            if (why != null) { FerryInput.log("clip: held copy not sent: " + why); return; }
-            FerryInput.log("clip: held copy sent now the Mac is back (" + now.length() + " chars)");
-            send(json("clip").put2("text", now));
+            synchronized (this) { heldTimerPending = false; }
+            if (!linkUp()) return;
+            String[] skip = {null};
+            CopySignal.ClipState.SendPlan plan = clipState.takeHeld(SystemClock.elapsedRealtime(), skip);
+            if (plan == null) {
+                if (skip[0] != null) FerryInput.log("clip: held copy not sent: " + skip[0]);
+                return;
+            }
+            FerryInput.log("clip: held copy sent now the Mac is back (" + plan.text.length() + " chars)");
+            send(json("clip").put2("text", plan.text).put2("seq", plan.seq));
         }, 1500);
     }
 
@@ -1451,23 +1657,55 @@ public class LinkService extends Service implements Link.Listener {
         }
         switch (t) {
             case "welcome": break;
+            case "usb_keep": startUsbKeepalive(); break;
             case "keyring": keyringHeard(m); break;
             case "keyring_log": { Keyring k = keyring(this); if (k != null) send(json("keyring_log").put2("lines", new org.json.JSONArray(k.describe()))); break; }
-            case "clip":
+            case "clip": {
                 String text = m.optString("text");
-                lastClip = text;
-                macClipAt = SystemClock.uptimeMillis();
+                long seq = m.optLong("seq", 0);
+                // Guard overlay popup immediately while posting setPrimaryClip onto the main thread.
+                macClipAt = SystemClock.elapsedRealtime();
                 main.post(() -> {
                     boolean ok = true;
                     try {
                         getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("From Mac", text));
-                        clipSynced(System.currentTimeMillis());   // the Mac's copy is now the newest
+                    } catch (Exception e) {
+                        // Large text can exceed Android's ~1 MB Binder limit: fall back to a text/plain ClipProvider URI.
+                        try {
+                            java.io.File d = ClipProvider.dir(LinkService.this);
+                            java.io.File[] old = d.listFiles();
+                            if (old != null) for (java.io.File f : old) f.delete();
+                            java.io.File f = new java.io.File(d, "clipboard.txt");
+                            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+                                fos.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            }
+                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newUri(getContentResolver(), "From Mac", ClipProvider.uriFor(f)));
+                            FerryInput.log("clip from Mac: set as text/plain URI fallback (" + text.length() + " chars)");
+                        } catch (Exception e2) {
+                            ok = false;
+                            Log.w(TAG, "clip set failed", e2);
+                        }
                     }
-                    catch (Exception e) { ok = false; Log.w(TAG, "clip set failed", e); }
-                    try { send(json("clip_ok").put2("ok", ok).put2("n", text.length())); } catch (Exception ignored) { }
+                    if (ok) {
+                        long now = SystemClock.elapsedRealtime();
+                        macClipAt = now;
+                        clipState.onRemote(text, now);
+                        clipSynced(LinkService.this, System.currentTimeMillis());   // the Mac's copy is now the newest
+                    }
+                    try {
+                        JSONX ack = json("clip_ok").put2("ok", ok).put2("n", text.length());
+                        if (seq > 0) ack.put2("seq", seq);
+                        send(ack);
+                    } catch (Exception ignored) { }
                 });
                 Log.i(TAG, "clip from Mac: " + text.length() + " chars");
                 break;
+            }
+            case "clip_ok": {
+                if (m.optBoolean("clipFile")) break;
+                clipState.onConfirm(m.optLong("seq", 0), m.optInt("n", -1), m.optBoolean("ok", true));
+                break;
+            }
             case "ring": main.post(this::ring); break;
             case "mac_ring_state": {
                 macRinging = m.optBoolean("on");
@@ -1576,7 +1814,7 @@ public class LinkService extends Service implements Link.Listener {
                     send(json("file_cancel").put2("dir", Transfers.TO_PHONE).put2("id", fid).put2("rid", rid));
                     break;
                 }
-                if (m.optBoolean("clip")) openClip(fid, fname);
+                if (m.optBoolean("clip")) openClip(fid, fname, fsize, m.optBoolean("clipText"));
                 else if (from > 0 && !rid.isEmpty()) {
                     // The rest of a file this phone no longer has the start of: ask for it whole (never a silent loss).
                     if (!resumeIncoming(fid, fname, fsize, rid, from)) {
@@ -1931,32 +2169,54 @@ public class LinkService extends Service implements Link.Listener {
         }
     }
 
-    /** A picture or file the Mac copied: kept in Ferry's cache (one at a time) and put on the clipboard when complete. */
+    /** A picture, file, or oversized text the Mac copied: kept in Ferry's cache (one at a time) and put on the clipboard when complete. */
     private final Map<Integer, java.io.File> incomingClip = new HashMap<>();
-    private void openClip(int id, String name) { synchronized (inLock) {
+    private final java.util.Set<Integer> incomingClipText = new java.util.HashSet<>();
+    private void openClip(int id, String name, long expectedSize, boolean clipText) { synchronized (inLock) {
         java.io.File d = ClipProvider.dir(this);
         java.io.File[] old = d.listFiles();
         if (old != null) for (java.io.File f : old) f.delete();
         String safe = name.replace('/', '_'); if (safe.startsWith(".")) safe = "_" + safe;
         java.io.File f = new java.io.File(d, safe);
         FerryInput.log("clip: receiving " + safe + " id " + id);
-        try { incoming.put(id, new java.io.BufferedOutputStream(new java.io.FileOutputStream(f), 1 << 20)); incomingClip.put(id, f); incomingSize.put(id, new long[]{-1, 0}); }
-        catch (Exception e) { Log.w(TAG, "can't keep clip " + name, e); }
+        try {
+            incoming.put(id, new java.io.BufferedOutputStream(new java.io.FileOutputStream(f), 1 << 20));
+            incomingClip.put(id, f);
+            if (clipText) incomingClipText.add(id);
+            incomingSize.put(id, new long[]{expectedSize, 0});
+        } catch (Exception e) { Log.w(TAG, "can't keep clip " + name, e); }
     } }
 
     private void closeClip(int id, java.io.File f) {
+        incomingClipText.remove(id);
         OutputStream o = incoming.remove(id);
         try { if (o != null) o.close(); } catch (Exception e) { FerryInput.log("clip: close failed " + e); }
         long[] sz = incomingSize.remove(id);
-        FerryInput.log("clip: id " + id + " got " + (sz == null ? -1 : sz[1]) + " bytes, file " + f.length() + " exists " + f.exists());
+        long expected = sz == null ? -1 : sz[0];
+        long got = sz == null ? -1 : sz[1];
+        FerryInput.log("clip: id " + id + " got " + got + " of " + expected + " bytes, file " + f.length() + " exists " + f.exists());
+        if (f.length() == 0 || (expected >= 0 && got != expected)) {
+            f.delete();
+            FerryInput.log("clip: discarded incomplete/empty file " + f.getName());
+            send(json("clip_ok").put2("ok", false).put2("clipFile", true).put2("n", got));
+            return;
+        }
         Uri u = ClipProvider.uriFor(f);
-        lastClip = u.toString();
-        macClipAt = SystemClock.uptimeMillis();
+        macClipAt = SystemClock.elapsedRealtime();
         main.post(() -> {
-            ClipData c = ClipData.newUri(getContentResolver(), "From Mac", u);
-            getSystemService(ClipboardManager.class).setPrimaryClip(c);
-            clipSynced(System.currentTimeMillis());
-            FerryInput.log("clip from Mac: file " + f.getName() + " (" + f.length() + " bytes)");
+            try {
+                ClipData c = ClipData.newUri(getContentResolver(), "From Mac", u);
+                getSystemService(ClipboardManager.class).setPrimaryClip(c);
+                long now = SystemClock.elapsedRealtime();
+                macClipAt = now;
+                clipState.onRemote(u.toString(), now);
+                clipSynced(LinkService.this, System.currentTimeMillis());
+                FerryInput.log("clip from Mac: file " + f.getName() + " (" + f.length() + " bytes)");
+                send(json("clip_ok").put2("ok", true).put2("clipFile", true).put2("n", f.length()));
+            } catch (Exception e) {
+                Log.w(TAG, "clip file set failed", e);
+                send(json("clip_ok").put2("ok", false).put2("clipFile", true).put2("n", 0));
+            }
         });
     }
 
@@ -2073,6 +2333,7 @@ public class LinkService extends Service implements Link.Listener {
         synchronized (inLock) {
             board.end("r:" + id);
             java.io.File clip = incomingClip.remove(id);
+            incomingClipText.remove(id);
             if (clip != null) { try { incoming.remove(id).close(); } catch (Exception ignored) { } clip.delete(); return; }
             if (!incoming.containsKey(id)) return;
             OutputStream o = incoming.remove(id);
@@ -2644,10 +2905,11 @@ public class LinkService extends Service implements Link.Listener {
     /** Sends a file to the Mac. A send cut off by a link change (cable to Wi-Fi and back) goes again from the start once
      *  a link is back, like the Mac's sends to the phone: up to 4 times, within 2 minutes of each cut. The Mac drops the
      *  half-file when its session ends. */
-    private void sendFile(Uri u, boolean clip) { sendFile(u, clip, -1, null, 1); }
+    private void sendFile(Uri u, boolean clip) { sendFile(u, clip, -1, null, 1, false); }
+    private void sendFile(Uri u, boolean clip, long photoId, String share, int shareN) { sendFile(u, clip, photoId, share, shareN, false); }
     /** photoId ≥ 0: a Recent Photos pick from the Mac (a refusal is answered to the Mac, not shown here). share: one
      *  id for the files of one share (shareN of them), so a big share asks the lane question once. */
-    private void sendFile(Uri u, boolean clip, long photoId, String share, int shareN) {
+    private void sendFile(Uri u, boolean clip, long photoId, String share, int shareN, boolean clipText) {
         // A file shared from another app comes with a read grant that can end once the share is handed over, so the
         // name, size and an open handle are taken now and kept for every try; a re-send rewinds the handle instead of
         // opening the file again.
@@ -2655,6 +2917,10 @@ public class LinkService extends Service implements Link.Listener {
         try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
             if (c != null && c.moveToFirst()) { name = c.getString(0); size = c.isNull(1) ? -1 : c.getLong(1); }      // P3.4: no size is unknown, not 0
         } catch (Exception ignored) { }
+        if (name == null || name.isEmpty() || ("file".equals(name) && u.getLastPathSegment() != null)) {
+            String seg = u.getLastPathSegment();
+            if (seg != null && !seg.isEmpty()) name = seg;
+        }
         ParcelFileDescriptor pfd = null;
         try { pfd = getContentResolver().openFileDescriptor(u, "r"); } catch (Exception e) { Log.w(TAG, "file to Mac: no file handle, reading as a stream", e); }
         if (size < 0 && pfd != null) size = pfd.getStatSize();     // -1 when it isn't a plain file
@@ -2671,24 +2937,28 @@ public class LinkService extends Service implements Link.Listener {
                 try { done = laneSend(u, keep, fname, fsize, key, Math.max(1, shareN)); }
                 catch (Exception e) { FerryInput.log("lane: " + e + "; sending over the cable link", true); }
                 if (done) { closeQuietly(keep); return; }
-                fileSender.execute(() -> { try { sendFileTries(u, keep, fname, fsize, false, -1); } finally { closeQuietly(keep); } });
+                fileSender.execute(() -> { try { sendFileTries(u, keep, fname, fsize, false, -1, false); } finally { closeQuietly(keep); } });
             });
             return;
         }
-        try { sendFileTries(u, pfd, name, size, clip, photoId); }
+        try { sendFileTries(u, pfd, name, size, clip, photoId, clipText); }
         finally { if (pfd != null) try { pfd.close(); } catch (Exception ignored) { } }
     }
 
     private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, long photoId) {
+        sendFileTries(u, pfd, name, size, clip, photoId, false);
+    }
+
+    private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, long photoId, boolean clipText) {
         String rid = java.util.UUID.randomUUID().toString();     // P4.4: one resume id for every try of this file
         // In the transfers view from the start, also between tries; a cancel sets it.cancelled (rids change, it doesn't).
         Transfers.Item it = board.start(board.newSendKey(), name, true, size, linkKind(), SystemClock.elapsedRealtime());
         it.rid = rid; it.waiting = true;
-        try { sendFileTries(u, pfd, name, size, clip, photoId, rid, it); }
+        try { sendFileTries(u, pfd, name, size, clip, photoId, rid, it, clipText); }
         finally { board.end(it.key); main.post(MainActivity::refreshTransfersIfVisible); }
     }
 
-    private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, long photoId, String rid, Transfers.Item it) {
+    private void sendFileTries(Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, long photoId, String rid, Transfers.Item it, boolean clipText) {
         Link cutFrom = null;     // the link a try was cut on: its reader may not have noticed yet, so wait for another
         for (int attempt = 0; attempt < 5; attempt++) {
             if (it.cancelled) return;
@@ -2715,12 +2985,12 @@ public class LinkService extends Service implements Link.Listener {
                 else if (!clip) { String[] n = FarGuard.fileNote(name, size, far); event(90, n[0], n[1], null); }
                 return;
             }
-            String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt, rid, it);
+            String cut = sendFileOnce(l, u, pfd, name, size, clip, attempt, rid, it, clipText);
             if (cut == null || it.cancelled) return;
             if (cut.equals(SEND_WHOLE)) {               // the Mac lost its half: the whole file again, as a new send
                 FerryInput.log("file to Mac: the Mac couldn't continue " + name + "; sending it whole", true);
                 rid = java.util.UUID.randomUUID().toString(); cutFrom = null;
-                String again = sendFileOnce(l, u, pfd, name, size, clip, 0, rid, it);
+                String again = sendFileOnce(l, u, pfd, name, size, clip, 0, rid, it, clipText);
                 if (again == null || it.cancelled) return;
                 cutFrom = l; continue;
             }
@@ -2730,7 +3000,7 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     /** One try. Returns null when done (or failed for a reason other than the link), else the file's name: the link was cut. */
-    private String sendFileOnce(Link l, Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, int attempt, String rid, Transfers.Item it) {
+    private String sendFileOnce(Link l, Uri u, ParcelFileDescriptor pfd, String name, long size, boolean clip, int attempt, String rid, Transfers.Item it, boolean clipText) {
         int id = 1 + new Random().nextInt(0x6EFFFFFF);      // 0x6F000000+ Continuity v2, 0x70000000+ Phone Files (FsServer)
         it.wireId = id; it.rid = rid; it.link = l.kind(); it.waiting = false;
         long t0 = System.nanoTime();
@@ -2744,11 +3014,13 @@ public class LinkService extends Service implements Link.Listener {
                 long have = askHave(l, rid);
                 if (it.cancelled) return null;
                 if (have > 0 && have <= size && skip(in, have)) { from = have; FerryInput.log("file to Mac: resuming " + name + " at " + have + " of " + size + " bytes", true); }
-                else if (have > 0) { FerryInput.log("file to Mac: can't skip ahead in " + name + "; sending it whole", true); return sendFileOnce(l, u, pfd, name, size, clip, 0, java.util.UUID.randomUUID().toString(), it); }
+                else if (have > 0) { FerryInput.log("file to Mac: can't skip ahead in " + name + "; sending it whole", true); return sendFileOnce(l, u, pfd, name, size, clip, 0, java.util.UUID.randomUUID().toString(), it, clipText); }
             }
             if (it.cancelled) return null;
             board.restart(it, from, SystemClock.elapsedRealtime());
-            writing = true; l.send(json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip).put2("rid", rid).put2("from", from)); writing = false;
+            JSONX offer = json("file").put2("id", id).put2("name", name).put2("size", size).put2("clip", clip).put2("rid", rid).put2("from", from);
+            if (clipText) offer.put2("clipText", true);
+            writing = true; l.send(offer); writing = false;
             byte[] buf = new byte[256 * 1024];
             int n; long sent = from;
             progress(id, it.key, name, from, size, true);
@@ -2765,6 +3037,7 @@ public class LinkService extends Service implements Link.Listener {
             if (badRids.remove(rid) != null) return SEND_WHOLE;
             writing = true; l.send(json("file_end").put2("id", id)); writing = false;
             if (!clip) { sentRecently.put(rid, name); main.postDelayed(() -> sentRecently.remove(rid), 600_000); }
+            else if (!clipText) clipState.setConfirmedFile(u.toString());
             double s = (System.nanoTime() - t0) / 1e9;
             Log.i(TAG, String.format("file sent: %s %.1f MB in %.2f s (%.1f MB/s)", name, size / 1e6, s, size / 1e6 / s));
             return null;
@@ -2776,12 +3049,13 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     /** Every file to the Mac goes through the one sender, in turn. Cancel all also skips the ones still waiting their turn. */
-    private void queueSend(Uri u, boolean clip, long photoId) { queueSend(u, clip, photoId, null, 1); }
-    private void queueSend(Uri u, boolean clip, long photoId, String share, int shareN) {
+    private void queueSend(Uri u, boolean clip, long photoId) { queueSend(u, clip, photoId, null, 1, false); }
+    private void queueSend(Uri u, boolean clip, long photoId, String share, int shareN) { queueSend(u, clip, photoId, share, shareN, false); }
+    private void queueSend(Uri u, boolean clip, long photoId, String share, int shareN, boolean clipText) {
         int epoch = sendEpoch;
         fileSender.execute(() -> {
             if (epoch != sendEpoch) { FerryInput.log("file to Mac: cancelled before it started", true); return; }
-            sendFile(u, clip, photoId, share, shareN);
+            sendFile(u, clip, photoId, share, shareN, clipText);
         });
     }
 
@@ -3047,6 +3321,7 @@ public class LinkService extends Service implements Link.Listener {
             OutputStream o = incoming.remove(id);
             if (o == null) return false;
             java.io.File clip = incomingClip.remove(id);
+            incomingClipText.remove(id);
             String info = incomingNames.remove(id), rid = incomingRid.remove(id);
             incomingSize.remove(id);
             board.end("r:" + id);
@@ -3209,16 +3484,23 @@ public class LinkService extends Service implements Link.Listener {
         main.post(MainActivity::refreshIfVisible);
     }
 
+    void refreshOngoing() {
+        getSystemService(NotificationManager.class).notify(1, ongoing(status));
+    }
+
     private Notification ongoing(String text) {
-        Intent sendClip = new Intent(this, ClipActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Notification.Builder b = new Notification.Builder(this, CH_LINK)
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setContentTitle(linked() ? "Ferry" : "Ferry · not connected").setContentText(text).setOngoing(true)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setShowWhen(false).setOnlyAlertOnce(true)
                 .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
-        if (linked()) b.addAction(new Notification.Action.Builder(null, "Send clipboard to Mac",      // useless while the Mac is away
-                PendingIntent.getActivity(this, 1, sendClip, PendingIntent.FLAG_IMMUTABLE)).build());
+        // Auto-clipboard is autonomous whenever FerryInput is running; only surface a one-tap resume action when Android turned it off or paused it.
+        if (linked() && !FerryInput.on()) {
+            b.addAction(new Notification.Action.Builder(null,
+                    FerryInput.pausedForPayment(this) ? "Resume auto clipboard" : "Enable auto clipboard",
+                    PendingIntent.getActivity(this, 1, accessibilityPage(this), PendingIntent.FLAG_IMMUTABLE)).build());
+        }
         return b.build();
     }
 

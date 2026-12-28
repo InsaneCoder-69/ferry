@@ -14,6 +14,15 @@ import java.util.ArrayList;
  * reads it and hands it to LinkService. Also the share target: text goes to the Mac clipboard, files to its Downloads.
  */
 public class ClipActivity extends Activity {
+    private final android.os.Handler safetyHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable safetyFinish = () -> {
+        if (!isFinishing()) {
+            FerryInput.log("clip: invisible pull timed out waiting for focus");
+            finish();
+            overridePendingTransition(0, 0);
+        }
+    };
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         Intent i = getIntent();
@@ -38,12 +47,21 @@ public class ClipActivity extends Activity {
                 if (t != null) { sendText(t.toString()); toast("Copied to Mac"); }
             }
             finish();
+            return;
         }
+        // Guard against split-screen / lock-screen / overlay cases where focus never arrives.
+        safetyHandler.postDelayed(safetyFinish, 2000);
+    }
+
+    @Override protected void onDestroy() {
+        safetyHandler.removeCallbacks(safetyFinish);
+        super.onDestroy();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus || isFinishing()) return;
+        safetyHandler.removeCallbacks(safetyFinish);
         boolean auto = ACTION_PULL.equals(getIntent().getAction());
         String r = pull(this, auto);
         if (!auto) {
@@ -71,7 +89,7 @@ public class ClipActivity extends Activity {
             // The description first: reading it doesn't show Android's "pasted from your clipboard" note, so a copy that
             // won't be sent (old, or sensitive) is never read at all.
             android.content.ClipDescription pd = cm.getPrimaryClipDescription();
-            if (pd == null) return EMPTY;
+            if (pd == null) { FerryInput.log("clip: clipboard description unavailable (empty or blocked)"); return EMPTY; }
             android.os.PersistableBundle ex = pd.getExtras();
             if (ex != null && ex.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, false)) {
                 FerryInput.log("clip: the copy is marked sensitive, not sent");
@@ -79,12 +97,15 @@ public class ClipActivity extends Activity {
             }
             // Ferry's own copy of the Mac's clipboard: never sent back.
             if ("From Mac".contentEquals(pd.getLabel() == null ? "" : pd.getLabel())) { FerryInput.log("clip: skipped, it came from the Mac"); return SKIPPED; }
-            if (!LinkService.newerThanLastSync(pd.getTimestamp())) { FerryInput.log("clip: skipped, not newer than the last one synced"); return SKIPPED; }
+            if (!LinkService.newerThanLastSync(ctx, pd.getTimestamp())) { FerryInput.log("clip: skipped, not newer than the last one synced"); return SKIPPED; }
             if (maxAgeMs > 0 && !CopySignal.recent(pd.getTimestamp(), System.currentTimeMillis(), maxAgeMs)) { FerryInput.log("clip: skipped, older than " + maxAgeMs / 60_000 + " min"); return SKIPPED; }
         }
         ClipData c = cm.getPrimaryClip();
         ClipData.Item it = c != null && c.getItemCount() > 0 ? c.getItemAt(0) : null;
-        if (it == null) return EMPTY;
+        if (it == null) {
+            if (auto) FerryInput.log("clip: clipboard read returned empty");
+            return EMPTY;
+        }
         android.content.ClipDescription d = c.getDescription();
         // A copied picture or file (even if the source app also set text/label metadata): send its bytes, not the URI string.
         Uri u = it.getUri();
@@ -92,15 +113,16 @@ public class ClipActivity extends Activity {
             if (ClipProvider.AUTHORITY.equals(u.getAuthority())) return SKIPPED;   // came from the Mac
             ctx.startService(new Intent(ctx, LinkService.class).setAction(LinkService.ACTION_SEND_FILE).setData(u)
                     .putExtra("clip", true).putExtra("auto", auto).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-            LinkService.clipSynced(d.getTimestamp());
+            LinkService.clipSynced(ctx, d.getTimestamp());
             FerryInput.log("clip: copied " + d.getMimeType(0) + " sent to the Mac");
             return SENT;
         }
         CharSequence t = it.coerceToText(ctx);
         if (t == null || t.length() == 0) return EMPTY;
         if (auto) FerryInput.log("clip: pulled after a copy (" + t.length() + " chars)");
-        ctx.startService(new Intent(ctx, LinkService.class).setAction(LinkService.ACTION_SEND_TEXT).putExtra("text", t.toString()).putExtra("auto", auto));
-        LinkService.clipSynced(d.getTimestamp());
+        // In-process handoff avoids Android's ~1 MB Binder Intent extra limit for large text copies.
+        LinkService.enqueueText(ctx, t.toString(), auto);
+        LinkService.clipSynced(ctx, d.getTimestamp());
         return SENT;
     }
 
@@ -109,7 +131,7 @@ public class ClipActivity extends Activity {
 
     private void sendText(String t) { sendText(t, false); }
     private void sendText(String t, boolean auto) {
-        startService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_SEND_TEXT).putExtra("text", t).putExtra("auto", auto));
+        LinkService.enqueueText(this, t, auto);
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }

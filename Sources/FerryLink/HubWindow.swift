@@ -133,8 +133,9 @@ final class HubWindowController: NSWindowController {
     private var loginButton = NSButton()
     private let chips = NSStackView()
     private var phoneTiles: [HubTile] = []
-    /// Ring and Clipboard also work with no link, over the Bluetooth side channel, while the Mac's beacon runs.
+    /// Ring also works with no link, over the Bluetooth side channel, while the Mac's beacon runs.
     private var bleTiles: [HubTile] = []
+    private var clipTile: HubTile?
     private var wiredTile: HubTile?
     private let qsSwitch = NSSwitch(), lockSwitch = NSSwitch(), ucSwitch = NSSwitch(), dndSwitch = NSSwitch()
     private let otpSwitch = NSSwitch(), focusSyncSwitch = NSSwitch(), callPauseSwitch = NSSwitch()
@@ -182,7 +183,7 @@ final class HubWindowController: NSWindowController {
         func tile(_ t: String, _ d: String, _ sym: String, _ tint: NSColor, _ sel: Selector, phone: Bool) -> HubTile {
             let v = HubTile(t, d, symbol: sym, tint: tint, target: link, action: sel)
             if phone { phoneTiles.append(v) }
-            if sel == #selector(LinkController.ring) || sel == #selector(LinkController.sendClipboard) { bleTiles.append(v) }
+            if sel == #selector(LinkController.ring) { bleTiles.append(v) }
             return v
         }
         // Even rows of four; the two device tiles together at the end (12-14: "Pair a Phone" sat under Phone, "Your
@@ -194,7 +195,8 @@ final class HubWindowController: NSWindowController {
             tile("Phone's Page", "Open the phone's web page here", "safari.fill", .systemBlue, #selector(LinkController.openPhonePage), phone: true)])
         let send = section("Send and talk", [
             tile("Files", "Straight to the phone's Downloads", "doc.fill", .systemGreen, #selector(LinkController.sendFiles), phone: true),
-            tile("Clipboard", "Send what you copied", "doc.on.clipboard.fill", .systemGreen, #selector(LinkController.sendClipboard), phone: true),
+            { let t = tile("Clipboard sync", "Automatic both ways", "doc.on.clipboard.fill", .systemGreen, #selector(LinkController.onClipTileClick), phone: true)
+              clipTile = t; return t }(),
             tile("Messages", "Read and send the phone's texts", "message.fill", .systemGreen, #selector(LinkController.openMessages), phone: true),
             tile("Contacts", "Call or text from the Mac", "person.crop.circle.fill", .systemGreen, #selector(LinkController.openContacts), phone: true)])
         let phoneRow = section("Nearby", [
@@ -488,6 +490,17 @@ final class HubWindowController: NSWindowController {
         if link.lockWhenAway { chips.addArrangedSubview(chip("Walk-away lock", .systemOrange)) }
         phoneTiles.forEach { $0.isEnabled = on }
         if !on && link.macBeacon.state == "advertising" { bleTiles.forEach { $0.isEnabled = true } }
+        if on {
+            if link.phoneInput {
+                clipTile?.show(detail: "Automatic both ways", on: true)
+            } else if link.phonePaused {
+                clipTile?.show(detail: "Paused to pay · Click to fix", on: false)
+            } else {
+                clipTile?.show(detail: "Phone → Mac off · Click to fix", on: false)
+            }
+        } else {
+            clipTile?.show(detail: link.macBeacon.state == "advertising" ? "Mac → phone ready via Bluetooth" : "Syncs automatically when linked", on: false)
+        }
         qsSwitch.state = link.quickShareOn ? .on : .off
         lockSwitch.state = link.lockWhenAway ? .on : .off
         ucSwitch.state = UniversalControl.enabled ? .on : .off

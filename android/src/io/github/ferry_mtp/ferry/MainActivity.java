@@ -31,6 +31,8 @@ public class MainActivity extends Activity {
     private EditText code, host;
     private LinearLayout pairBox, setup;
     private TextView statusDetail;
+    private View clipTile;
+    private TextView clipTileTitle, clipTileDetail;
     private Button setupHeader;
     private boolean setupOpen, night;
     private float dp = 1;
@@ -107,8 +109,12 @@ public class MainActivity extends Activity {
         buildTransfers();
         col.addView(xferBox);
 
-        col.addView(label("SEND TO YOUR MAC"));
-        col.addView(row(tile(R.drawable.ui_clip, pal.green, "Clipboard", "What you copied, now on the Mac", v -> startActivity(new Intent(this, ClipActivity.class))),
+        col.addView(label("CLIPBOARD & FILES"));
+        clipTile = tile(R.drawable.ui_clip, pal.green, "Clipboard sync", "Checking auto-sync status…", v -> onClipTileTap());
+        LinearLayout clipCol = (LinearLayout) clipTile;
+        clipTileTitle = (TextView) clipCol.getChildAt(1);
+        clipTileDetail = (TextView) clipCol.getChildAt(2);
+        col.addView(row(clipTile,
                         tile(R.drawable.ui_file, pal.green, "Files", "Pick any files to send", v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILE))));
         col.addView(row(tile(R.drawable.ui_screen, pal.blue, "This screen", "Show it on the Mac and control it there", v -> macOpen("screen")),
@@ -261,9 +267,20 @@ public class MainActivity extends Activity {
     /** Ferry in front: a copy made on the phone that hasn't reached the Mac yet goes now (the catch-up for copies
      *  Ferry couldn't notice, for example while its control switch was off). Only a copy newer than the last one sent
      *  or received and made in the last 10 minutes, never one marked sensitive (ClipActivity.pull). */
+    private void onClipTileTap() {
+        if (!FerryInput.on()) {
+            openInputSwitch();
+            return;
+        }
+        if (LinkService.isPaired(this)) {
+            try { ClipActivity.pull(this, true, 10 * 60_000L); } catch (Exception e) { FerryInput.log("clip: catch-up failed: " + e); }
+        }
+        Toast.makeText(this, "Clipboard sync is automatic both ways", Toast.LENGTH_SHORT).show();
+    }
+
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && LinkService.isPaired(this) && (LinkService.linked() || BleChannel.usable())) {
+        if (hasFocus && LinkService.isPaired(this)) {
             try { ClipActivity.pull(this, true, 10 * 60_000L); } catch (Exception e) { FerryInput.log("clip: catch-up failed: " + e); }
         }
     }
@@ -380,8 +397,23 @@ public class MainActivity extends Activity {
             status.setText(LinkService.status); heroState(on);
             status.setContentDescription(LinkService.status);            // TalkBack: the words, not the dot's colour name
             String macBattery = on ? MacSide.batteryLine(LinkService.macPct, LinkService.macCharging) : null;
-            statusDetail.setText(on ? "Notifications, clipboard and files sync by themselves." + (macBattery != null ? "\n" + macBattery + "." : "")
+            boolean autoClipOn = FerryInput.on();
+            boolean pausedPay = FerryInput.pausedForPayment(this);
+            statusDetail.setText(on
+                    ? (autoClipOn ? "Notifications, clipboard and files sync automatically."
+                        : pausedPay ? "Auto clipboard (phone → Mac) paused for a payment app. Tap Clipboard below to resume."
+                        : "Auto clipboard (phone → Mac) is off. Tap Clipboard below to turn it on.")
+                        + (macBattery != null ? "\n" + macBattery + "." : "")
                     : LinkService.isPaired(this) ? FarGuard.notConnectedDetail(Companion.mine(this) != null) : "Not paired yet: pair with your Mac just below.");
+        }
+        if (clipTile != null && clipTileTitle != null && clipTileDetail != null) {
+            boolean autoClipOn = FerryInput.on();
+            boolean pausedPay = FerryInput.pausedForPayment(this);
+            String ct = autoClipOn ? "Clipboard sync" : pausedPay ? "Clipboard paused" : "Enable clipboard";
+            String cd = autoClipOn ? "Automatic both ways" : pausedPay ? "Tap to resume after paying" : "Tap to turn on auto sync";
+            clipTileTitle.setText(ct);
+            clipTileDetail.setText(cd);
+            clipTile.setContentDescription(ct + ". " + cd);
         }
         if (setup == null) return;
         if (LinkService.isPaired(this) && LinkService.status.startsWith("Connected")) pairBox.setVisibility(View.GONE);
