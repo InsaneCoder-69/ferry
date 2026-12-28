@@ -106,6 +106,34 @@ public class CopySignalTest {
         cs.onRemote("from mac", 6_000);
         check(cs.onLocalText("three", true, false, 5_500) == null && cs.takeHeld(7_000, skip) == null, "ClipState drops held older than Mac copy");
 
+        // Cut actions, camelCase copy ids, multilingual copy buttons, and OEM/keyboard coverage.
+        check(CopySignal.looksLikeCopy(CopySignal.CLICKED, "com.app", null, "Cut", null, null, "Copy", "Cut"), "Cut button triggers sync");
+        check(CopySignal.looksLikeCopy(CopySignal.CLICKED, "com.app", null, "", null, "com.app:id/action_cut", null, null), "action_cut id triggers sync");
+        check(!CopySignal.looksLikeCopy(CopySignal.CLICKED, "com.app", null, "Shortcut", null, "com.app:id/shortcut_btn", "Copy", "Cut"), "shortcut rejected");
+        check(CopySignal.looksLikeCopy(CopySignal.CLICKED, "com.app", null, "", null, "com.app:id/btnCopy", null, null)
+                && CopySignal.looksLikeCopy(CopySignal.CLICKED, "com.app", null, "", null, "com.app:id/copyButton", null, null)
+                && CopySignal.looksLikeCopy(CopySignal.CLICKED, "com.app", null, "", null, "com.app:id/btn_copy_to_clipboard", null, null), "camelCase and copy_to_clipboard ids");
+        check(click("कॉपी करें") && click("Copiar enlace") && click("Copier") && click("Link kopieren"), "multilingual copy labels");
+        check(CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.samsung.android.app.clipboardedge", null, "Clipboard", null, null, null), "Samsung clipboard edge");
+        check(CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.vivo.clipboard", null, "Copied text", null, null, null), "vivo clipboard");
+        check(CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.miui.systemui", null, "", null, "com.miui.systemui:id/clipboard_ui", null), "Xiaomi overlay id");
+        check(!CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.google.android.inputmethod.latin", null, "hello world", null, null, null), "Gboard typing ignored");
+        check(!CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.samsung.android.honeyboard", null, "typing text", null, null, null), "Samsung Keyboard typing ignored");
+        check(CopySignal.looksLikeCopy(CopySignal.CONTENT, "com.google.android.inputmethod.latin", null, "Copied to clipboard", null, null, null), "Gboard copy chip accepted");
+
+        // BLE confirmation clears heldText only when seq (or legacy length) matches, preventing stale same-length acks from dropping newer copies.
+        CopySignal.ClipState bleCs = new CopySignal.ClipState();
+        check(bleCs.onLocalText("test", true, false, 1_000) == null && bleCs.hasHeld(), "offline text held for BLE");
+        long s1 = bleCs.heldSeq();
+        check(bleCs.onLocalText("abcd", true, false, 1_100) == null && bleCs.heldSeq() > s1, "second offline text replaces with higher seq");
+        long s2 = bleCs.heldSeq();
+        check(!bleCs.onConfirm(s1, 4, true, true) && bleCs.hasHeld(), "stale same-length BLE ack does not clear newer heldText");
+        check(!bleCs.onConfirm(s2, 4, true, false) && bleCs.hasHeld(), "non-BLE ack does not clear heldText");
+        check(bleCs.onConfirm(s2, 4, true, true) && !bleCs.hasHeld(), "matching BLE seq ack clears heldText");
+        check(bleCs.onLocalText("abcd", true, true, 2_000) == null, "BLE-confirmed copy deduped on reconnect");
+        check(bleCs.onLocalText("newer", true, false, 2_100) == null && bleCs.heldPlanFor("abcd") == null && bleCs.heldPlanFor("newer") != null,
+                "heldPlanFor prevents deduped re-copy from reusing an older held seq");
+
         System.out.println("CopySignalTest: " + (n - failed) + " of " + n + " checks passed");
         if (failed > 0) System.exit(1);
     }

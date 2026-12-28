@@ -1476,6 +1476,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             if direct.phoneWelcomes, let s = session { directMaybeStart(s) }
             phoneInput = m["input"] as? Bool ?? false
             phonePaused = !phoneInput && m["inputPaused"] as? Bool == true      // a pause survives a reconnect (review #3)
+            if phoneInput { center.removeDeliveredNotifications(withIdentifiers: ["clip-paused"]) }
             phoneFiles = m["files"] as? Bool
             onFilesChanged?()
             phoneAppOld = m["input"] == nil
@@ -1520,9 +1521,16 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
             linkLog("photos: the phone kept a \(size)-byte pick (far apart, \(m["why"] as? String ?? "?"))")
             photos?.refused(name: name, note: FarGuard.photoNote(name: name, bytes: size, w))
         case "input_state":
+            let wasPaused = phonePaused
             phoneInput = m["on"] as? Bool ?? false
             phonePaused = !phoneInput && m["paused"] as? Bool == true
-            if phoneInput { controlWanted = false }
+            if phoneInput {
+                controlWanted = false
+                center.removeDeliveredNotifications(withIdentifiers: ["clip-paused"])
+            } else if phonePaused && !wasPaused {
+                post(id: "clip-paused", title: "Auto clipboard paused to pay on \(phoneName)",
+                     body: "Tap Resume on your phone when done paying to restore phone → Mac clipboard.")
+            }
             linkLog("phone control service: \(phoneInput ? "on" : phonePaused ? "paused for a payment" : "off")")
             if !phoneInput, m["switched"] as? Bool == true { restartStuckControl() }
             mirror?.airControl = phoneInput

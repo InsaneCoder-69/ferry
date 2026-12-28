@@ -21,8 +21,27 @@ final class CopySignal {
             "kopiert", "disalin", "skopiowano", "скопировано", "已复制", "コピーしました" };
 
     private static final String FERRY_PKG = "io.github.ferry_mtp.ferry";
-    private static final String SYSTEMUI_OEM = "(com\\.android|com\\.oplus|com\\.coloros)\\.systemui";
+    private static final String SYSTEMUI_OEM = "(com\\.android|com\\.oplus|com\\.coloros|com\\.miui|com\\.bbk|com\\.huawei|com\\.hihonor)\\.systemui";
+    private static final String CLIPBOARD_OEM = "(com\\.samsung\\.android\\.app\\.clipboardedge|com\\.oplus\\.clipboard|com\\.coloros\\.clipboard|com\\.vivo\\.clipboard|com\\.miui\\.phrase)";
+    private static final String KEYBOARD_OEM = "(com\\.google\\.android\\.inputmethod\\.latin|com\\.samsung\\.android\\.honeyboard|com\\.sec\\.android\\.inputmethod|com\\.touchtype\\.swiftkey|com\\.sohu\\.inputmethod\\.sogou\\.xiaomi)";
     private static final String COPY_NOUNS = "(link|text|message|message text|code|address|url|number|to clipboard|link address|link text|all|email|email address|phone number|otp|upi id|image|photo|picture|selection|share link|invite link|video link|video url|post link|comment|value|path|username|name|html|markdown|prompt|response|order id|tracking number|coupon|coordinates|id|tweet|chat)";
+    private static final java.util.Set<String> COPY_WORDS_I18N = new java.util.HashSet<>(java.util.Arrays.asList(
+            "कॉपी करें", "कॉपी", "copiar", "copiar enlace", "copiar texto", "copier", "copier le lien",
+            "copia", "kopieren", "link kopieren", "salin", "salin tautan", "kopiuj", "копировать", "复制", "コピー"
+    ));
+
+    static boolean isSystemUiOrClipboard(String pkg) {
+        if (pkg == null) return false;
+        return pkg.matches(SYSTEMUI_OEM) || pkg.matches(CLIPBOARD_OEM);
+    }
+
+    static boolean isKeyboardPkg(String pkg) {
+        return pkg != null && pkg.matches(KEYBOARD_OEM);
+    }
+
+    static boolean looksLikeCopy(int type, String pkg, String cls, String text, String srcText, String viewId, String copyWord) {
+        return looksLikeCopy(type, pkg, cls, text, srcText, viewId, copyWord, null);
+    }
 
     /**
      * @param type the event type; pkg its package; cls its class name (may be null)
@@ -30,20 +49,24 @@ final class CopySignal {
      * @param srcText the tapped view's own text and content description (for a tap whose event carries none), or null
      * @param viewId the tapped view's id ("pkg:id/name"), or null
      * @param copyWord the phone's own word for Copy (android.R.string.copy), or null
+     * @param cutWord the phone's own word for Cut (android.R.string.cut), or null
      */
-    static boolean looksLikeCopy(int type, String pkg, String cls, String text, String srcText, String viewId, String copyWord) {
+    static boolean looksLikeCopy(int type, String pkg, String cls, String text, String srcText, String viewId, String copyWord, String cutWord) {
         String s = undouble(norm(text)), src = undouble(norm(srcText));
         String p = pkg == null ? "" : pkg, c = cls == null ? "" : cls.toLowerCase(Locale.ROOT);
         if (p.equals(FERRY_PKG)) return false;
         if (type == CLICKED) {
-            return isCopyLabel(s, copyWord) || (s.isEmpty() && isCopyLabel(src, copyWord)) || isCopyId(viewId);
+            return isCopyOrCutLabel(s, copyWord, cutWord) || (s.isEmpty() && isCopyOrCutLabel(src, copyWord, cutWord))
+                    || isCopyId(viewId) || isCutId(viewId);
         }
-        boolean sysUi = p.matches(SYSTEMUI_OEM);
+        boolean sysUi = isSystemUiOrClipboard(p);
+        boolean kb = isKeyboardPkg(p);
         if (type == WINDOW_STATE && sysUi
-                && (c.contains("clipboard") || s.contains("clipboard") || hasCopied(s))) return true;   // Android 13+ overlay
-        // Android 13+ overlay as it lays out: its window event often carries no text or class (seen on Android 16),
-        // but its view is System UI's "clipboard_ui" (described "Clipboard").
+                && (c.contains("clipboard") || s.contains("clipboard") || hasCopied(s))) return true;   // Android 13+ / OEM overlay
+        // Android 13+ overlay as it lays out (and OEM clipboard panels): often carries no text or class, only view id.
         if (type == CONTENT && sysUi) return isClipboardUiId(viewId) || s.equals("clipboard") || (s.length() <= 80 && hasCopied(s));
+        // On keyboards (Gboard, Samsung Keyboard, SwiftKey), ignore normal typing completely: only react to explicit clipboard confirmation UI.
+        if (type == CONTENT && kb) return isClipboardUiId(viewId) || (s.length() <= 60 && hasCopied(s));
         if (type == NOTIFICATION || type == WINDOW_STATE) {
             if (s.isEmpty() || s.length() > 120) return false;   // long text: a page, not a "Copied"
             // Ignore Ferry's own toasts even if pkg wasn't populated (legacy callers/tests).
@@ -53,11 +76,16 @@ final class CopySignal {
         return false;
     }
 
+    static boolean isCopyOrCutLabel(String s, String copyWord, String cutWord) {
+        return isCopyLabel(s, copyWord) || isCutLabel(s, cutWord);
+    }
+
     static boolean isCopyLabel(String s, String copyWord) {
         if (s.isEmpty() || s.length() > 40) return false;
         if (s.endsWith("!")) s = s.substring(0, s.length() - 1).trim();
         String w = copyWord == null ? "" : copyWord.trim().toLowerCase(Locale.ROOT);
         if (!w.isEmpty() && s.equals(w)) return true;
+        if (COPY_WORDS_I18N.contains(s)) return true;
         // "Copy", "Copy link", "Copy text", "Copy to clipboard"; never "Copyright" or "Copy of report.pdf" (a file name)
         if (s.equals("copy")) return true;
         if (!s.startsWith("copy ")) return false;
@@ -65,22 +93,42 @@ final class CopySignal {
         return rest.matches(COPY_NOUNS);
     }
 
-    /** A view id whose name says copy: "com.whatsapp:id/menuitem_copy", ":id/action_copy", ":id/copy_link". */
+    static boolean isCutLabel(String s, String cutWord) {
+        if (s.isEmpty() || s.length() > 24) return false;
+        if (s.endsWith("!")) s = s.substring(0, s.length() - 1).trim();
+        String w = cutWord == null ? "" : cutWord.trim().toLowerCase(Locale.ROOT);
+        if (!w.isEmpty() && s.equals(w)) return true;
+        return s.equals("cut");
+    }
+
+    /** A view id whose name says copy: "com.whatsapp:id/menuitem_copy", ":id/action_copy", ":id/btnCopy", ":id/copyButton". */
     static boolean isCopyId(String viewId) {
         if (viewId == null) return false;
         int i = viewId.indexOf(":id/");
         String n = (i >= 0 ? viewId.substring(i + 4) : viewId).toLowerCase(Locale.ROOT);
-        return n.matches("(.*_)?copy(_[a-z]+)?") && !n.contains("copyright");
+        if (n.contains("copyright")) return false;
+        return n.matches("(.*_)?copy(_to_clipboard|_[a-z]+)?")
+                || n.matches("(btn|ic|menu|action|item|tv|iv)copy(btn|button|icon|link|text|url|code)?")
+                || n.matches("copy(btn|button|icon|link|text|url|code)");
     }
 
-    /** System UI's clipboard overlay view: "com.android.systemui:id/clipboard_ui" (and makers' near names). */
+    /** A view id whose name says cut (never "shortcut", "cutoff", "execute", or "haircut"). */
+    static boolean isCutId(String viewId) {
+        if (viewId == null) return false;
+        int i = viewId.indexOf(":id/");
+        String n = (i >= 0 ? viewId.substring(i + 4) : viewId).toLowerCase(Locale.ROOT);
+        if (n.contains("shortcut") || n.contains("cutoff") || n.contains("execute") || n.contains("haircut")) return false;
+        return n.matches("(.*_)?cut(_[a-z]+)?");
+    }
+
+    /** System UI / OEM / keyboard clipboard overlay view ids. */
     static boolean isClipboardUiId(String viewId) {
         if (viewId == null) return false;
         int i = viewId.indexOf(":id/");
         if (i <= 0) return false;
         String pkg = viewId.substring(0, i);
-        if (!pkg.matches(SYSTEMUI_OEM)) return false;
-        return viewId.substring(i + 4).toLowerCase(Locale.ROOT).matches("clipboard(_overlay|_popup|_toast)?(_ui|_view|_container|_content)?");
+        if (!isSystemUiOrClipboard(pkg) && !isKeyboardPkg(pkg)) return false;
+        return viewId.substring(i + 4).toLowerCase(Locale.ROOT).matches("clipboard(_overlay|_popup|_toast|_chip|_preview)?(_ui|_view|_container|_content)?");
     }
 
     /**
@@ -163,6 +211,7 @@ final class CopySignal {
         private long unconfirmedSeq;
         private String unconfirmedText;
         private long unconfirmedAt;
+        private long heldSeq;
         private String heldText;
         private long heldAt;
         private String confirmedLast;
@@ -170,11 +219,16 @@ final class CopySignal {
 
         synchronized long macClipAt() { return macClipAt; }
         synchronized boolean hasHeld() { return heldText != null; }
+        synchronized long heldSeq() { return heldSeq; }
+        synchronized SendPlan heldPlanFor(String text) {
+            return (heldText != null && heldText.equals(text)) ? new SendPlan(heldSeq, heldText) : null;
+        }
 
         synchronized SendPlan onLocalText(String text, boolean auto, boolean connected, long now) {
             if (text == null || text.isEmpty()) return null;
             if (auto && (text.equals(confirmedLast) || text.equals(unconfirmedText))) return null;
             if (!connected) {
+                heldSeq = nextSeq++;
                 heldText = text;
                 heldAt = now;
                 unconfirmedText = null;
@@ -182,6 +236,7 @@ final class CopySignal {
                 return null;
             }
             heldText = null;
+            heldSeq = 0;
             long seq = nextSeq++;
             unconfirmedSeq = seq;
             unconfirmedText = text;
@@ -194,19 +249,38 @@ final class CopySignal {
             confirmedLast = value;
             macClipAt = now;
             heldText = null;
+            heldSeq = 0;
             unconfirmedText = null;
             unconfirmedSeq = 0;
         }
 
-        /** Records a `clip_ok` receipt from the Mac; ignores stale receipts for older sequence numbers. */
+        /** Records a `clip_ok` receipt from the Mac; ignores stale receipts for older sequence numbers.
+         *  When `fromBle` is true, also clears a matching offline `heldText` so reconnect won't re-send it. */
         synchronized boolean onConfirm(long seq, int len, boolean ok) {
-            if (unconfirmedText == null) return false;
-            boolean match = seq > 0 ? (seq == unconfirmedSeq) : (len <= 0 || unconfirmedText.length() == len);
-            if (!match) return false;
-            if (ok) confirmedLast = unconfirmedText;
-            unconfirmedText = null;
-            unconfirmedSeq = 0;
-            return true;
+            return onConfirm(seq, len, ok, false);
+        }
+
+        synchronized boolean onConfirm(long seq, int len, boolean ok, boolean fromBle) {
+            boolean matched = false;
+            if (unconfirmedText != null) {
+                boolean match = seq > 0 ? (seq == unconfirmedSeq) : (len <= 0 || unconfirmedText.length() == len);
+                if (match) {
+                    if (ok) confirmedLast = unconfirmedText;
+                    unconfirmedText = null;
+                    unconfirmedSeq = 0;
+                    matched = true;
+                }
+            }
+            if (fromBle && heldText != null) {
+                boolean match = seq > 0 ? (seq == heldSeq) : (len <= 0 || heldText.length() == len);
+                if (match) {
+                    if (ok) confirmedLast = heldText;
+                    heldText = null;
+                    heldSeq = 0;
+                    matched = true;
+                }
+            }
+            return matched;
         }
 
         /** Moves an unconfirmed copy into `held` when a session closes or is replaced before `clip_ok`. */
@@ -214,11 +288,13 @@ final class CopySignal {
             if (unconfirmedText == null) return null;
             String t = unconfirmedText;
             long at = unconfirmedAt;
+            long seq = unconfirmedSeq;
             unconfirmedText = null;
             unconfirmedSeq = 0;
             if (heldText != null || now - at > STALE_WINDOW_MS || macClipAt > at) return null;
             heldText = t;
             heldAt = at;
+            heldSeq = seq;
             return t;
         }
 
@@ -228,6 +304,7 @@ final class CopySignal {
             String t = heldText;
             long at = heldAt;
             heldText = null;
+            heldSeq = 0;
             String why = heldClipSkip(at, now, macClipAt);
             if (why != null) {
                 if (skipReasonOut != null && skipReasonOut.length > 0) skipReasonOut[0] = why;

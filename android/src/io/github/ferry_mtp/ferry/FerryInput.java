@@ -197,19 +197,23 @@ public class FerryInput extends AccessibilityService {
         android.app.PendingIntent pi = android.app.PendingIntent.getActivity(c, 14, LinkService.accessibilityPage(c),
                 android.app.PendingIntent.FLAG_IMMUTABLE);
         android.app.NotificationManager nm = c.getSystemService(android.app.NotificationManager.class);
-        // Its own quiet channel: no sound or buzz each time a bank app opens, but visible in the shade.
-        nm.createNotificationChannel(new android.app.NotificationChannel("pay", "Paused for payments",
-                android.app.NotificationManager.IMPORTANCE_LOW));
+        // Its own quiet-sound but default-importance channel so Resume stays visible near the top of the shade
+        // instead of getting buried silently (payment auto-pause itself stays intact for UPI/bank apps).
+        android.app.NotificationChannel ch = new android.app.NotificationChannel("pay_resume", "Auto clipboard paused for payments",
+                android.app.NotificationManager.IMPORTANCE_DEFAULT);
+        ch.setSound(null, null);
+        ch.enableVibration(false);
+        nm.createNotificationChannel(ch);
         nm.notify(PAY_PAUSED,
-                new android.app.Notification.Builder(c, "pay")
+                new android.app.Notification.Builder(c, "pay_resume")
                         .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                         .setContentTitle("Auto clipboard & Mac control paused to pay")
                         .setContentText("Done paying? Tap Resume to turn “Ferry: use from Mac” back on")
                         .setStyle(new android.app.Notification.BigTextStyle().bigText("Payment apps won't pay while any app "
-                                + "can control the screen, so Ferry switched “Ferry: use from Mac” off. Until it is back on, "
+                                + "can control the screen, so Ferry paused “Ferry: use from Mac”. Until it is back on, "
                                 + "copies on the phone can't reach the Mac automatically (Mac → phone, notifications, files, "
                                 + "texts and calls keep working). Android lets only you turn it back on: tap Resume below, or "
-                                + "set Ferry as Android's Accessibility shortcut once and hold both volume keys."))
+                                + "set Ferry as Android's Accessibility shortcut once and hold both volume keys for 3 s."))
                         .addAction(new android.app.Notification.Action.Builder(null, "Resume", pi).build())
                         .setContentIntent(pi).setAutoCancel(true).build());
     }
@@ -264,8 +268,7 @@ public class FerryInput extends AccessibilityService {
         if (getPackageName().equals(String.valueOf(e.getPackageName()))) return;
         if (looksLikeCopy(e)) pullClipSoon(t == AccessibilityEvent.TYPE_VIEW_CLICKED);
         String clickPkg = String.valueOf(e.getPackageName());
-        if (t == AccessibilityEvent.TYPE_VIEW_CLICKED
-                && !"com.android.systemui".equals(clickPkg) && !"com.oplus.systemui".equals(clickPkg) && !"com.coloros.systemui".equals(clickPkg)) {
+        if (t == AccessibilityEvent.TYPE_VIEW_CLICKED && !CopySignal.isSystemUiOrClipboard(clickPkg) && !CopySignal.isKeyboardPkg(clickPkg)) {
             lastUserClickAt = now;
         }
         if (now < expectConsentUntil) { h.removeCallbacks(accept); h.postDelayed(accept, 120); }   // let the dialog lay out
@@ -367,7 +370,7 @@ public class FerryInput extends AccessibilityService {
         long now = SystemClock.uptimeMillis();
         String pkg = String.valueOf(e.getPackageName());
         boolean overlay = t == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-                && ("com.android.systemui".equals(pkg) || "com.oplus.systemui".equals(pkg) || "com.coloros.systemui".equals(pkg));
+                && (CopySignal.isSystemUiOrClipboard(pkg) || CopySignal.isKeyboardPkg(pkg));
         // The overlay redraws for several seconds (seen: a second read 6 s after one Copy). Keep one read per copy,
         // while allowing a second copy within 10 s after a user click inside an app.
         if (overlay && !CopySignal.shouldAcceptOverlay(now, overlaySeenAt, lastPull, lastUserClickAt)) {
@@ -392,11 +395,12 @@ public class FerryInput extends AccessibilityService {
                 }
             } catch (Exception ignored) { }
         }
-        String copyWord = null;
+        String copyWord = null, cutWord = null;
         try { copyWord = android.content.res.Resources.getSystem().getString(android.R.string.copy); } catch (Exception ignored) { }
-        boolean copy = CopySignal.looksLikeCopy(t, pkg, cls, eventText, overlay ? null : srcText, viewId, copyWord);
+        try { cutWord = android.content.res.Resources.getSystem().getString(android.R.string.cut); } catch (Exception ignored) { }
+        boolean copy = CopySignal.looksLikeCopy(t, pkg, cls, eventText, overlay ? null : srcText, viewId, copyWord, cutWord);
         if (!copy && t == AccessibilityEvent.TYPE_VIEW_CLICKED && n != null && eventText.trim().isEmpty()) {
-            copy = relatedNodeLooksLikeCopy(n, pkg, cls, copyWord);
+            copy = relatedNodeLooksLikeCopy(n, pkg, cls, copyWord, cutWord);
         }
         if (copy && overlay) overlaySeenAt = now;
         return copy;
@@ -407,17 +411,17 @@ public class FerryInput extends AccessibilityService {
                 + (n.getContentDescription() == null ? "" : n.getContentDescription());
     }
 
-    private static boolean relatedNodeLooksLikeCopy(AccessibilityNodeInfo n, String pkg, String cls, String copyWord) {
+    private static boolean relatedNodeLooksLikeCopy(AccessibilityNodeInfo n, String pkg, String cls, String copyWord, String cutWord) {
         try {
             AccessibilityNodeInfo parent = n.getParent();
-            if (parent != null && CopySignal.looksLikeCopy(CopySignal.CLICKED, pkg, cls, "", nodeText(parent), parent.getViewIdResourceName(), copyWord)) {
+            if (parent != null && CopySignal.looksLikeCopy(CopySignal.CLICKED, pkg, cls, "", nodeText(parent), parent.getViewIdResourceName(), copyWord, cutWord)) {
                 return true;
             }
             int count = n.getChildCount();
             if (count > 0 && count <= 4) {
                 for (int i = 0; i < count; i++) {
                     AccessibilityNodeInfo child = n.getChild(i);
-                    if (child != null && CopySignal.looksLikeCopy(CopySignal.CLICKED, pkg, cls, "", nodeText(child), child.getViewIdResourceName(), copyWord)) {
+                    if (child != null && CopySignal.looksLikeCopy(CopySignal.CLICKED, pkg, cls, "", nodeText(child), child.getViewIdResourceName(), copyWord, cutWord)) {
                         return true;
                     }
                 }

@@ -1341,7 +1341,10 @@ public class LinkService extends Service implements Link.Listener {
         if (promoted != null) {
             FerryInput.log("clip: not confirmed before the link closed; will send again");
             if (link != null && !link.closed) sendHeldClip();
-            else BleChannel.offer(json("clip").put2("text", promoted));
+            else {
+                CopySignal.ClipState.SendPlan held = clipState.heldPlanFor(promoted);
+                if (held != null) BleChannel.offer(json("clip").put2("text", held.text).put2("seq", held.seq));
+            }
         }
         if (link != l) return;              // replaced by the other transport (cable ↔ Wi-Fi): everything carries on
         if (l.viaDirect) {                  // P3.5: the direct path ended: back to the relay link that waited
@@ -1510,9 +1513,10 @@ public class LinkService extends Service implements Link.Listener {
         }
         CopySignal.ClipState.SendPlan plan = clipState.onLocalText(text, auto, up, now);
         if (plan == null) {
-            if (!up && clipState.hasHeld()) {
+            CopySignal.ClipState.SendPlan held = !up ? clipState.heldPlanFor(text) : null;
+            if (held != null) {
                 FerryInput.log("clip: no link; held for when the Mac is back");
-                BleChannel.offer(json("clip").put2("text", text));
+                BleChannel.offer(json("clip").put2("text", held.text).put2("seq", held.seq));
             }
             return;
         }
@@ -1663,6 +1667,7 @@ public class LinkService extends Service implements Link.Listener {
             case "clip": {
                 String text = m.optString("text");
                 long seq = m.optLong("seq", 0);
+                long prevMac = macClipAt;
                 // Guard overlay popup immediately while posting setPrimaryClip onto the main thread.
                 macClipAt = SystemClock.elapsedRealtime();
                 main.post(() -> {
@@ -1683,6 +1688,7 @@ public class LinkService extends Service implements Link.Listener {
                             FerryInput.log("clip from Mac: set as text/plain URI fallback (" + text.length() + " chars)");
                         } catch (Exception e2) {
                             ok = false;
+                            macClipAt = prevMac;
                             Log.w(TAG, "clip set failed", e2);
                         }
                     }
@@ -1703,7 +1709,7 @@ public class LinkService extends Service implements Link.Listener {
             }
             case "clip_ok": {
                 if (m.optBoolean("clipFile")) break;
-                clipState.onConfirm(m.optLong("seq", 0), m.optInt("n", -1), m.optBoolean("ok", true));
+                clipState.onConfirm(m.optLong("seq", 0), m.optInt("n", -1), m.optBoolean("ok", true), false);
                 break;
             }
             case "ring": main.post(this::ring); break;
@@ -3484,6 +3490,11 @@ public class LinkService extends Service implements Link.Listener {
         main.post(MainActivity::refreshIfVisible);
     }
 
+    void onBleClipAck(JSONObject m) {
+        if (m.optBoolean("clipFile")) return;
+        clipState.onConfirm(m.optLong("seq", 0), m.optInt("n", -1), m.optBoolean("ok", true), true);
+    }
+
     void refreshOngoing() {
         getSystemService(NotificationManager.class).notify(1, ongoing(status));
     }
@@ -3495,8 +3506,8 @@ public class LinkService extends Service implements Link.Listener {
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setShowWhen(false).setOnlyAlertOnce(true)
                 .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
-        // Auto-clipboard is autonomous whenever FerryInput is running; only surface a one-tap resume action when Android turned it off or paused it.
-        if (linked() && !FerryInput.on()) {
+        // Auto-clipboard is autonomous whenever FerryInput is running; only surface a one-tap resume action when Android turned it off or paused it (even over BLE).
+        if (isPaired(this) && !FerryInput.on()) {
             b.addAction(new Notification.Action.Builder(null,
                     FerryInput.pausedForPayment(this) ? "Resume auto clipboard" : "Enable auto clipboard",
                     PendingIntent.getActivity(this, 1, accessibilityPage(this), PendingIntent.FLAG_IMMUTABLE)).build());

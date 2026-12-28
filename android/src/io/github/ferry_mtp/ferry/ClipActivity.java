@@ -54,16 +54,32 @@ public class ClipActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        safetyHandler.removeCallbacks(safetyFinish);
+        safetyHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
+    private boolean retriedPull;
+    private boolean hasWindowFocusNow;
+
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        hasWindowFocusNow = hasFocus;
         if (!hasFocus || isFinishing()) return;
         safetyHandler.removeCallbacks(safetyFinish);
         boolean auto = ACTION_PULL.equals(getIntent().getAction());
         String r = pull(this, auto);
+        // Samsung One UI / WebView JS copy buttons sometimes finish writing the clipboard ~150-450 ms after the tap;
+        // retry once silently if the description timestamp was still stale (no paste toast is shown for stale checks).
+        if (auto && STALE.equals(r) && !retriedPull) {
+            retriedPull = true;
+            safetyHandler.postDelayed(() -> {
+                if (isFinishing()) return;
+                if (hasWindowFocusNow) pull(this, true);
+                finish();
+                overridePendingTransition(0, 0);
+            }, 300);
+            return;
+        }
         if (!auto) {
             if (r.equals(SENT)) toast("Clipboard sent to Mac");
             else if (r.equals(EMPTY)) toast("Clipboard is empty");
@@ -72,7 +88,7 @@ public class ClipActivity extends Activity {
         if (auto) overridePendingTransition(0, 0);
     }
 
-    static final String SENT = "sent", EMPTY = "empty", SKIPPED = "skipped";
+    static final String SENT = "sent", EMPTY = "empty", SKIPPED = "skipped", STALE = "stale";
 
     /**
      * Reads the clipboard (the caller must have window focus) and sends it to the Mac. auto: after a copy Ferry noticed,
@@ -97,7 +113,7 @@ public class ClipActivity extends Activity {
             }
             // Ferry's own copy of the Mac's clipboard: never sent back.
             if ("From Mac".contentEquals(pd.getLabel() == null ? "" : pd.getLabel())) { FerryInput.log("clip: skipped, it came from the Mac"); return SKIPPED; }
-            if (!LinkService.newerThanLastSync(ctx, pd.getTimestamp())) { FerryInput.log("clip: skipped, not newer than the last one synced"); return SKIPPED; }
+            if (!LinkService.newerThanLastSync(ctx, pd.getTimestamp())) { FerryInput.log("clip: skipped, not newer than the last one synced"); return STALE; }
             if (maxAgeMs > 0 && !CopySignal.recent(pd.getTimestamp(), System.currentTimeMillis(), maxAgeMs)) { FerryInput.log("clip: skipped, older than " + maxAgeMs / 60_000 + " min"); return SKIPPED; }
         }
         ClipData c = cm.getPrimaryClip();
