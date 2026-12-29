@@ -1,18 +1,20 @@
 name: CI
 
-# 12-15: every push runs two jobs at once (about 1 min warm, 5 min 21 s before): the Mac's tests on a cached debug build
-# and the phone's build + host tests. The release build, its size gate and the two long Linux jobs run nightly, by hand,
-# and (release build) in scripts/release.sh, which refuses an app over 10 MB. Docs-only commits run nothing.
+# 12-15 / 12-29: every push runs fast parallel checks: Mac debug tests, phone F-Droid build + host tests + relay tests,
+# and a Linux LinkCore compile check (so Darwin-only regressions fail on push instead of after release).
+# The full heavy suite (release build + 10 MB gate + 30 s soak, full link-bench, Android emulator) runs on v* tags,
+# by hand (workflow_dispatch), and nightly ONLY if main's latest code commit hasn't already passed all three.
 on:
   push:
     branches: [main, feature/continuity-link]
+    tags: ['v*']
     paths-ignore: ['**.md', 'docs/**', 'llms.txt', 'LICENSE', 'kit/**']
   pull_request:
     paths-ignore: ['**.md', 'docs/**', 'llms.txt', 'LICENSE', 'kit/**']
   # Run by hand from the Actions tab (a fork's tests are free on GitHub's hosted runners, macOS included).
   workflow_dispatch:
   schedule:
-    - cron: '30 21 * * *'      # 03:00 IST: release build + size gate, link bench, emulator
+    - cron: '30 21 * * *'      # 03:00 IST: skips automatically if the latest code commit already passed all 3 heavy jobs
   # SECURITY.md fix 6 / P6.8: every APK attached to a release is checked; a debug-signed one fails the run.
   release:
     types: [published, edited]
@@ -22,10 +24,49 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Avoid redundant nightly runs: only run release-build, link-bench, and android-emulator on schedule when
+  # HEAD (or the latest non-docs commit) does not yet have a passing run where all three jobs succeeded.
+  nightly-gate:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          HEAD_SHA=$(git rev-parse HEAD)
+          CODE_SHA=$(git log -1 --format=%H -- . ':!*.md' ':!docs' ':!llms.txt' ':!LICENSE' ':!kit')
+          echo "head=$HEAD_SHA code=$CODE_SHA"
+          for sha in $(printf '%s\n%s\n' "$HEAD_SHA" "$CODE_SHA" | awk '!seen[$0]++'); do
+            runs=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=${sha}&status=success&per_page=20" --jq '.workflow_runs[].id')
+            for rid in $runs; do
+              ok=$(gh api "repos/${{ github.repository }}/actions/runs/${rid}/jobs" --jq '
+                [.jobs[] | select(.name == "release-build" or .name == "link-bench" or .name == "android-emulator") | .conclusion]
+                | length == 3 and all(. == "success")
+              ')
+              if [ "$ok" = "true" ]; then
+                echo "Already verified all 3 heavy jobs on ${sha} (run ${rid}); skipping redundant nightly run."
+                echo "run=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+          done
+          echo "No green full run found for ${HEAD_SHA} / ${CODE_SHA}; running heavy suite."
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
   # The Mac: debug build of what the tests and the app need (cached; scripts/ci-mtimes.sh keeps unchanged files from
   # recompiling after a fresh checkout), then the engine self-test and ferry-harness in 6 shards at once.
   mac:
-    if: github.event_name != 'release' && github.event_name != 'schedule'
+    if: github.event_name != 'release' && github.event_name != 'schedule' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -74,10 +115,27 @@ jobs:
           name: Ferry-fdroid.apk
           path: android/build/Ferry-fdroid.apk
 
-  # Nightly and by hand: the release build of the Mac app with the phone app inside, the 10 MB gate, and the Mac's
-  # tests on that release build with the long soak.
+  # Catch Darwin-only imports / Linux LinkCore regressions on push and PR before shipping a release.
+  # Skips on v* tags, schedule, and workflow_dispatch because link-bench already builds and runs everything there.
+  linkcore-linux:
+    if: (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile MacSim, BleSim, and LinkHarness for Linux (Swift 6 container)
+        run: |
+          docker pull -q swift:6.0-noble
+          tools/linkbench/gen.sh
+          . tools/linkbench/bench/env.sh
+          docker run --rm -v "$REPO:$REPO" -v "$WORK:$WORK" -w "$PKG" swift:6.0-noble bash -c \
+            'for p in MacSim BleSim LinkHarness; do swift build --product "$p" -Xswiftc -static-stdlib; done'
+
+  # On v* tags, by hand, and nightly (only when main's latest code commit hasn't passed all 3 yet): the release build
+  # of the Mac app with the phone app inside, the 10 MB gate, and the Mac's tests on that release build with the long soak.
   release-build:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [nightly-gate]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'schedule' && needs.nightly-gate.outputs.run == 'true')) }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -107,9 +165,10 @@ jobs:
 
   # The Mac's link code (LinkCore, built for Linux) against the phone's link code (android/src), over Wi-Fi, the relay,
   # the cable and the Bluetooth side channel, plus switching between them: tools/linkbench/README.md.
-  # Nightly and by hand only (12-15): it builds Swift in a container and runs every link in network namespaces.
+  # Runs on v* tags, by hand, and nightly when the latest code commit hasn't passed all 3 heavy jobs yet.
   link-bench:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [nightly-gate]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'schedule' && needs.nightly-gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -141,9 +200,10 @@ jobs:
 
   # The phone app on an Android emulator (Linux runners have KVM; macOS runners can't run one), used like a person
   # first uses it, then 1500 random taps: android/ci/emulator-smoke.sh.
-  # Nightly and by hand only (12-15): an emulator boot plus 1500 taps.
+  # Runs on v* tags, by hand, and nightly when the latest code commit hasn't passed all 3 heavy jobs yet.
   android-emulator:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [nightly-gate]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'schedule' && needs.nightly-gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:

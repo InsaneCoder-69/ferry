@@ -1,8 +1,11 @@
 import Foundation
+#if canImport(Darwin)
 import Darwin
+#endif
 
 /// Zero-overhead-when-idle RAM & memory footprint snapshot for diagnostics (`memstats` test hook / logs).
-/// Reads kernel accounting on demand via `task_info(TASK_VM_INFO)` and `mach_task_basic_info`.
+/// Reads kernel accounting on demand via `task_info(TASK_VM_INFO)` and `mach_task_basic_info` on Apple platforms,
+/// or `/proc/self/status` (`VmRSS`) on Linux.
 public struct MemSnapshot: Equatable, Sendable {
     public let physFootprintBytes: UInt64
     public let residentBytes: UInt64
@@ -15,6 +18,7 @@ public struct MemSnapshot: Equatable, Sendable {
     }
 
     public static func current() -> MemSnapshot {
+#if canImport(Darwin)
         var vm = task_vm_info_data_t()
         var vmCount = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let vmRes = withUnsafeMutablePointer(to: &vm) {
@@ -33,5 +37,20 @@ public struct MemSnapshot: Equatable, Sendable {
         }
         let rss: UInt64 = bRes == KERN_SUCCESS ? basic.resident_size : 0
         return MemSnapshot(physFootprintBytes: foot, residentBytes: rss)
+#elseif os(Linux)
+        var rss: UInt64 = 0
+        if let status = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8) {
+            for line in status.split(separator: "\n") where line.hasPrefix("VmRSS:") {
+                let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                if parts.count >= 2, let kb = UInt64(parts[1]) {
+                    rss = kb * 1024
+                }
+                break
+            }
+        }
+        return MemSnapshot(physFootprintBytes: rss, residentBytes: rss)
+#else
+        return MemSnapshot(physFootprintBytes: 0, residentBytes: 0)
+#endif
     }
 }
