@@ -191,6 +191,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     lazy var qsPicker = QuickSharePicker(receiver: quickShare, ownServiceName: quickShare.serviceName,
                                          post: { [weak self] t, b in self?.post(id: "qssend", title: t, body: b) })
     private var activity: NSObjectProtocol?
+    private var transferActivity: NSObjectProtocol?
     lazy var ble = BlePresence(log: { linkLog("ble: " + $0) })
     lazy var macBeacon = MacBeacon(log: { linkLog("mac beacon: " + $0) })
     private var beaconHeldOff = false       // test hook beacon:off (step 0 presence test); never persisted
@@ -300,7 +301,22 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     /// Set by the app: sends a file over the phone's file mode, which is already up. True: it took the file.
     public var fileModeSend: ((URL) -> Bool)?
     private var weLeftCableAt = Date.distantPast
-    public var fastLane = false { didSet { if fastLane != oldValue { linkLog("fast lane: \(fastLane ? "on: big copy over the phone's file mode, the rest over Wi-Fi" : "off: back to the cable link")") } } }
+    public var fastLane = false {
+        didSet {
+            if fastLane != oldValue {
+                linkLog("fast lane: \(fastLane ? "on: big copy over the phone's file mode, the rest over Wi-Fi" : "off: back to the cable link")")
+                if fastLane {
+                    if transferActivity == nil {
+                        transferActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Ferry fast-lane file transfer")
+                    }
+                    usbTickAt(0.05)
+                } else if let a = transferActivity {
+                    ProcessInfo.processInfo.endActivity(a)
+                    transferActivity = nil
+                }
+            }
+        }
+    }
     public var canUseFastLane: Bool {
         // A live mirror stays on the cable: moving it mid-stream is the one switch a person would see.
         // Never while another send runs on the cable (leaving the link would cut it) or after the person chose File transfer.
@@ -550,6 +566,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                 // three resets in one second, the copy failed after 0 bytes).
                 if Date().timeIntervalSince(leftAt) > 4, UsbAoa.findAccessoryInterface().map({ IOObjectRelease($0); return true }) == true {
                     DispatchQueue.main.async { self?.weLeftCableAt = Date() }
+                    self?.hid.stopNow()
                     UsbAoa.leaveAccessoryMode()
                 }
             } else if let svc = UsbAoa.findAccessoryInterface() {

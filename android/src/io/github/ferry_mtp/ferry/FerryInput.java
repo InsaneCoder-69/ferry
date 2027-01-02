@@ -597,6 +597,13 @@ public class FerryInput extends AccessibilityService {
     private final Runnable usbFilesTick = () -> { h.removeCallbacks(this.usbFiles); h.post(this.usbFiles); };
     private final Runnable usbFiles = () -> {
         if (SystemClock.uptimeMillis() > expectUsbFilesUntil) return;
+        // Stop polling as soon as unlocked File transfer is up (even when the person tapped it).
+        LinkService lsNow = LinkService.instance;
+        if (lsNow != null && lsNow.inFileMode()) {
+            expectUsbFilesUntil = 0;
+            h.removeCallbacks(closeUsbChoice);
+            return;
+        }
         // Don't wait for a screen event (some pop-ups send none Ferry hears): look again every half second.
         h.removeCallbacks(this.usbFilesTick); h.postDelayed(this.usbFilesTick, 500);
         String want = usbFilesLabel;

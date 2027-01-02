@@ -429,12 +429,15 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     /** While Ferry's accessory is still attached and no cable link runs, open it again (a few tries, then the next plug-in). */
+    private volatile long laneSwitchUntil;
     private int usbRetries;
     private void retryUsb() {
         Link u = usbLink;
         if (u != null && !u.closed) { usbRetries = 0; return; }
         // In File transfer the old accessory entry lingers but can't be opened; the next mode change brings it back.
         if (usbMtpAny) { usbRetries = 0; return; }
+        // Fast lane is switching USB away from the cable link: don't fight it by reopening the accessory.
+        if (SystemClock.elapsedRealtime() < laneSwitchUntil) { usbRetries = 0; return; }
         // 12-15 review: with USB tethering on, the cable carries IP and the link runs over it; the accessory can't open
         // (12-14: 20 tries, all ENODEV). Stop until the next plug-in or mode change. USB_STATE's rndis/ncm: every Android.
         if (FerryInput.usbTetherState(this) == 1) {
@@ -1927,11 +1930,13 @@ public class LinkService extends Service implements Link.Listener {
             {
                 long size = m.optLong("size");
                 boolean person = m.optBoolean("person");
+                laneSwitchUntil = SystemClock.elapsedRealtime() + 30_000;
                 // The system posts its USB notification a moment after the data mode ends: look for it a few times.
                 final int[] tries = {0};
                 Runnable open = new Runnable() { @Override public void run() {
-                    if (usbMtp || FerryInput.pickUsbFiles(LinkService.this, size, person)) return;
-                    if (++tries[0] < 6) main.postDelayed(this, 800);
+                    if (usbMtp) { FerryInput.log("fast lane: phone already in file mode"); return; }
+                    if (FerryInput.pickUsbFiles(LinkService.this, size, person)) return;
+                    if (++tries[0] < 10) main.postDelayed(this, 800);
                     else FerryInput.log("fast lane: the phone's USB choice never showed up");
                 }};
                 main.postDelayed(open, 1200);
@@ -2938,10 +2943,26 @@ public class LinkService extends Service implements Link.Listener {
         if (sameShare || PhoneLane.shouldAsk(size, linkKind(), clip, photoId >= 0, FerryInput.usbFilesBlocker(this), transferring())) {
             final ParcelFileDescriptor keep = pfd; final String fname = name; final long fsize = size;
             final String key = share != null ? share : java.util.UUID.randomUUID().toString();
+            final String dedupKey = (fname != null && !fname.isEmpty() && fsize > 0) ? (fname + "|" + fsize) : null;
+            if (dedupKey != null) {
+                long nowMs = SystemClock.elapsedRealtime();
+                laneDoneAt.entrySet().removeIf(e -> nowMs - e.getValue() >= 60_000);
+                if (laneDoneAt.containsKey(dedupKey)) {
+                    FerryInput.log("lane: ignoring duplicate send of " + fname + " (just sent over the fast lane)", true);
+                    closeQuietly(keep);
+                    return;
+                }
+                if (laneActive.putIfAbsent(dedupKey, nowMs) != null) {
+                    FerryInput.log("lane: ignoring duplicate send of " + fname + " (already in progress)", true);
+                    closeQuietly(keep);
+                    return;
+                }
+            }
             laneWorker.execute(() -> {
                 boolean done = false;
                 try { done = laneSend(u, keep, fname, fsize, key, Math.max(1, shareN)); }
                 catch (Exception e) { FerryInput.log("lane: " + e + "; sending over the cable link", true); }
+                finally { if (dedupKey != null) laneActive.remove(dedupKey); }
                 if (done) { closeQuietly(keep); return; }
                 fileSender.execute(() -> { try { sendFileTries(u, keep, fname, fsize, false, -1, false); } finally { closeQuietly(keep); } });
             });
@@ -3081,6 +3102,9 @@ public class LinkService extends Service implements Link.Listener {
     /** Pull id → the Mac's last lane_done state, and when it came. */
     private final Map<String, String> laneStates = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Long> laneHeard = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Dedup active and just-completed fast-lane sends by "name|size" (prevents duplicate share intents from re-sending). */
+    private final Map<String, Long> laneActive = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> laneDoneAt = new java.util.concurrent.ConcurrentHashMap<>();
     /** Test (Mac's test_lane): the answer for ferrytest- files, "fast" or "slow"; null asks the person. */
     static volatile String testLaneAnswer;
 
@@ -3205,12 +3229,36 @@ public class LinkService extends Service implements Link.Listener {
         v.put(MediaStore.MediaColumns.RELATIVE_PATH, PhoneLane.COPY_DIR);
         v.put(MediaStore.MediaColumns.IS_PENDING, 1);
         Uri out = null;
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        int stageNotifId = 0x1A00 + 0x100;
+        long lastNote = 0;
+        int lastPct = -1;
         try {
             out = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
             if (out == null) return null;
+            if (nm != null) {
+                nm.notify("ferry-xfer", stageNotifId, new Notification.Builder(this, CH_XFER)
+                        .setSmallIcon(android.R.drawable.stat_sys_upload)
+                        .setContentTitle("Preparing for fast lane")
+                        .setContentText(name)
+                        .setProgress(100, 0, size <= 0).setOngoing(true).setOnlyAlertOnce(true).build());
+            }
             try (InputStream in = openForTry(u, pfd, 0); java.io.OutputStream o = getContentResolver().openOutputStream(out)) {
-                byte[] b = new byte[1 << 20]; int n;
-                while ((n = in.read(b)) > 0) o.write(b, 0, n);
+                byte[] b = new byte[1 << 20]; int n; long copied = 0;
+                while ((n = in.read(b)) > 0) {
+                    o.write(b, 0, n);
+                    copied += n;
+                    long nowMs = SystemClock.uptimeMillis();
+                    int pct = size > 0 ? (int) Math.min(100, copied * 100 / size) : 0;
+                    if (nm != null && nowMs - lastNote >= 750 && pct != lastPct) {
+                        lastNote = nowMs; lastPct = pct;
+                        nm.notify("ferry-xfer", stageNotifId, new Notification.Builder(this, CH_XFER)
+                                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                                .setContentTitle("Preparing for fast lane (" + pct + "%)")
+                                .setContentText(name + (size > 0 ? String.format(java.util.Locale.ROOT, " · %.1f of %.1f GB", copied / 1e9, size / 1e9) : ""))
+                                .setProgress(100, pct, size <= 0).setOngoing(true).setOnlyAlertOnce(true).build());
+                    }
+                }
             }
             v.clear(); v.put(MediaStore.MediaColumns.IS_PENDING, 0);
             getContentResolver().update(out, v, null, null);
@@ -3219,6 +3267,8 @@ public class LinkService extends Service implements Link.Listener {
             FerryInput.log("lane: couldn't stage " + name + ": " + e, true);
             if (out != null) try { getContentResolver().delete(out, null, null); } catch (Exception ignored) { }
             return null;
+        } finally {
+            if (nm != null) nm.cancel("ferry-xfer", stageNotifId);
         }
     }
 
@@ -3234,6 +3284,7 @@ public class LinkService extends Service implements Link.Listener {
     private boolean lanePull(String path, String name, long size, boolean same) throws InterruptedException {
         String id = java.util.UUID.randomUUID().toString();
         long t0 = SystemClock.elapsedRealtime(), lastPoll = 0;
+        laneSwitchUntil = t0 + 30_000;
         laneHeard.put(id, t0);
         send(json("lane_pull").put2("id", id).put2("path", path).put2("name", name).put2("size", size).put2("same", same));
         FerryInput.log("lane: asked the Mac to pull " + path, true);
@@ -3243,6 +3294,7 @@ public class LinkService extends Service implements Link.Listener {
                 String st = laneStates.get(id);
                 if (st != null && end != null) {
                     if ("ok".equals(st)) {
+                        if (name != null && !name.isEmpty() && size > 0) laneDoneAt.put(name + "|" + size, SystemClock.elapsedRealtime());
                         FerryInput.log(String.format(java.util.Locale.ROOT, "file sent: %s %.1f MB over the fast lane in %.0f s", name, size / 1e6,
                                 (SystemClock.elapsedRealtime() - t0) / 1e3), true);
                         event(91, "Sent to " + prefs(this).getString("macName", "your Mac"), name + " went over the fast lane", null);
@@ -3261,7 +3313,7 @@ public class LinkService extends Service implements Link.Listener {
                 if (up && now - lastPoll > 5000) { lastPoll = now; send(json("lane_poll").put2("id", id)); }
                 synchronized (laneLock) { laneLock.wait(1000); }
             }
-        } finally { laneStates.remove(id); laneHeard.remove(id); }
+        } finally { laneSwitchUntil = 0; laneStates.remove(id); laneHeard.remove(id); }
     }
 
     // ---------------------------------------------------------------- cancel (file_cancel; Transfers has the rules)

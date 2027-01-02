@@ -84,6 +84,12 @@ final class UsbHid {
             _ = try? req(d, 0x40, 57, Self.keyboardId, 0, Data(count: 8))
             if registered { for id in [Self.touchId, Self.keyboardId, Self.buttonsId] { _ = try? req(d, 0x40, 55, id, 0, nil) } }
             registered = false
+            if mouseId != 0 {
+                _ = try? req(d, 0x40, 57, mouseId, 0, Data([0, 0, 0, 0]))
+                _ = try? req(d, 0x40, 55, mouseId, 0, nil)
+                mouseId = 0
+                DispatchQueue.main.async { self.onMouseLost?() }
+            }
             d.destroy()
             dev = nil
             linkLog("usb control: off")
