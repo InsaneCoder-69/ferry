@@ -778,7 +778,16 @@ public class MainActivity extends Activity {
 
     /** The code box: big, spaced digits once typing starts; six at most. */
     private void codeStyle(EditText e) {
-        e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        // Strip spaces/non-digits before capping at 6 so pasting "123 456" from the Mac keeps all 6 digits.
+        android.text.InputFilter digitsOnly = (src, start, end, dest, dstart, dend) -> {
+            StringBuilder out = new StringBuilder();
+            for (int i = start; i < end; i++) {
+                char ch = src.charAt(i);
+                if (ch >= '0' && ch <= '9') out.append(ch);
+            }
+            return out.length() == (end - start) ? null : out;
+        };
+        e.setFilters(new android.text.InputFilter[]{digitsOnly, new android.text.InputFilter.LengthFilter(6)});
         e.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             public void onTextChanged(CharSequence s, int a, int b, int c) { }
@@ -998,8 +1007,17 @@ public class MainActivity extends Activity {
     }
 
     private void pair(String h) {
-        String c = code.getText().toString().trim();
-        if (h.isEmpty() || c.length() != 6) { status.setText("Pick a Mac (or type its IP) and enter the 6-digit code."); return; }
+        String c = code.getText().toString().replaceAll("\\D", "");
+        if (h.isEmpty()) {
+            FerryInput.log("pair: blocked (no Mac host/IP selected)");
+            status.setText("Pick a Mac (or type its IP) first.");
+            return;
+        }
+        if (c.length() != 6) {
+            FerryInput.log("pair: blocked (code has " + c.length() + " digits)");
+            status.setText("Enter all 6 digits shown on your Mac.");
+            return;
+        }
         startForegroundService(new Intent(this, LinkService.class).setAction(LinkService.ACTION_PAIR).putExtra("host", h).putExtra("code", c));
         sentCode = c;
         status.setText("Pairing…");

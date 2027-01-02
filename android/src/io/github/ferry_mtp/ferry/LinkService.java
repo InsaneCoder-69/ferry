@@ -834,16 +834,34 @@ public class LinkService extends Service implements Link.Listener {
         t.setDaemon(true); t.start();
     }
 
+    private volatile Link pairingLink;
+    private volatile int pairEpoch;
+
     @Override public int onStartCommand(Intent i, int flags, int startId) {
         if (i == null) return START_STICKY;
         String a = i.getAction();
         if (ACTION_PAIR.equals(a)) {
             String host = i.getStringExtra("host"), code = i.getStringExtra("code");
-            if (link != null) link.close();          // unblocks the worker if a session is running
+            final int epoch = ++pairEpoch;
+            final Link prevPair = pairingLink, prevLink = link;
+            if (prevPair != null || prevLink != null) {
+                new Thread(() -> {
+                    if (prevPair != null) prevPair.close();
+                    if (prevLink != null && prevLink != prevPair) prevLink.close();
+                }, "ferry-pair-cancel").start();
+            }
             worker.removeCallbacksAndMessages(null);
             pairPending = true;
             // No code: ask the Mac to add this phone to its Ferry devices instead (device keyring).
-            worker.post(() -> { try { if (code == null || code.isEmpty()) join(host); else pair(host, code); } finally { pairPending = false; } });
+            worker.post(() -> {
+                try {
+                    if (epoch != pairEpoch) return;
+                    if (code == null || code.isEmpty()) join(host, epoch);
+                    else pair(host, code, epoch);
+                } finally {
+                    if (epoch == pairEpoch) pairPending = false;
+                }
+            });
         } else if (ACTION_SEND_TEXT.equals(a)) {
             String key = i.getStringExtra("textKey");
             String text;
@@ -906,13 +924,16 @@ public class LinkService extends Service implements Link.Listener {
 
     // ---------------------------------------------------------------- connection
 
-    private void pair(String host, String code) {
+    private void pair(String host, String code, int epoch) {
         if (link != null) link.close();
         Keyring kr = keyring(this);             // made (and the old pairing's secret filed under its Mac) before "lt" changes
         Link l = new Link();
+        pairingLink = l;
         try {
+            if (epoch != pairEpoch) return;
             setStatus("Pairing with " + host + "…");
             l.open(host, phoneId(), Build.MANUFACTURER + " " + Build.MODEL, code, null);
+            if (epoch != pairEpoch) { l.close(); return; }
             String oldMac = prefs(this).getString("macId", null);
             if (oldMac != null && !oldMac.equals(l.macId)) Companion.forget(this);   // a different Mac: offer the new one
             SharedPreferences.Editor pe = prefs(this).edit();
@@ -920,13 +941,17 @@ public class LinkService extends Service implements Link.Listener {
             pe.putString("host", host).putString("macId", l.macId).putString("macName", l.macName).apply();
             if (kr != null) kr.savePairing(l.macId, l.newSecret);
             Log.i(TAG, "paired with " + l.macName);
+            if (pairingLink == l) pairingLink = null;
             session(l);
         } catch (Exception e) {
+            if (epoch != pairEpoch) { l.close(); return; }
             Log.w(TAG, "pairing failed", e);
             setStatus("Pairing didn't finish. Check that the code matches the one on the Mac and that both are on the same Wi-Fi, then try again.");
             l.close();
+        } finally {
+            if (pairingLink == l) pairingLink = null;
         }
-        worker.post(this::connectLoop);
+        if (epoch == pairEpoch) worker.post(this::connectLoop);
     }
 
     // ---------------------------------------------------------------- device keyring (ecosystem plan step 3)
@@ -990,15 +1015,20 @@ public class LinkService extends Service implements Link.Listener {
     }
 
     /** No code: asks the Mac to add this phone to its Ferry devices; its person clicks Add when both show the same number. */
-    private void join(String host) { join(host, true); }
-    private void join(String host, boolean retry) {
+    private void join(String host, int epoch) { join(host, true, epoch); }
+    private void join(String host, boolean retry, int epoch) {
         if (link != null) link.close();
         Keyring kr = keyring(this);
         Link l = new Link();
+        pairingLink = l;
         try {
+            if (epoch != pairEpoch) return;
             if (kr == null) throw new Exception("this phone can't make its device key");
             setStatus("Asking the Mac to add this phone…");
-            l.join(host, kr, (sas, mac) -> setStatus("Click Add on " + mac + " if it shows " + sas.substring(0, 3) + " " + sas.substring(3) + "."));
+            l.join(host, kr, (sas, mac) -> {
+                if (epoch == pairEpoch) setStatus("Click Add on " + mac + " if it shows " + sas.substring(0, 3) + " " + sas.substring(3) + ".");
+            });
+            if (epoch != pairEpoch) { l.close(); return; }
             String oldMac = prefs(this).getString("macId", null);
             if (oldMac != null && !oldMac.equals(l.macId)) Companion.forget(this);   // a different Mac: offer the new one
             SharedPreferences.Editor pe = prefs(this).edit();
@@ -1008,15 +1038,19 @@ public class LinkService extends Service implements Link.Listener {
             setStatus("Added. Connecting to " + l.macName + "…");
         } catch (Exception e) {
             l.close();
+            if (epoch != pairEpoch) return;
             if (retry && kr != null && "removed before: new key needed".equals(e.getMessage())) {
                 // This phone was removed once: it makes a new key and asks again (the person sees one ask).
-                try { kr.renew(); FerryInput.log("keyring: made a new key to join again"); join(host, false); return; }
+                try { kr.renew(); FerryInput.log("keyring: made a new key to join again"); join(host, false, epoch); return; }
                 catch (Exception e2) { Log.w(TAG, "renew failed", e2); }
             }
             Log.w(TAG, "join failed", e);
             setStatus("Not added: " + e.getMessage());
-        } finally { l.close(); }
-        worker.post(this::connectLoop);
+        } finally {
+            if (pairingLink == l) pairingLink = null;
+            l.close();
+        }
+        if (epoch == pairEpoch) worker.post(this::connectLoop);
     }
 
     /** A Mac's list (on every session, and after each change). Merge it, answer when this phone knows more, and let go

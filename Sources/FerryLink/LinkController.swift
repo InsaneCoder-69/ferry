@@ -192,6 +192,7 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
                                          post: { [weak self] t, b in self?.post(id: "qssend", title: t, body: b) })
     private var activity: NSObjectProtocol?
     private var transferActivity: NSObjectProtocol?
+    private var pairPanel: NSPanel?
     lazy var ble = BlePresence(log: { linkLog("ble: " + $0) })
     lazy var macBeacon = MacBeacon(log: { linkLog("mac beacon: " + $0) })
     private var beaconHeldOff = false       // test hook beacon:off (step 0 presence test); never persisted
@@ -986,7 +987,8 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
         server.holdNewSessions = true      // read only once attach() has set the handlers: the phone's first message says what it allows
         server.onSession = { [weak self] s in DispatchQueue.main.async { self?.attach(s); s.startReading() } }
         server.onPaired = { [weak self] name in DispatchQueue.main.async {
-            NSApp.abortModal()
+            self?.pairPanel?.close()
+            self?.pairPanel = nil
             self?.post(id: "paired", title: "Paired with \(name)", body: "Your phone will reconnect by itself from now on.")
         } }
         do { try server.start() } catch { linkLog("listen failed: \(error)") }
@@ -2492,13 +2494,42 @@ public final class LinkController: NSObject, UNUserNotificationCenterDelegate, N
     }
 
     @objc func pair() {
+        pairPanel?.close()
+        pairPanel = nil
         let code = server.newPairingCode()
-        let a = NSAlert()
-        a.messageText = "Pair a phone"
-        a.informativeText = "On your phone, open Ferry, choose \(server.serviceName) (this Mac's name stays hidden until you pair) and enter:\n\n\(code.prefix(3)) \(code.suffix(3))\n\nThe code works once and expires in 2 minutes."
-        a.addButton(withTitle: "Cancel")
+        linkLog("pairing: new code issued (expires in 120 s)")
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 220),
+                        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        p.title = "Pair a phone"
+        p.isFloatingPanel = true
+        p.isReleasedWhenClosed = false
+        p.center()
+        let v = NSStackView()
+        v.orientation = .vertical
+        v.alignment = .centerX
+        v.spacing = 12
+        v.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
+        let info = NSTextField(wrappingLabelWithString: "On your phone, open Ferry, choose \(server.serviceName) (this Mac's name stays hidden until you pair) and enter:")
+        info.alignment = .center
+        info.preferredMaxLayoutWidth = 332
+        let codeLabel = NSTextField(labelWithString: "\(code.prefix(3)) \(code.suffix(3))")
+        codeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 32, weight: .semibold)
+        codeLabel.isSelectable = true
+        let hint = NSTextField(wrappingLabelWithString: "Works once and expires in 2 minutes. Spaces are optional on the phone.")
+        hint.alignment = .center
+        hint.font = NSFont.systemFont(ofSize: 12)
+        hint.textColor = .secondaryLabelColor
+        hint.preferredMaxLayoutWidth = 332
+        let closeBtn = NSButton(title: "Close", target: p, action: #selector(NSWindow.performClose(_:)))
+        closeBtn.keyEquivalent = "\u{1b}"
+        v.addArrangedSubview(info)
+        v.addArrangedSubview(codeLabel)
+        v.addArrangedSubview(hint)
+        v.addArrangedSubview(closeBtn)
+        p.contentView = v
+        pairPanel = p
         NSApp.activate(ignoringOtherApps: true)
-        a.runModal()
+        p.makeKeyAndOrderFront(nil)
     }
 
     @objc func openFiles() { openFerryWindow() }
